@@ -176,3 +176,167 @@ var Hub_ServiceDesc = grpc.ServiceDesc{
 	},
 	Metadata: "hub.proto",
 }
+
+const (
+	Catalog_List_FullMethodName = "/snodra.hub.v1.Catalog/List"
+	Catalog_Get_FullMethodName  = "/snodra.hub.v1.Catalog/Get"
+)
+
+// CatalogClient is the client API for Catalog service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Read-only view of the live schema catalogue: the contract every connected instance declared for
+// the types it handles, with the JSON Schema of each payload and response. Served beside Hub on the
+// same port, for tooling; the dashboard reads the same snapshot over HTTP. Never contains payloads
+// or headers.
+//
+// Callers authenticate like a hub client: when the hub enforces authentication, a call without a
+// valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
+// sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
+// empty list and Get with NOT_FOUND.
+type CatalogClient interface {
+	// Every live contract, commands and queries.
+	List(ctx context.Context, in *ListCatalogRequest, opts ...grpc.CallOption) (*ListCatalogResponse, error)
+	// One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
+	Get(ctx context.Context, in *GetCatalogRequest, opts ...grpc.CallOption) (*CatalogEntry, error)
+}
+
+type catalogClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewCatalogClient(cc grpc.ClientConnInterface) CatalogClient {
+	return &catalogClient{cc}
+}
+
+func (c *catalogClient) List(ctx context.Context, in *ListCatalogRequest, opts ...grpc.CallOption) (*ListCatalogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListCatalogResponse)
+	err := c.cc.Invoke(ctx, Catalog_List_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *catalogClient) Get(ctx context.Context, in *GetCatalogRequest, opts ...grpc.CallOption) (*CatalogEntry, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CatalogEntry)
+	err := c.cc.Invoke(ctx, Catalog_Get_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CatalogServer is the server API for Catalog service.
+// All implementations must embed UnimplementedCatalogServer
+// for forward compatibility.
+//
+// Read-only view of the live schema catalogue: the contract every connected instance declared for
+// the types it handles, with the JSON Schema of each payload and response. Served beside Hub on the
+// same port, for tooling; the dashboard reads the same snapshot over HTTP. Never contains payloads
+// or headers.
+//
+// Callers authenticate like a hub client: when the hub enforces authentication, a call without a
+// valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
+// sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
+// empty list and Get with NOT_FOUND.
+type CatalogServer interface {
+	// Every live contract, commands and queries.
+	List(context.Context, *ListCatalogRequest) (*ListCatalogResponse, error)
+	// One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
+	Get(context.Context, *GetCatalogRequest) (*CatalogEntry, error)
+	mustEmbedUnimplementedCatalogServer()
+}
+
+// UnimplementedCatalogServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedCatalogServer struct{}
+
+func (UnimplementedCatalogServer) List(context.Context, *ListCatalogRequest) (*ListCatalogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method List not implemented")
+}
+func (UnimplementedCatalogServer) Get(context.Context, *GetCatalogRequest) (*CatalogEntry, error) {
+	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
+}
+func (UnimplementedCatalogServer) mustEmbedUnimplementedCatalogServer() {}
+func (UnimplementedCatalogServer) testEmbeddedByValue()                 {}
+
+// UnsafeCatalogServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to CatalogServer will
+// result in compilation errors.
+type UnsafeCatalogServer interface {
+	mustEmbedUnimplementedCatalogServer()
+}
+
+func RegisterCatalogServer(s grpc.ServiceRegistrar, srv CatalogServer) {
+	// If the following call panics, it indicates UnimplementedCatalogServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Catalog_ServiceDesc, srv)
+}
+
+func _Catalog_List_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListCatalogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogServer).List(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalog_List_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogServer).List(ctx, req.(*ListCatalogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Catalog_Get_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCatalogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogServer).Get(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalog_Get_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogServer).Get(ctx, req.(*GetCatalogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Catalog_ServiceDesc is the grpc.ServiceDesc for Catalog service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Catalog_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "snodra.hub.v1.Catalog",
+	HandlerType: (*CatalogServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "List",
+			Handler:    _Catalog_List_Handler,
+		},
+		{
+			MethodName: "Get",
+			Handler:    _Catalog_Get_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "hub.proto",
+}

@@ -35,6 +35,61 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// The kind of a handled type in a contract. A contract's kind is COMMAND or QUERY; events carry
+// their own EventContract and never use this enum.
+type ContractKind int32
+
+const (
+	// Not a valid kind: a contract carrying this value, or a value this file does not define, is
+	// refused with INVALID_ARGUMENT.
+	ContractKind_CONTRACT_KIND_UNSPECIFIED ContractKind = 0
+	// Exactly one handler, side effects.
+	ContractKind_CONTRACT_KIND_COMMAND ContractKind = 1
+	// Read only.
+	ContractKind_CONTRACT_KIND_QUERY ContractKind = 2
+)
+
+// Enum value maps for ContractKind.
+var (
+	ContractKind_name = map[int32]string{
+		0: "CONTRACT_KIND_UNSPECIFIED",
+		1: "CONTRACT_KIND_COMMAND",
+		2: "CONTRACT_KIND_QUERY",
+	}
+	ContractKind_value = map[string]int32{
+		"CONTRACT_KIND_UNSPECIFIED": 0,
+		"CONTRACT_KIND_COMMAND":     1,
+		"CONTRACT_KIND_QUERY":       2,
+	}
+)
+
+func (x ContractKind) Enum() *ContractKind {
+	p := new(ContractKind)
+	*p = x
+	return p
+}
+
+func (x ContractKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ContractKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_hub_proto_enumTypes[0].Descriptor()
+}
+
+func (ContractKind) Type() protoreflect.EnumType {
+	return &file_hub_proto_enumTypes[0]
+}
+
+func (x ContractKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ContractKind.Descriptor instead.
+func (ContractKind) EnumDescriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{0}
+}
+
 // The state of one event processor on one instance. When the hub aggregates a
 // processor over its instances it shows the worst state, ranked FAILING, unknown (UNSPECIFIED or
 // a value it does not know), STARTING, PAUSED, STOPPED, RUNNING.
@@ -90,11 +145,11 @@ func (x ProcessorState) String() string {
 }
 
 func (ProcessorState) Descriptor() protoreflect.EnumDescriptor {
-	return file_hub_proto_enumTypes[0].Descriptor()
+	return file_hub_proto_enumTypes[1].Descriptor()
 }
 
 func (ProcessorState) Type() protoreflect.EnumType {
-	return &file_hub_proto_enumTypes[0]
+	return &file_hub_proto_enumTypes[1]
 }
 
 func (x ProcessorState) Number() protoreflect.EnumNumber {
@@ -103,7 +158,7 @@ func (x ProcessorState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ProcessorState.Descriptor instead.
 func (ProcessorState) EnumDescriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{0}
+	return file_hub_proto_rawDescGZIP(), []int{1}
 }
 
 type ControlRefusal int32
@@ -175,11 +230,11 @@ func (x ControlRefusal) String() string {
 }
 
 func (ControlRefusal) Descriptor() protoreflect.EnumDescriptor {
-	return file_hub_proto_enumTypes[1].Descriptor()
+	return file_hub_proto_enumTypes[2].Descriptor()
 }
 
 func (ControlRefusal) Type() protoreflect.EnumType {
-	return &file_hub_proto_enumTypes[1]
+	return &file_hub_proto_enumTypes[2]
 }
 
 func (x ControlRefusal) Number() protoreflect.EnumNumber {
@@ -188,7 +243,7 @@ func (x ControlRefusal) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ControlRefusal.Descriptor instead.
 func (ControlRefusal) EnumDescriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{1}
+	return file_hub_proto_rawDescGZIP(), []int{2}
 }
 
 // How the hub delivers a Request and its answers. The modes other than UNARY are for
@@ -201,19 +256,22 @@ type RequestMode int32
 const (
 	// One handler, one Reply or Error. A subscription type fails with INVALID_REQUEST.
 	RequestMode_UNARY RequestMode = 0
-	// Every live instance of every owner gets an ordinary unary Request; the sender gets one
-	// ReplyPart per answer, in arrival order, then a ReplyEnd. A subscription type
-	// (Register.subscription_query_types) fails with INVALID_REQUEST, and no instance gets anything.
+	// Every live instance serving the request's contract (see Request.headers) gets an ordinary
+	// unary Request; the sender gets one ReplyPart per answer, in arrival order, then a ReplyEnd. A
+	// subscription type (Register.subscription_query_types) fails with INVALID_REQUEST, and no
+	// instance gets anything.
 	RequestMode_SCATTER_GATHER RequestMode = 1
-	// One live instance gets the Request (mode STREAMING, id "<id>#1", the sender's
-	// initial_credit) and answers with ReplyParts and a ReplyEnd, relayed to the sender under the
-	// sender's credits (initial_credit, then Flow). A subscription type fails with INVALID_REQUEST.
+	// One live instance serving the request's contract gets the Request (mode STREAMING, id
+	// "<id>#1", the sender's initial_credit) and answers with ReplyParts and a ReplyEnd, relayed to
+	// the sender under the sender's credits (initial_credit, then Flow). A subscription type fails
+	// with INVALID_REQUEST.
 	RequestMode_STREAMING RequestMode = 2
-	// The initial result comes from one live instance (an ordinary unary Request "<id>#0"); every
-	// live instance of every owner gets the Request with mode SUBSCRIPTION ("<id>#n", n >= 1) and
-	// pushes its updates as ReplyParts. The sender gets the initial result, then the updates, as
-	// ReplyParts under its credits, until a ReplyEnd or its Cancel. Only for a subscription type
-	// (Register.subscription_query_types): any other type fails with INVALID_REQUEST.
+	// The initial result comes from one live instance serving the request's contract (an ordinary
+	// unary Request "<id>#0"); every live instance serving that contract gets the Request with mode
+	// SUBSCRIPTION ("<id>#n", n >= 1) and pushes its updates as ReplyParts. The sender gets the
+	// initial result, then the updates, as ReplyParts under its credits, until a ReplyEnd or its
+	// Cancel. Only for a subscription type (Register.subscription_query_types): any other type
+	// fails with INVALID_REQUEST.
 	RequestMode_SUBSCRIPTION RequestMode = 3
 )
 
@@ -244,11 +302,11 @@ func (x RequestMode) String() string {
 }
 
 func (RequestMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_hub_proto_enumTypes[2].Descriptor()
+	return file_hub_proto_enumTypes[3].Descriptor()
 }
 
 func (RequestMode) Type() protoreflect.EnumType {
-	return &file_hub_proto_enumTypes[2]
+	return &file_hub_proto_enumTypes[3]
 }
 
 func (x RequestMode) Number() protoreflect.EnumNumber {
@@ -257,7 +315,7 @@ func (x RequestMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RequestMode.Descriptor instead.
 func (RequestMode) EnumDescriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{2}
+	return file_hub_proto_rawDescGZIP(), []int{3}
 }
 
 // Whether a Request is a command (exactly one handler, side effects) or a query (read only).
@@ -294,11 +352,11 @@ func (x RequestKind) String() string {
 }
 
 func (RequestKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_hub_proto_enumTypes[3].Descriptor()
+	return file_hub_proto_enumTypes[4].Descriptor()
 }
 
 func (RequestKind) Type() protoreflect.EnumType {
-	return &file_hub_proto_enumTypes[3]
+	return &file_hub_proto_enumTypes[4]
 }
 
 func (x RequestKind) Number() protoreflect.EnumNumber {
@@ -307,7 +365,7 @@ func (x RequestKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RequestKind.Descriptor instead.
 func (RequestKind) EnumDescriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{3}
+	return file_hub_proto_rawDescGZIP(), []int{4}
 }
 
 // Failure codes. The hub produces NO_HANDLER, TIMEOUT, HANDLER_DISCONNECTED, INVALID_REQUEST
@@ -318,7 +376,8 @@ type ErrorCode int32
 
 const (
 	ErrorCode_ERROR_CODE_UNSPECIFIED ErrorCode = 0
-	// No connected instance has registered Request.type.
+	// No connected instance has registered Request.type, or no instance serves the requested
+	// payload and response versions.
 	ErrorCode_NO_HANDLER ErrorCode = 1
 	// No Reply arrived within Request.timeout_ms (or the hub default).
 	ErrorCode_TIMEOUT ErrorCode = 2
@@ -381,11 +440,11 @@ func (x ErrorCode) String() string {
 }
 
 func (ErrorCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_hub_proto_enumTypes[4].Descriptor()
+	return file_hub_proto_enumTypes[5].Descriptor()
 }
 
 func (ErrorCode) Type() protoreflect.EnumType {
-	return &file_hub_proto_enumTypes[4]
+	return &file_hub_proto_enumTypes[5]
 }
 
 func (x ErrorCode) Number() protoreflect.EnumNumber {
@@ -394,7 +453,7 @@ func (x ErrorCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ErrorCode.Descriptor instead.
 func (ErrorCode) EnumDescriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{4}
+	return file_hub_proto_rawDescGZIP(), []int{5}
 }
 
 // Everything a service instance can send to the hub.
@@ -930,8 +989,29 @@ type Register struct {
 	// anything (see RequestMode). The initial request "<id>#0" is the hub's own and reaches the
 	// handler as usual.
 	SubscriptionQueryTypes []string `protobuf:"bytes,14,rep,name=subscription_query_types,json=subscriptionQueryTypes,proto3" json:"subscription_query_types,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// The contract of each handled command and query type: its payload and response versions and
+	// their JSON Schemas (see MessageContract). Every type listed in command_types, query_types or
+	// shared_query_types has exactly one contract here; its kind, shared and subscription flags
+	// must agree with those lists. A contract is (type, payload_version, response_version); a
+	// version of 0 (unset) reads as 1. The hub never parses a payload; it reads only the schemas and
+	// the reserved request headers (snodra-schema-version and snodra-response-schema-version, see
+	// Request.headers).
+	//
+	// A Register with a missing, extra, duplicate or disagreeing contract, or a schema that breaks
+	// the limits (see MessageContract), fails with INVALID_ARGUMENT. A contract whose
+	// (type, payload_version, response_version) is live with a different schema, served by any
+	// instance (this one included), fails with FAILED_PRECONDITION: a changed schema needs a new
+	// version.
+	//
+	// A hub whose catalogue is switched off ignores contracts and event_contracts, and serves every
+	// type as payload version 1, response version 1.
+	Contracts []*MessageContract `protobuf:"bytes,15,rep,name=contracts,proto3" json:"contracts,omitempty"`
+	// The contract of each event type this instance consumes: its payload version and JSON Schema
+	// (see EventContract). Events are catalogued only; the hub never routes them. One contract per
+	// event type; the same refusals as for contracts apply.
+	EventContracts []*EventContract `protobuf:"bytes,16,rep,name=event_contracts,json=eventContracts,proto3" json:"event_contracts,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Register) Reset() {
@@ -1041,6 +1121,221 @@ func (x *Register) GetSubscriptionQueryTypes() []string {
 	return nil
 }
 
+func (x *Register) GetContracts() []*MessageContract {
+	if x != nil {
+		return x.Contracts
+	}
+	return nil
+}
+
+func (x *Register) GetEventContracts() []*EventContract {
+	if x != nil {
+		return x.EventContracts
+	}
+	return nil
+}
+
+// The contract one instance declares for one command or query type it handles: the payload and
+// response versions and the JSON Schema of each document. A contract is
+// (type, payload_version, response_version); a version of 0 (unset) reads as 1. The hub never
+// parses a payload: it stores the schemas for the catalogue and matches requests by the two
+// reserved headers, never by content. Each schema is a UTF-8 JSON Schema document (2020-12): a
+// JSON object at the top level, at most 64 KiB, nested at most 100 levels deep. The hub stores
+// the canonical form (object keys sorted, no insignificant whitespace).
+type MessageContract struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Fully qualified type name, for example "orders.PlaceOrder".
+	Type string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	// Command or query; must agree with the list the type appears in.
+	Kind ContractKind `protobuf:"varint,2,opt,name=kind,proto3,enum=snodra.hub.v1.ContractKind" json:"kind,omitempty"`
+	// Registered through Register.shared_query_types: many services may own it.
+	Shared bool `protobuf:"varint,3,opt,name=shared,proto3" json:"shared,omitempty"`
+	// Registered through Register.subscription_query_types: served in mode SUBSCRIPTION only.
+	Subscription bool `protobuf:"varint,4,opt,name=subscription,proto3" json:"subscription,omitempty"`
+	// The payload (request message) version; 0 (unset) reads as 1.
+	PayloadVersion uint32 `protobuf:"varint,5,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	// The response (reply message) version; 0 (unset) reads as 1.
+	ResponseVersion uint32 `protobuf:"varint,6,opt,name=response_version,json=responseVersion,proto3" json:"response_version,omitempty"`
+	// JSON Schema of the payload, UTF-8.
+	PayloadSchema []byte `protobuf:"bytes,7,opt,name=payload_schema,json=payloadSchema,proto3" json:"payload_schema,omitempty"`
+	// JSON Schema of the response, UTF-8.
+	ResponseSchema []byte `protobuf:"bytes,8,opt,name=response_schema,json=responseSchema,proto3" json:"response_schema,omitempty"`
+	// True when the schema is a checked-in override rather than generated from the message type.
+	// Informational: the hub stores it for the dashboard and never acts on it; it takes no part in
+	// routing or in the comparison of contracts.
+	SchemaOverride bool `protobuf:"varint,9,opt,name=schema_override,json=schemaOverride,proto3" json:"schema_override,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MessageContract) Reset() {
+	*x = MessageContract{}
+	mi := &file_hub_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MessageContract) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MessageContract) ProtoMessage() {}
+
+func (x *MessageContract) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MessageContract.ProtoReflect.Descriptor instead.
+func (*MessageContract) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *MessageContract) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *MessageContract) GetKind() ContractKind {
+	if x != nil {
+		return x.Kind
+	}
+	return ContractKind_CONTRACT_KIND_UNSPECIFIED
+}
+
+func (x *MessageContract) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
+}
+
+func (x *MessageContract) GetSubscription() bool {
+	if x != nil {
+		return x.Subscription
+	}
+	return false
+}
+
+func (x *MessageContract) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *MessageContract) GetResponseVersion() uint32 {
+	if x != nil {
+		return x.ResponseVersion
+	}
+	return 0
+}
+
+func (x *MessageContract) GetPayloadSchema() []byte {
+	if x != nil {
+		return x.PayloadSchema
+	}
+	return nil
+}
+
+func (x *MessageContract) GetResponseSchema() []byte {
+	if x != nil {
+		return x.ResponseSchema
+	}
+	return nil
+}
+
+func (x *MessageContract) GetSchemaOverride() bool {
+	if x != nil {
+		return x.SchemaOverride
+	}
+	return false
+}
+
+// The contract one instance declares for one event type it consumes. Events have no response and
+// are never routed through the hub; they are catalogued so the dashboard can show their schema.
+type EventContract struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Fully qualified event type name, for example "orders.OrderPlaced".
+	Type string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	// The event payload version; 0 (unset) reads as 1.
+	PayloadVersion uint32 `protobuf:"varint,2,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	// JSON Schema of the event payload, UTF-8.
+	PayloadSchema []byte `protobuf:"bytes,3,opt,name=payload_schema,json=payloadSchema,proto3" json:"payload_schema,omitempty"`
+	// True when the schema is a checked-in override rather than generated from the message type.
+	// Informational, as MessageContract.schema_override.
+	SchemaOverride bool `protobuf:"varint,4,opt,name=schema_override,json=schemaOverride,proto3" json:"schema_override,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *EventContract) Reset() {
+	*x = EventContract{}
+	mi := &file_hub_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventContract) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventContract) ProtoMessage() {}
+
+func (x *EventContract) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventContract.ProtoReflect.Descriptor instead.
+func (*EventContract) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *EventContract) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *EventContract) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *EventContract) GetPayloadSchema() []byte {
+	if x != nil {
+		return x.PayloadSchema
+	}
+	return nil
+}
+
+func (x *EventContract) GetSchemaOverride() bool {
+	if x != nil {
+		return x.SchemaOverride
+	}
+	return false
+}
+
 // Flow control: the sender may receive `count` more forwarded requests. Clients return one permit
 // per handled request, batched (16, or 50 ms after the first unsent one), and at once when the
 // permits still held by the hub are down to min(16, initial_permits / 2). The hub never lets a
@@ -1058,7 +1353,7 @@ type Permits struct {
 
 func (x *Permits) Reset() {
 	*x = Permits{}
-	mi := &file_hub_proto_msgTypes[3]
+	mi := &file_hub_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1070,7 +1365,7 @@ func (x *Permits) String() string {
 func (*Permits) ProtoMessage() {}
 
 func (x *Permits) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[3]
+	mi := &file_hub_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1083,7 +1378,7 @@ func (x *Permits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Permits.ProtoReflect.Descriptor instead.
 func (*Permits) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{3}
+	return file_hub_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Permits) GetCount() uint32 {
@@ -1126,7 +1421,7 @@ type InstanceStatus struct {
 
 func (x *InstanceStatus) Reset() {
 	*x = InstanceStatus{}
-	mi := &file_hub_proto_msgTypes[4]
+	mi := &file_hub_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1138,7 +1433,7 @@ func (x *InstanceStatus) String() string {
 func (*InstanceStatus) ProtoMessage() {}
 
 func (x *InstanceStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[4]
+	mi := &file_hub_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1151,7 +1446,7 @@ func (x *InstanceStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstanceStatus.ProtoReflect.Descriptor instead.
 func (*InstanceStatus) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{4}
+	return file_hub_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *InstanceStatus) GetConnectedHubIds() []string {
@@ -1231,7 +1526,7 @@ type ProcessorStatus struct {
 
 func (x *ProcessorStatus) Reset() {
 	*x = ProcessorStatus{}
-	mi := &file_hub_proto_msgTypes[5]
+	mi := &file_hub_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1243,7 +1538,7 @@ func (x *ProcessorStatus) String() string {
 func (*ProcessorStatus) ProtoMessage() {}
 
 func (x *ProcessorStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[5]
+	mi := &file_hub_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1256,7 +1551,7 @@ func (x *ProcessorStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessorStatus.ProtoReflect.Descriptor instead.
 func (*ProcessorStatus) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{5}
+	return file_hub_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ProcessorStatus) GetName() string {
@@ -1397,7 +1692,7 @@ type SegmentStatus struct {
 
 func (x *SegmentStatus) Reset() {
 	*x = SegmentStatus{}
-	mi := &file_hub_proto_msgTypes[6]
+	mi := &file_hub_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1409,7 +1704,7 @@ func (x *SegmentStatus) String() string {
 func (*SegmentStatus) ProtoMessage() {}
 
 func (x *SegmentStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[6]
+	mi := &file_hub_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1422,7 +1717,7 @@ func (x *SegmentStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SegmentStatus.ProtoReflect.Descriptor instead.
 func (*SegmentStatus) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{6}
+	return file_hub_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *SegmentStatus) GetSegment() string {
@@ -1495,7 +1790,7 @@ type ControlRequest struct {
 
 func (x *ControlRequest) Reset() {
 	*x = ControlRequest{}
-	mi := &file_hub_proto_msgTypes[7]
+	mi := &file_hub_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1507,7 +1802,7 @@ func (x *ControlRequest) String() string {
 func (*ControlRequest) ProtoMessage() {}
 
 func (x *ControlRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[7]
+	mi := &file_hub_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1520,7 +1815,7 @@ func (x *ControlRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlRequest.ProtoReflect.Descriptor instead.
 func (*ControlRequest) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{7}
+	return file_hub_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ControlRequest) GetControlId() string {
@@ -1693,7 +1988,7 @@ type ProcessorPause struct {
 
 func (x *ProcessorPause) Reset() {
 	*x = ProcessorPause{}
-	mi := &file_hub_proto_msgTypes[8]
+	mi := &file_hub_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1705,7 +2000,7 @@ func (x *ProcessorPause) String() string {
 func (*ProcessorPause) ProtoMessage() {}
 
 func (x *ProcessorPause) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[8]
+	mi := &file_hub_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1718,7 +2013,7 @@ func (x *ProcessorPause) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessorPause.ProtoReflect.Descriptor instead.
 func (*ProcessorPause) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{8}
+	return file_hub_proto_rawDescGZIP(), []int{10}
 }
 
 // Persist "not paused" and consume again. Answered with ok.
@@ -1730,7 +2025,7 @@ type ProcessorResume struct {
 
 func (x *ProcessorResume) Reset() {
 	*x = ProcessorResume{}
-	mi := &file_hub_proto_msgTypes[9]
+	mi := &file_hub_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1742,7 +2037,7 @@ func (x *ProcessorResume) String() string {
 func (*ProcessorResume) ProtoMessage() {}
 
 func (x *ProcessorResume) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[9]
+	mi := &file_hub_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1755,7 +2050,7 @@ func (x *ProcessorResume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessorResume.ProtoReflect.Descriptor instead.
 func (*ProcessorResume) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{9}
+	return file_hub_proto_rawDescGZIP(), []int{11}
 }
 
 // Stop consuming (leave the subscription) and hold the operation lock until lease_ms from now.
@@ -1773,7 +2068,7 @@ type ResetPrepare struct {
 
 func (x *ResetPrepare) Reset() {
 	*x = ResetPrepare{}
-	mi := &file_hub_proto_msgTypes[10]
+	mi := &file_hub_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1785,7 +2080,7 @@ func (x *ResetPrepare) String() string {
 func (*ResetPrepare) ProtoMessage() {}
 
 func (x *ResetPrepare) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[10]
+	mi := &file_hub_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1798,7 +2093,7 @@ func (x *ResetPrepare) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetPrepare.ProtoReflect.Descriptor instead.
 func (*ResetPrepare) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{10}
+	return file_hub_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ResetPrepare) GetOperationId() string {
@@ -1827,7 +2122,7 @@ type ResetExecute struct {
 
 func (x *ResetExecute) Reset() {
 	*x = ResetExecute{}
-	mi := &file_hub_proto_msgTypes[11]
+	mi := &file_hub_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1839,7 +2134,7 @@ func (x *ResetExecute) String() string {
 func (*ResetExecute) ProtoMessage() {}
 
 func (x *ResetExecute) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[11]
+	mi := &file_hub_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1852,7 +2147,7 @@ func (x *ResetExecute) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetExecute.ProtoReflect.Descriptor instead.
 func (*ResetExecute) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{11}
+	return file_hub_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ResetExecute) GetOperationId() string {
@@ -1881,7 +2176,7 @@ type ResetFinish struct {
 
 func (x *ResetFinish) Reset() {
 	*x = ResetFinish{}
-	mi := &file_hub_proto_msgTypes[12]
+	mi := &file_hub_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1893,7 +2188,7 @@ func (x *ResetFinish) String() string {
 func (*ResetFinish) ProtoMessage() {}
 
 func (x *ResetFinish) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[12]
+	mi := &file_hub_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1906,7 +2201,7 @@ func (x *ResetFinish) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetFinish.ProtoReflect.Descriptor instead.
 func (*ResetFinish) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{12}
+	return file_hub_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ResetFinish) GetOperationId() string {
@@ -1940,7 +2235,7 @@ type ResetTarget struct {
 
 func (x *ResetTarget) Reset() {
 	*x = ResetTarget{}
-	mi := &file_hub_proto_msgTypes[13]
+	mi := &file_hub_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1952,7 +2247,7 @@ func (x *ResetTarget) String() string {
 func (*ResetTarget) ProtoMessage() {}
 
 func (x *ResetTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[13]
+	mi := &file_hub_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1965,7 +2260,7 @@ func (x *ResetTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetTarget.ProtoReflect.Descriptor instead.
 func (*ResetTarget) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{13}
+	return file_hub_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ResetTarget) GetTo() isResetTarget_To {
@@ -2054,7 +2349,7 @@ type SegmentPositions struct {
 
 func (x *SegmentPositions) Reset() {
 	*x = SegmentPositions{}
-	mi := &file_hub_proto_msgTypes[14]
+	mi := &file_hub_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2066,7 +2361,7 @@ func (x *SegmentPositions) String() string {
 func (*SegmentPositions) ProtoMessage() {}
 
 func (x *SegmentPositions) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[14]
+	mi := &file_hub_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2079,7 +2374,7 @@ func (x *SegmentPositions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SegmentPositions.ProtoReflect.Descriptor instead.
 func (*SegmentPositions) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{14}
+	return file_hub_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SegmentPositions) GetPositions() []*SegmentPosition {
@@ -2099,7 +2394,7 @@ type SegmentPosition struct {
 
 func (x *SegmentPosition) Reset() {
 	*x = SegmentPosition{}
-	mi := &file_hub_proto_msgTypes[15]
+	mi := &file_hub_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2111,7 +2406,7 @@ func (x *SegmentPosition) String() string {
 func (*SegmentPosition) ProtoMessage() {}
 
 func (x *SegmentPosition) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[15]
+	mi := &file_hub_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2124,7 +2419,7 @@ func (x *SegmentPosition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SegmentPosition.ProtoReflect.Descriptor instead.
 func (*SegmentPosition) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{15}
+	return file_hub_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SegmentPosition) GetSegment() string {
@@ -2152,7 +2447,7 @@ type DeadLetterList struct {
 
 func (x *DeadLetterList) Reset() {
 	*x = DeadLetterList{}
-	mi := &file_hub_proto_msgTypes[16]
+	mi := &file_hub_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2164,7 +2459,7 @@ func (x *DeadLetterList) String() string {
 func (*DeadLetterList) ProtoMessage() {}
 
 func (x *DeadLetterList) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[16]
+	mi := &file_hub_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2177,7 +2472,7 @@ func (x *DeadLetterList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterList.ProtoReflect.Descriptor instead.
 func (*DeadLetterList) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{16}
+	return file_hub_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DeadLetterList) GetLimit() uint32 {
@@ -2196,7 +2491,7 @@ type DeadLetterRetry struct {
 
 func (x *DeadLetterRetry) Reset() {
 	*x = DeadLetterRetry{}
-	mi := &file_hub_proto_msgTypes[17]
+	mi := &file_hub_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2208,7 +2503,7 @@ func (x *DeadLetterRetry) String() string {
 func (*DeadLetterRetry) ProtoMessage() {}
 
 func (x *DeadLetterRetry) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[17]
+	mi := &file_hub_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2221,7 +2516,7 @@ func (x *DeadLetterRetry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterRetry.ProtoReflect.Descriptor instead.
 func (*DeadLetterRetry) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{17}
+	return file_hub_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DeadLetterRetry) GetLetterId() string {
@@ -2239,7 +2534,7 @@ type DeadLetterRetryAll struct {
 
 func (x *DeadLetterRetryAll) Reset() {
 	*x = DeadLetterRetryAll{}
-	mi := &file_hub_proto_msgTypes[18]
+	mi := &file_hub_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2251,7 +2546,7 @@ func (x *DeadLetterRetryAll) String() string {
 func (*DeadLetterRetryAll) ProtoMessage() {}
 
 func (x *DeadLetterRetryAll) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[18]
+	mi := &file_hub_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2264,7 +2559,7 @@ func (x *DeadLetterRetryAll) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterRetryAll.ProtoReflect.Descriptor instead.
 func (*DeadLetterRetryAll) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{18}
+	return file_hub_proto_rawDescGZIP(), []int{20}
 }
 
 type DeadLetterDiscard struct {
@@ -2276,7 +2571,7 @@ type DeadLetterDiscard struct {
 
 func (x *DeadLetterDiscard) Reset() {
 	*x = DeadLetterDiscard{}
-	mi := &file_hub_proto_msgTypes[19]
+	mi := &file_hub_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2288,7 +2583,7 @@ func (x *DeadLetterDiscard) String() string {
 func (*DeadLetterDiscard) ProtoMessage() {}
 
 func (x *DeadLetterDiscard) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[19]
+	mi := &file_hub_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2301,7 +2596,7 @@ func (x *DeadLetterDiscard) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterDiscard.ProtoReflect.Descriptor instead.
 func (*DeadLetterDiscard) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{19}
+	return file_hub_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *DeadLetterDiscard) GetLetterId() string {
@@ -2332,7 +2627,7 @@ type ControlReply struct {
 
 func (x *ControlReply) Reset() {
 	*x = ControlReply{}
-	mi := &file_hub_proto_msgTypes[20]
+	mi := &file_hub_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2344,7 +2639,7 @@ func (x *ControlReply) String() string {
 func (*ControlReply) ProtoMessage() {}
 
 func (x *ControlReply) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[20]
+	mi := &file_hub_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2357,7 +2652,7 @@ func (x *ControlReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlReply.ProtoReflect.Descriptor instead.
 func (*ControlReply) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{20}
+	return file_hub_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ControlReply) GetControlId() string {
@@ -2486,7 +2781,7 @@ type ControlOk struct {
 
 func (x *ControlOk) Reset() {
 	*x = ControlOk{}
-	mi := &file_hub_proto_msgTypes[21]
+	mi := &file_hub_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2498,7 +2793,7 @@ func (x *ControlOk) String() string {
 func (*ControlOk) ProtoMessage() {}
 
 func (x *ControlOk) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[21]
+	mi := &file_hub_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2511,7 +2806,7 @@ func (x *ControlOk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlOk.ProtoReflect.Descriptor instead.
 func (*ControlOk) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{21}
+	return file_hub_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ControlOk) GetDetail() string {
@@ -2532,7 +2827,7 @@ type ControlRefused struct {
 
 func (x *ControlRefused) Reset() {
 	*x = ControlRefused{}
-	mi := &file_hub_proto_msgTypes[22]
+	mi := &file_hub_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2544,7 +2839,7 @@ func (x *ControlRefused) String() string {
 func (*ControlRefused) ProtoMessage() {}
 
 func (x *ControlRefused) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[22]
+	mi := &file_hub_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2557,7 +2852,7 @@ func (x *ControlRefused) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlRefused.ProtoReflect.Descriptor instead.
 func (*ControlRefused) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{22}
+	return file_hub_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ControlRefused) GetCode() ControlRefusal {
@@ -2587,7 +2882,7 @@ type ResetOutcome struct {
 
 func (x *ResetOutcome) Reset() {
 	*x = ResetOutcome{}
-	mi := &file_hub_proto_msgTypes[23]
+	mi := &file_hub_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2599,7 +2894,7 @@ func (x *ResetOutcome) String() string {
 func (*ResetOutcome) ProtoMessage() {}
 
 func (x *ResetOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[23]
+	mi := &file_hub_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2612,7 +2907,7 @@ func (x *ResetOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetOutcome.ProtoReflect.Descriptor instead.
 func (*ResetOutcome) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{23}
+	return file_hub_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ResetOutcome) GetRanges() []*ReplayRange {
@@ -2649,7 +2944,7 @@ type ReplayRange struct {
 
 func (x *ReplayRange) Reset() {
 	*x = ReplayRange{}
-	mi := &file_hub_proto_msgTypes[24]
+	mi := &file_hub_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2661,7 +2956,7 @@ func (x *ReplayRange) String() string {
 func (*ReplayRange) ProtoMessage() {}
 
 func (x *ReplayRange) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[24]
+	mi := &file_hub_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2674,7 +2969,7 @@ func (x *ReplayRange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplayRange.ProtoReflect.Descriptor instead.
 func (*ReplayRange) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{24}
+	return file_hub_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ReplayRange) GetSegment() string {
@@ -2710,7 +3005,7 @@ type DeadLetterPage struct {
 
 func (x *DeadLetterPage) Reset() {
 	*x = DeadLetterPage{}
-	mi := &file_hub_proto_msgTypes[25]
+	mi := &file_hub_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2722,7 +3017,7 @@ func (x *DeadLetterPage) String() string {
 func (*DeadLetterPage) ProtoMessage() {}
 
 func (x *DeadLetterPage) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[25]
+	mi := &file_hub_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2735,7 +3030,7 @@ func (x *DeadLetterPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterPage.ProtoReflect.Descriptor instead.
 func (*DeadLetterPage) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{25}
+	return file_hub_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *DeadLetterPage) GetLetters() []*DeadLetterSummary {
@@ -2782,7 +3077,7 @@ type DeadLetterSummary struct {
 
 func (x *DeadLetterSummary) Reset() {
 	*x = DeadLetterSummary{}
-	mi := &file_hub_proto_msgTypes[26]
+	mi := &file_hub_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2794,7 +3089,7 @@ func (x *DeadLetterSummary) String() string {
 func (*DeadLetterSummary) ProtoMessage() {}
 
 func (x *DeadLetterSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[26]
+	mi := &file_hub_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2807,7 +3102,7 @@ func (x *DeadLetterSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterSummary.ProtoReflect.Descriptor instead.
 func (*DeadLetterSummary) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{26}
+	return file_hub_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *DeadLetterSummary) GetId() string {
@@ -2927,7 +3222,7 @@ type DeadLetterRetryOutcome struct {
 
 func (x *DeadLetterRetryOutcome) Reset() {
 	*x = DeadLetterRetryOutcome{}
-	mi := &file_hub_proto_msgTypes[27]
+	mi := &file_hub_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2939,7 +3234,7 @@ func (x *DeadLetterRetryOutcome) String() string {
 func (*DeadLetterRetryOutcome) ProtoMessage() {}
 
 func (x *DeadLetterRetryOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[27]
+	mi := &file_hub_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2952,7 +3247,7 @@ func (x *DeadLetterRetryOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterRetryOutcome.ProtoReflect.Descriptor instead.
 func (*DeadLetterRetryOutcome) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{27}
+	return file_hub_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *DeadLetterRetryOutcome) GetResult() string {
@@ -2981,7 +3276,7 @@ type DeadLetterRetryAllOutcome struct {
 
 func (x *DeadLetterRetryAllOutcome) Reset() {
 	*x = DeadLetterRetryAllOutcome{}
-	mi := &file_hub_proto_msgTypes[28]
+	mi := &file_hub_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2993,7 +3288,7 @@ func (x *DeadLetterRetryAllOutcome) String() string {
 func (*DeadLetterRetryAllOutcome) ProtoMessage() {}
 
 func (x *DeadLetterRetryAllOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[28]
+	mi := &file_hub_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3006,7 +3301,7 @@ func (x *DeadLetterRetryAllOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeadLetterRetryAllOutcome.ProtoReflect.Descriptor instead.
 func (*DeadLetterRetryAllOutcome) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{28}
+	return file_hub_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *DeadLetterRetryAllOutcome) GetRetried() uint64 {
@@ -3053,7 +3348,7 @@ type Credentials struct {
 
 func (x *Credentials) Reset() {
 	*x = Credentials{}
-	mi := &file_hub_proto_msgTypes[29]
+	mi := &file_hub_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3065,7 +3360,7 @@ func (x *Credentials) String() string {
 func (*Credentials) ProtoMessage() {}
 
 func (x *Credentials) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[29]
+	mi := &file_hub_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3078,7 +3373,7 @@ func (x *Credentials) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Credentials.ProtoReflect.Descriptor instead.
 func (*Credentials) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{29}
+	return file_hub_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Credentials) GetKind() isCredentials_Kind {
@@ -3116,7 +3411,8 @@ type Credentials_Token struct {
 }
 
 type Credentials_Jwt struct {
-	// Client-credentials access token (JWT) issued by the OAuth2 provider; its azp claim names the service.
+	// Client-credentials access token (JWT) issued by the OAuth2 provider; its azp claim names the
+	// service.
 	Jwt string `protobuf:"bytes,2,opt,name=jwt,proto3,oneof"`
 }
 
@@ -3152,7 +3448,7 @@ type RegisterAck struct {
 
 func (x *RegisterAck) Reset() {
 	*x = RegisterAck{}
-	mi := &file_hub_proto_msgTypes[30]
+	mi := &file_hub_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3164,7 +3460,7 @@ func (x *RegisterAck) String() string {
 func (*RegisterAck) ProtoMessage() {}
 
 func (x *RegisterAck) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[30]
+	mi := &file_hub_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3177,7 +3473,7 @@ func (x *RegisterAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterAck.ProtoReflect.Descriptor instead.
 func (*RegisterAck) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{30}
+	return file_hub_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *RegisterAck) GetHubId() string {
@@ -3243,7 +3539,18 @@ type Request struct {
 	// JSON document, UTF-8. The sender's library serialises the message class to this document.
 	Payload []byte `protobuf:"bytes,5,opt,name=payload,proto3" json:"payload,omitempty"`
 	// Transport metadata. Known keys: "authorization" (Bearer JWT of the acting user),
-	// "correlationId", "traceparent" (W3C trace context), "tracestate".
+	// "correlationId", "traceparent" (W3C trace context), "tracestate", and the two contract
+	// versions:
+	//   "snodra-schema-version"           the payload version the sender speaks,
+	//   "snodra-response-schema-version"  the response version the sender expects.
+	// An absent version header reads as 1. A present one must be ASCII digits "[1-9][0-9]*" that fit
+	// a uint32 (no sign, no leading zero, no whitespace); anything else fails with INVALID_REQUEST.
+	// The hub routes the request to an instance serving that exact contract
+	// (type, payload version, response version) and passes the headers to the handler unchanged.
+	// The reply is the requested response version, so it needs no version header of its own: the
+	// hub routes only to an instance serving the exact payload and response contract. When no live
+	// contract serves the request, it fails with NO_HANDLER, naming the versions that are live. A
+	// hub whose catalogue is switched off ignores both headers.
 	Headers map[string]string `protobuf:"bytes,6,rep,name=headers,proto3" json:"headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Per-request timeout hint in milliseconds. The hub uses it to emit TIMEOUT if no Reply
 	// arrives in time. The effective timeout is, with override = the hub's per-type override for
@@ -3272,7 +3579,7 @@ type Request struct {
 
 func (x *Request) Reset() {
 	*x = Request{}
-	mi := &file_hub_proto_msgTypes[31]
+	mi := &file_hub_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3284,7 +3591,7 @@ func (x *Request) String() string {
 func (*Request) ProtoMessage() {}
 
 func (x *Request) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[31]
+	mi := &file_hub_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3297,7 +3604,7 @@ func (x *Request) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Request.ProtoReflect.Descriptor instead.
 func (*Request) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{31}
+	return file_hub_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *Request) GetId() string {
@@ -3393,7 +3700,7 @@ type Reply struct {
 
 func (x *Reply) Reset() {
 	*x = Reply{}
-	mi := &file_hub_proto_msgTypes[32]
+	mi := &file_hub_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3405,7 +3712,7 @@ func (x *Reply) String() string {
 func (*Reply) ProtoMessage() {}
 
 func (x *Reply) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[32]
+	mi := &file_hub_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3418,7 +3725,7 @@ func (x *Reply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reply.ProtoReflect.Descriptor instead.
 func (*Reply) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{32}
+	return file_hub_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *Reply) GetRequestId() string {
@@ -3488,7 +3795,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_hub_proto_msgTypes[33]
+	mi := &file_hub_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3500,7 +3807,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[33]
+	mi := &file_hub_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3513,7 +3820,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{33}
+	return file_hub_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *Error) GetRequestId() string {
@@ -3570,7 +3877,7 @@ type ReplyPart struct {
 
 func (x *ReplyPart) Reset() {
 	*x = ReplyPart{}
-	mi := &file_hub_proto_msgTypes[34]
+	mi := &file_hub_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3582,7 +3889,7 @@ func (x *ReplyPart) String() string {
 func (*ReplyPart) ProtoMessage() {}
 
 func (x *ReplyPart) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[34]
+	mi := &file_hub_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3595,7 +3902,7 @@ func (x *ReplyPart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplyPart.ProtoReflect.Descriptor instead.
 func (*ReplyPart) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{34}
+	return file_hub_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ReplyPart) GetRequestId() string {
@@ -3662,7 +3969,7 @@ type ReplyEnd struct {
 
 func (x *ReplyEnd) Reset() {
 	*x = ReplyEnd{}
-	mi := &file_hub_proto_msgTypes[35]
+	mi := &file_hub_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3674,7 +3981,7 @@ func (x *ReplyEnd) String() string {
 func (*ReplyEnd) ProtoMessage() {}
 
 func (x *ReplyEnd) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[35]
+	mi := &file_hub_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3687,7 +3994,7 @@ func (x *ReplyEnd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplyEnd.ProtoReflect.Descriptor instead.
 func (*ReplyEnd) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{35}
+	return file_hub_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ReplyEnd) GetRequestId() string {
@@ -3737,7 +4044,7 @@ type Flow struct {
 
 func (x *Flow) Reset() {
 	*x = Flow{}
-	mi := &file_hub_proto_msgTypes[36]
+	mi := &file_hub_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3749,7 +4056,7 @@ func (x *Flow) String() string {
 func (*Flow) ProtoMessage() {}
 
 func (x *Flow) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[36]
+	mi := &file_hub_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3762,7 +4069,7 @@ func (x *Flow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Flow.ProtoReflect.Descriptor instead.
 func (*Flow) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{36}
+	return file_hub_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *Flow) GetRequestId() string {
@@ -3792,7 +4099,7 @@ type Cancel struct {
 
 func (x *Cancel) Reset() {
 	*x = Cancel{}
-	mi := &file_hub_proto_msgTypes[37]
+	mi := &file_hub_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3804,7 +4111,7 @@ func (x *Cancel) String() string {
 func (*Cancel) ProtoMessage() {}
 
 func (x *Cancel) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[37]
+	mi := &file_hub_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3817,7 +4124,7 @@ func (x *Cancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Cancel.ProtoReflect.Descriptor instead.
 func (*Cancel) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{37}
+	return file_hub_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *Cancel) GetRequestId() string {
@@ -3847,7 +4154,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_hub_proto_msgTypes[38]
+	mi := &file_hub_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3859,7 +4166,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[38]
+	mi := &file_hub_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3872,7 +4179,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{38}
+	return file_hub_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *Heartbeat) GetSentAtMs() int64 {
@@ -3891,7 +4198,7 @@ type TopologyRequest struct {
 
 func (x *TopologyRequest) Reset() {
 	*x = TopologyRequest{}
-	mi := &file_hub_proto_msgTypes[39]
+	mi := &file_hub_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3903,7 +4210,7 @@ func (x *TopologyRequest) String() string {
 func (*TopologyRequest) ProtoMessage() {}
 
 func (x *TopologyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[39]
+	mi := &file_hub_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3916,7 +4223,7 @@ func (x *TopologyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopologyRequest.ProtoReflect.Descriptor instead.
 func (*TopologyRequest) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{39}
+	return file_hub_proto_rawDescGZIP(), []int{41}
 }
 
 // One snapshot, taken at a point in time. The hub's internal maps are read one after another, so
@@ -3941,7 +4248,7 @@ type TopologyResponse struct {
 
 func (x *TopologyResponse) Reset() {
 	*x = TopologyResponse{}
-	mi := &file_hub_proto_msgTypes[40]
+	mi := &file_hub_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3953,7 +4260,7 @@ func (x *TopologyResponse) String() string {
 func (*TopologyResponse) ProtoMessage() {}
 
 func (x *TopologyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[40]
+	mi := &file_hub_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3966,7 +4273,7 @@ func (x *TopologyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopologyResponse.ProtoReflect.Descriptor instead.
 func (*TopologyResponse) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{40}
+	return file_hub_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *TopologyResponse) GetHubStartedAtMs() int64 {
@@ -4029,7 +4336,7 @@ type ServiceTopology struct {
 
 func (x *ServiceTopology) Reset() {
 	*x = ServiceTopology{}
-	mi := &file_hub_proto_msgTypes[41]
+	mi := &file_hub_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4041,7 +4348,7 @@ func (x *ServiceTopology) String() string {
 func (*ServiceTopology) ProtoMessage() {}
 
 func (x *ServiceTopology) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[41]
+	mi := &file_hub_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4054,7 +4361,7 @@ func (x *ServiceTopology) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceTopology.ProtoReflect.Descriptor instead.
 func (*ServiceTopology) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{41}
+	return file_hub_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ServiceTopology) GetServiceName() string {
@@ -4113,7 +4420,7 @@ type InstanceTopology struct {
 
 func (x *InstanceTopology) Reset() {
 	*x = InstanceTopology{}
-	mi := &file_hub_proto_msgTypes[42]
+	mi := &file_hub_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4125,7 +4432,7 @@ func (x *InstanceTopology) String() string {
 func (*InstanceTopology) ProtoMessage() {}
 
 func (x *InstanceTopology) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[42]
+	mi := &file_hub_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4138,7 +4445,7 @@ func (x *InstanceTopology) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InstanceTopology.ProtoReflect.Descriptor instead.
 func (*InstanceTopology) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{42}
+	return file_hub_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *InstanceTopology) GetInstanceId() string {
@@ -4281,7 +4588,7 @@ type TypeOwnership struct {
 
 func (x *TypeOwnership) Reset() {
 	*x = TypeOwnership{}
-	mi := &file_hub_proto_msgTypes[43]
+	mi := &file_hub_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4293,7 +4600,7 @@ func (x *TypeOwnership) String() string {
 func (*TypeOwnership) ProtoMessage() {}
 
 func (x *TypeOwnership) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[43]
+	mi := &file_hub_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4306,7 +4613,7 @@ func (x *TypeOwnership) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TypeOwnership.ProtoReflect.Descriptor instead.
 func (*TypeOwnership) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{43}
+	return file_hub_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *TypeOwnership) GetType() string {
@@ -4375,7 +4682,7 @@ type TopologyTotals struct {
 
 func (x *TopologyTotals) Reset() {
 	*x = TopologyTotals{}
-	mi := &file_hub_proto_msgTypes[44]
+	mi := &file_hub_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4387,7 +4694,7 @@ func (x *TopologyTotals) String() string {
 func (*TopologyTotals) ProtoMessage() {}
 
 func (x *TopologyTotals) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[44]
+	mi := &file_hub_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4400,7 +4707,7 @@ func (x *TopologyTotals) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopologyTotals.ProtoReflect.Descriptor instead.
 func (*TopologyTotals) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{44}
+	return file_hub_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *TopologyTotals) GetServices() uint32 {
@@ -4445,6 +4752,264 @@ func (x *TopologyTotals) GetQueued() uint32 {
 	return 0
 }
 
+// One live command or query contract, as the catalogue shows it: the type, its versions, both
+// JSON Schemas and the services and instances serving it. Never contains payloads or headers.
+type CatalogEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Fully qualified type name.
+	Type string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	// Command or query.
+	Kind ContractKind `protobuf:"varint,2,opt,name=kind,proto3,enum=snodra.hub.v1.ContractKind" json:"kind,omitempty"`
+	// The payload (request message) version.
+	PayloadVersion uint32 `protobuf:"varint,3,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	// The response (reply message) version.
+	ResponseVersion uint32 `protobuf:"varint,4,opt,name=response_version,json=responseVersion,proto3" json:"response_version,omitempty"`
+	// JSON Schema of the payload, UTF-8.
+	PayloadSchema []byte `protobuf:"bytes,5,opt,name=payload_schema,json=payloadSchema,proto3" json:"payload_schema,omitempty"`
+	// JSON Schema of the response, UTF-8.
+	ResponseSchema []byte `protobuf:"bytes,6,opt,name=response_schema,json=responseSchema,proto3" json:"response_schema,omitempty"`
+	// Every service serving this contract, sorted.
+	Services []string `protobuf:"bytes,7,rep,name=services,proto3" json:"services,omitempty"`
+	// Every instance serving this contract, sorted.
+	Instances     []string `protobuf:"bytes,8,rep,name=instances,proto3" json:"instances,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CatalogEntry) Reset() {
+	*x = CatalogEntry{}
+	mi := &file_hub_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CatalogEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CatalogEntry) ProtoMessage() {}
+
+func (x *CatalogEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CatalogEntry.ProtoReflect.Descriptor instead.
+func (*CatalogEntry) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *CatalogEntry) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *CatalogEntry) GetKind() ContractKind {
+	if x != nil {
+		return x.Kind
+	}
+	return ContractKind_CONTRACT_KIND_UNSPECIFIED
+}
+
+func (x *CatalogEntry) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *CatalogEntry) GetResponseVersion() uint32 {
+	if x != nil {
+		return x.ResponseVersion
+	}
+	return 0
+}
+
+func (x *CatalogEntry) GetPayloadSchema() []byte {
+	if x != nil {
+		return x.PayloadSchema
+	}
+	return nil
+}
+
+func (x *CatalogEntry) GetResponseSchema() []byte {
+	if x != nil {
+		return x.ResponseSchema
+	}
+	return nil
+}
+
+func (x *CatalogEntry) GetServices() []string {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+func (x *CatalogEntry) GetInstances() []string {
+	if x != nil {
+		return x.Instances
+	}
+	return nil
+}
+
+// Request for the whole live catalogue. Carries no parameters.
+type ListCatalogRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListCatalogRequest) Reset() {
+	*x = ListCatalogRequest{}
+	mi := &file_hub_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCatalogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCatalogRequest) ProtoMessage() {}
+
+func (x *ListCatalogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListCatalogRequest.ProtoReflect.Descriptor instead.
+func (*ListCatalogRequest) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{48}
+}
+
+// Every live command and query contract; empty when the catalogue is switched off. Events are not
+// part of the Catalog service; the dashboard shows them.
+type ListCatalogResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Every live contract, sorted by type name, then payload version, then response version.
+	Entries       []*CatalogEntry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListCatalogResponse) Reset() {
+	*x = ListCatalogResponse{}
+	mi := &file_hub_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListCatalogResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListCatalogResponse) ProtoMessage() {}
+
+func (x *ListCatalogResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListCatalogResponse.ProtoReflect.Descriptor instead.
+func (*ListCatalogResponse) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *ListCatalogResponse) GetEntries() []*CatalogEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+// Request for one live contract, matched by type and versions.
+type GetCatalogRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Fully qualified type name.
+	Type string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	// The payload version to match; 0 (unset) reads as 1.
+	PayloadVersion uint32 `protobuf:"varint,2,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	// The response version to match; 0 (unset) reads as 1.
+	ResponseVersion uint32 `protobuf:"varint,3,opt,name=response_version,json=responseVersion,proto3" json:"response_version,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GetCatalogRequest) Reset() {
+	*x = GetCatalogRequest{}
+	mi := &file_hub_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCatalogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCatalogRequest) ProtoMessage() {}
+
+func (x *GetCatalogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCatalogRequest.ProtoReflect.Descriptor instead.
+func (*GetCatalogRequest) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *GetCatalogRequest) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *GetCatalogRequest) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *GetCatalogRequest) GetResponseVersion() uint32 {
+	if x != nil {
+		return x.ResponseVersion
+	}
+	return 0
+}
+
 var File_hub_proto protoreflect.FileDescriptor
 
 const file_hub_proto_rawDesc = "" +
@@ -4477,7 +5042,7 @@ const file_hub_proto_rawDesc = "" +
 	"\x06cancel\x18\t \x01(\v2\x15.snodra.hub.v1.CancelH\x00R\x06cancel\x129\n" +
 	"\acontrol\x18\n" +
 	" \x01(\v2\x1d.snodra.hub.v1.ControlRequestH\x00R\acontrolB\t\n" +
-	"\amessage\"\xa7\x04\n" +
+	"\amessage\"\xac\x05\n" +
 	"\bRegister\x12!\n" +
 	"\fservice_name\x18\x01 \x01(\tR\vserviceName\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
@@ -4493,10 +5058,27 @@ const file_hub_proto_rawDesc = "" +
 	" \x03(\v2!.snodra.hub.v1.Register.TagsEntryR\x04tags\x12%\n" +
 	"\x0eclient_version\x18\f \x01(\tR\rclientVersion\x12,\n" +
 	"\x12shared_query_types\x18\r \x03(\tR\x10sharedQueryTypes\x128\n" +
-	"\x18subscription_query_types\x18\x0e \x03(\tR\x16subscriptionQueryTypes\x1a7\n" +
+	"\x18subscription_query_types\x18\x0e \x03(\tR\x16subscriptionQueryTypes\x12<\n" +
+	"\tcontracts\x18\x0f \x03(\v2\x1e.snodra.hub.v1.MessageContractR\tcontracts\x12E\n" +
+	"\x0fevent_contracts\x18\x10 \x03(\v2\x1c.snodra.hub.v1.EventContractR\x0eeventContracts\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x05\x10\x06J\x04\b\x06\x10\a\"5\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x05\x10\x06J\x04\b\x06\x10\a\"\xdf\x02\n" +
+	"\x0fMessageContract\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12/\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1b.snodra.hub.v1.ContractKindR\x04kind\x12\x16\n" +
+	"\x06shared\x18\x03 \x01(\bR\x06shared\x12\"\n" +
+	"\fsubscription\x18\x04 \x01(\bR\fsubscription\x12'\n" +
+	"\x0fpayload_version\x18\x05 \x01(\rR\x0epayloadVersion\x12)\n" +
+	"\x10response_version\x18\x06 \x01(\rR\x0fresponseVersion\x12%\n" +
+	"\x0epayload_schema\x18\a \x01(\fR\rpayloadSchema\x12'\n" +
+	"\x0fresponse_schema\x18\b \x01(\fR\x0eresponseSchema\x12'\n" +
+	"\x0fschema_override\x18\t \x01(\bR\x0eschemaOverride\"\x9c\x01\n" +
+	"\rEventContract\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
+	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\x12%\n" +
+	"\x0epayload_schema\x18\x03 \x01(\fR\rpayloadSchema\x12'\n" +
+	"\x0fschema_override\x18\x04 \x01(\bR\x0eschemaOverride\"5\n" +
 	"\aPermits\x12\x14\n" +
 	"\x05count\x18\x01 \x01(\rR\x05count\x12\x14\n" +
 	"\x05grant\x18\x02 \x01(\rR\x05grant\"\xaa\x01\n" +
@@ -4759,7 +5341,27 @@ const file_hub_proto_rawDesc = "" +
 	"\vquery_types\x18\x04 \x01(\rR\n" +
 	"queryTypes\x12\x1b\n" +
 	"\tin_flight\x18\x05 \x01(\rR\binFlight\x12\x16\n" +
-	"\x06queued\x18\x06 \x01(\rR\x06queued*\xa4\x01\n" +
+	"\x06queued\x18\x06 \x01(\rR\x06queued\"\xb1\x02\n" +
+	"\fCatalogEntry\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12/\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1b.snodra.hub.v1.ContractKindR\x04kind\x12'\n" +
+	"\x0fpayload_version\x18\x03 \x01(\rR\x0epayloadVersion\x12)\n" +
+	"\x10response_version\x18\x04 \x01(\rR\x0fresponseVersion\x12%\n" +
+	"\x0epayload_schema\x18\x05 \x01(\fR\rpayloadSchema\x12'\n" +
+	"\x0fresponse_schema\x18\x06 \x01(\fR\x0eresponseSchema\x12\x1a\n" +
+	"\bservices\x18\a \x03(\tR\bservices\x12\x1c\n" +
+	"\tinstances\x18\b \x03(\tR\tinstances\"\x14\n" +
+	"\x12ListCatalogRequest\"L\n" +
+	"\x13ListCatalogResponse\x125\n" +
+	"\aentries\x18\x01 \x03(\v2\x1b.snodra.hub.v1.CatalogEntryR\aentries\"{\n" +
+	"\x11GetCatalogRequest\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
+	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\x12)\n" +
+	"\x10response_version\x18\x03 \x01(\rR\x0fresponseVersion*a\n" +
+	"\fContractKind\x12\x1d\n" +
+	"\x19CONTRACT_KIND_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15CONTRACT_KIND_COMMAND\x10\x01\x12\x17\n" +
+	"\x13CONTRACT_KIND_QUERY\x10\x02*\xa4\x01\n" +
 	"\x0eProcessorState\x12\x1f\n" +
 	"\x1bPROCESSOR_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PROCESSOR_STARTING\x10\x01\x12\x15\n" +
@@ -4801,7 +5403,10 @@ const file_hub_proto_rawDesc = "" +
 	"\tCANCELLED\x10\t2\x9d\x01\n" +
 	"\x03Hub\x12I\n" +
 	"\aConnect\x12\x1c.snodra.hub.v1.ClientMessage\x1a\x1c.snodra.hub.v1.ServerMessage(\x010\x01\x12K\n" +
-	"\bTopology\x12\x1e.snodra.hub.v1.TopologyRequest\x1a\x1f.snodra.hub.v1.TopologyResponseB\"\n" +
+	"\bTopology\x12\x1e.snodra.hub.v1.TopologyRequest\x1a\x1f.snodra.hub.v1.TopologyResponse2\x9e\x01\n" +
+	"\aCatalog\x12M\n" +
+	"\x04List\x12!.snodra.hub.v1.ListCatalogRequest\x1a\".snodra.hub.v1.ListCatalogResponse\x12D\n" +
+	"\x03Get\x12 .snodra.hub.v1.GetCatalogRequest\x1a\x1b.snodra.hub.v1.CatalogEntryB\"\n" +
 	"\x1ecom.damoreira.snodra.server.v1P\x01b\x06proto3"
 
 var (
@@ -4816,137 +5421,153 @@ func file_hub_proto_rawDescGZIP() []byte {
 	return file_hub_proto_rawDescData
 }
 
-var file_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_hub_proto_goTypes = []any{
-	(ProcessorState)(0),               // 0: snodra.hub.v1.ProcessorState
-	(ControlRefusal)(0),               // 1: snodra.hub.v1.ControlRefusal
-	(RequestMode)(0),                  // 2: snodra.hub.v1.RequestMode
-	(RequestKind)(0),                  // 3: snodra.hub.v1.RequestKind
-	(ErrorCode)(0),                    // 4: snodra.hub.v1.ErrorCode
-	(*ClientMessage)(nil),             // 5: snodra.hub.v1.ClientMessage
-	(*ServerMessage)(nil),             // 6: snodra.hub.v1.ServerMessage
-	(*Register)(nil),                  // 7: snodra.hub.v1.Register
-	(*Permits)(nil),                   // 8: snodra.hub.v1.Permits
-	(*InstanceStatus)(nil),            // 9: snodra.hub.v1.InstanceStatus
-	(*ProcessorStatus)(nil),           // 10: snodra.hub.v1.ProcessorStatus
-	(*SegmentStatus)(nil),             // 11: snodra.hub.v1.SegmentStatus
-	(*ControlRequest)(nil),            // 12: snodra.hub.v1.ControlRequest
-	(*ProcessorPause)(nil),            // 13: snodra.hub.v1.ProcessorPause
-	(*ProcessorResume)(nil),           // 14: snodra.hub.v1.ProcessorResume
-	(*ResetPrepare)(nil),              // 15: snodra.hub.v1.ResetPrepare
-	(*ResetExecute)(nil),              // 16: snodra.hub.v1.ResetExecute
-	(*ResetFinish)(nil),               // 17: snodra.hub.v1.ResetFinish
-	(*ResetTarget)(nil),               // 18: snodra.hub.v1.ResetTarget
-	(*SegmentPositions)(nil),          // 19: snodra.hub.v1.SegmentPositions
-	(*SegmentPosition)(nil),           // 20: snodra.hub.v1.SegmentPosition
-	(*DeadLetterList)(nil),            // 21: snodra.hub.v1.DeadLetterList
-	(*DeadLetterRetry)(nil),           // 22: snodra.hub.v1.DeadLetterRetry
-	(*DeadLetterRetryAll)(nil),        // 23: snodra.hub.v1.DeadLetterRetryAll
-	(*DeadLetterDiscard)(nil),         // 24: snodra.hub.v1.DeadLetterDiscard
-	(*ControlReply)(nil),              // 25: snodra.hub.v1.ControlReply
-	(*ControlOk)(nil),                 // 26: snodra.hub.v1.ControlOk
-	(*ControlRefused)(nil),            // 27: snodra.hub.v1.ControlRefused
-	(*ResetOutcome)(nil),              // 28: snodra.hub.v1.ResetOutcome
-	(*ReplayRange)(nil),               // 29: snodra.hub.v1.ReplayRange
-	(*DeadLetterPage)(nil),            // 30: snodra.hub.v1.DeadLetterPage
-	(*DeadLetterSummary)(nil),         // 31: snodra.hub.v1.DeadLetterSummary
-	(*DeadLetterRetryOutcome)(nil),    // 32: snodra.hub.v1.DeadLetterRetryOutcome
-	(*DeadLetterRetryAllOutcome)(nil), // 33: snodra.hub.v1.DeadLetterRetryAllOutcome
-	(*Credentials)(nil),               // 34: snodra.hub.v1.Credentials
-	(*RegisterAck)(nil),               // 35: snodra.hub.v1.RegisterAck
-	(*Request)(nil),                   // 36: snodra.hub.v1.Request
-	(*Reply)(nil),                     // 37: snodra.hub.v1.Reply
-	(*Error)(nil),                     // 38: snodra.hub.v1.Error
-	(*ReplyPart)(nil),                 // 39: snodra.hub.v1.ReplyPart
-	(*ReplyEnd)(nil),                  // 40: snodra.hub.v1.ReplyEnd
-	(*Flow)(nil),                      // 41: snodra.hub.v1.Flow
-	(*Cancel)(nil),                    // 42: snodra.hub.v1.Cancel
-	(*Heartbeat)(nil),                 // 43: snodra.hub.v1.Heartbeat
-	(*TopologyRequest)(nil),           // 44: snodra.hub.v1.TopologyRequest
-	(*TopologyResponse)(nil),          // 45: snodra.hub.v1.TopologyResponse
-	(*ServiceTopology)(nil),           // 46: snodra.hub.v1.ServiceTopology
-	(*InstanceTopology)(nil),          // 47: snodra.hub.v1.InstanceTopology
-	(*TypeOwnership)(nil),             // 48: snodra.hub.v1.TypeOwnership
-	(*TopologyTotals)(nil),            // 49: snodra.hub.v1.TopologyTotals
-	nil,                               // 50: snodra.hub.v1.Register.TagsEntry
-	nil,                               // 51: snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
-	nil,                               // 52: snodra.hub.v1.Request.HeadersEntry
-	nil,                               // 53: snodra.hub.v1.InstanceTopology.TagsEntry
+	(ContractKind)(0),                 // 0: snodra.hub.v1.ContractKind
+	(ProcessorState)(0),               // 1: snodra.hub.v1.ProcessorState
+	(ControlRefusal)(0),               // 2: snodra.hub.v1.ControlRefusal
+	(RequestMode)(0),                  // 3: snodra.hub.v1.RequestMode
+	(RequestKind)(0),                  // 4: snodra.hub.v1.RequestKind
+	(ErrorCode)(0),                    // 5: snodra.hub.v1.ErrorCode
+	(*ClientMessage)(nil),             // 6: snodra.hub.v1.ClientMessage
+	(*ServerMessage)(nil),             // 7: snodra.hub.v1.ServerMessage
+	(*Register)(nil),                  // 8: snodra.hub.v1.Register
+	(*MessageContract)(nil),           // 9: snodra.hub.v1.MessageContract
+	(*EventContract)(nil),             // 10: snodra.hub.v1.EventContract
+	(*Permits)(nil),                   // 11: snodra.hub.v1.Permits
+	(*InstanceStatus)(nil),            // 12: snodra.hub.v1.InstanceStatus
+	(*ProcessorStatus)(nil),           // 13: snodra.hub.v1.ProcessorStatus
+	(*SegmentStatus)(nil),             // 14: snodra.hub.v1.SegmentStatus
+	(*ControlRequest)(nil),            // 15: snodra.hub.v1.ControlRequest
+	(*ProcessorPause)(nil),            // 16: snodra.hub.v1.ProcessorPause
+	(*ProcessorResume)(nil),           // 17: snodra.hub.v1.ProcessorResume
+	(*ResetPrepare)(nil),              // 18: snodra.hub.v1.ResetPrepare
+	(*ResetExecute)(nil),              // 19: snodra.hub.v1.ResetExecute
+	(*ResetFinish)(nil),               // 20: snodra.hub.v1.ResetFinish
+	(*ResetTarget)(nil),               // 21: snodra.hub.v1.ResetTarget
+	(*SegmentPositions)(nil),          // 22: snodra.hub.v1.SegmentPositions
+	(*SegmentPosition)(nil),           // 23: snodra.hub.v1.SegmentPosition
+	(*DeadLetterList)(nil),            // 24: snodra.hub.v1.DeadLetterList
+	(*DeadLetterRetry)(nil),           // 25: snodra.hub.v1.DeadLetterRetry
+	(*DeadLetterRetryAll)(nil),        // 26: snodra.hub.v1.DeadLetterRetryAll
+	(*DeadLetterDiscard)(nil),         // 27: snodra.hub.v1.DeadLetterDiscard
+	(*ControlReply)(nil),              // 28: snodra.hub.v1.ControlReply
+	(*ControlOk)(nil),                 // 29: snodra.hub.v1.ControlOk
+	(*ControlRefused)(nil),            // 30: snodra.hub.v1.ControlRefused
+	(*ResetOutcome)(nil),              // 31: snodra.hub.v1.ResetOutcome
+	(*ReplayRange)(nil),               // 32: snodra.hub.v1.ReplayRange
+	(*DeadLetterPage)(nil),            // 33: snodra.hub.v1.DeadLetterPage
+	(*DeadLetterSummary)(nil),         // 34: snodra.hub.v1.DeadLetterSummary
+	(*DeadLetterRetryOutcome)(nil),    // 35: snodra.hub.v1.DeadLetterRetryOutcome
+	(*DeadLetterRetryAllOutcome)(nil), // 36: snodra.hub.v1.DeadLetterRetryAllOutcome
+	(*Credentials)(nil),               // 37: snodra.hub.v1.Credentials
+	(*RegisterAck)(nil),               // 38: snodra.hub.v1.RegisterAck
+	(*Request)(nil),                   // 39: snodra.hub.v1.Request
+	(*Reply)(nil),                     // 40: snodra.hub.v1.Reply
+	(*Error)(nil),                     // 41: snodra.hub.v1.Error
+	(*ReplyPart)(nil),                 // 42: snodra.hub.v1.ReplyPart
+	(*ReplyEnd)(nil),                  // 43: snodra.hub.v1.ReplyEnd
+	(*Flow)(nil),                      // 44: snodra.hub.v1.Flow
+	(*Cancel)(nil),                    // 45: snodra.hub.v1.Cancel
+	(*Heartbeat)(nil),                 // 46: snodra.hub.v1.Heartbeat
+	(*TopologyRequest)(nil),           // 47: snodra.hub.v1.TopologyRequest
+	(*TopologyResponse)(nil),          // 48: snodra.hub.v1.TopologyResponse
+	(*ServiceTopology)(nil),           // 49: snodra.hub.v1.ServiceTopology
+	(*InstanceTopology)(nil),          // 50: snodra.hub.v1.InstanceTopology
+	(*TypeOwnership)(nil),             // 51: snodra.hub.v1.TypeOwnership
+	(*TopologyTotals)(nil),            // 52: snodra.hub.v1.TopologyTotals
+	(*CatalogEntry)(nil),              // 53: snodra.hub.v1.CatalogEntry
+	(*ListCatalogRequest)(nil),        // 54: snodra.hub.v1.ListCatalogRequest
+	(*ListCatalogResponse)(nil),       // 55: snodra.hub.v1.ListCatalogResponse
+	(*GetCatalogRequest)(nil),         // 56: snodra.hub.v1.GetCatalogRequest
+	nil,                               // 57: snodra.hub.v1.Register.TagsEntry
+	nil,                               // 58: snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
+	nil,                               // 59: snodra.hub.v1.Request.HeadersEntry
+	nil,                               // 60: snodra.hub.v1.InstanceTopology.TagsEntry
 }
 var file_hub_proto_depIdxs = []int32{
-	7,  // 0: snodra.hub.v1.ClientMessage.register:type_name -> snodra.hub.v1.Register
-	36, // 1: snodra.hub.v1.ClientMessage.request:type_name -> snodra.hub.v1.Request
-	37, // 2: snodra.hub.v1.ClientMessage.reply:type_name -> snodra.hub.v1.Reply
-	43, // 3: snodra.hub.v1.ClientMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
-	8,  // 4: snodra.hub.v1.ClientMessage.permits:type_name -> snodra.hub.v1.Permits
-	39, // 5: snodra.hub.v1.ClientMessage.part:type_name -> snodra.hub.v1.ReplyPart
-	40, // 6: snodra.hub.v1.ClientMessage.end:type_name -> snodra.hub.v1.ReplyEnd
-	41, // 7: snodra.hub.v1.ClientMessage.flow:type_name -> snodra.hub.v1.Flow
-	42, // 8: snodra.hub.v1.ClientMessage.cancel:type_name -> snodra.hub.v1.Cancel
-	9,  // 9: snodra.hub.v1.ClientMessage.status:type_name -> snodra.hub.v1.InstanceStatus
-	34, // 10: snodra.hub.v1.ClientMessage.credentials:type_name -> snodra.hub.v1.Credentials
-	25, // 11: snodra.hub.v1.ClientMessage.control_reply:type_name -> snodra.hub.v1.ControlReply
-	36, // 12: snodra.hub.v1.ServerMessage.request:type_name -> snodra.hub.v1.Request
-	37, // 13: snodra.hub.v1.ServerMessage.reply:type_name -> snodra.hub.v1.Reply
-	38, // 14: snodra.hub.v1.ServerMessage.error:type_name -> snodra.hub.v1.Error
-	43, // 15: snodra.hub.v1.ServerMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
-	35, // 16: snodra.hub.v1.ServerMessage.register_ack:type_name -> snodra.hub.v1.RegisterAck
-	39, // 17: snodra.hub.v1.ServerMessage.part:type_name -> snodra.hub.v1.ReplyPart
-	40, // 18: snodra.hub.v1.ServerMessage.end:type_name -> snodra.hub.v1.ReplyEnd
-	41, // 19: snodra.hub.v1.ServerMessage.flow:type_name -> snodra.hub.v1.Flow
-	42, // 20: snodra.hub.v1.ServerMessage.cancel:type_name -> snodra.hub.v1.Cancel
-	12, // 21: snodra.hub.v1.ServerMessage.control:type_name -> snodra.hub.v1.ControlRequest
-	34, // 22: snodra.hub.v1.Register.credentials:type_name -> snodra.hub.v1.Credentials
-	50, // 23: snodra.hub.v1.Register.tags:type_name -> snodra.hub.v1.Register.TagsEntry
-	10, // 24: snodra.hub.v1.InstanceStatus.processors:type_name -> snodra.hub.v1.ProcessorStatus
-	0,  // 25: snodra.hub.v1.ProcessorStatus.state:type_name -> snodra.hub.v1.ProcessorState
-	11, // 26: snodra.hub.v1.ProcessorStatus.segments:type_name -> snodra.hub.v1.SegmentStatus
-	13, // 27: snodra.hub.v1.ControlRequest.pause:type_name -> snodra.hub.v1.ProcessorPause
-	14, // 28: snodra.hub.v1.ControlRequest.resume:type_name -> snodra.hub.v1.ProcessorResume
-	15, // 29: snodra.hub.v1.ControlRequest.reset_prepare:type_name -> snodra.hub.v1.ResetPrepare
-	16, // 30: snodra.hub.v1.ControlRequest.reset_execute:type_name -> snodra.hub.v1.ResetExecute
-	17, // 31: snodra.hub.v1.ControlRequest.reset_finish:type_name -> snodra.hub.v1.ResetFinish
-	21, // 32: snodra.hub.v1.ControlRequest.dead_letter_list:type_name -> snodra.hub.v1.DeadLetterList
-	22, // 33: snodra.hub.v1.ControlRequest.dead_letter_retry:type_name -> snodra.hub.v1.DeadLetterRetry
-	23, // 34: snodra.hub.v1.ControlRequest.dead_letter_retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAll
-	24, // 35: snodra.hub.v1.ControlRequest.dead_letter_discard:type_name -> snodra.hub.v1.DeadLetterDiscard
-	18, // 36: snodra.hub.v1.ResetExecute.target:type_name -> snodra.hub.v1.ResetTarget
-	19, // 37: snodra.hub.v1.ResetTarget.positions:type_name -> snodra.hub.v1.SegmentPositions
-	20, // 38: snodra.hub.v1.SegmentPositions.positions:type_name -> snodra.hub.v1.SegmentPosition
-	26, // 39: snodra.hub.v1.ControlReply.ok:type_name -> snodra.hub.v1.ControlOk
-	27, // 40: snodra.hub.v1.ControlReply.refused:type_name -> snodra.hub.v1.ControlRefused
-	28, // 41: snodra.hub.v1.ControlReply.reset:type_name -> snodra.hub.v1.ResetOutcome
-	30, // 42: snodra.hub.v1.ControlReply.dead_letters:type_name -> snodra.hub.v1.DeadLetterPage
-	32, // 43: snodra.hub.v1.ControlReply.retry:type_name -> snodra.hub.v1.DeadLetterRetryOutcome
-	33, // 44: snodra.hub.v1.ControlReply.retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAllOutcome
-	1,  // 45: snodra.hub.v1.ControlRefused.code:type_name -> snodra.hub.v1.ControlRefusal
-	29, // 46: snodra.hub.v1.ResetOutcome.ranges:type_name -> snodra.hub.v1.ReplayRange
-	31, // 47: snodra.hub.v1.DeadLetterPage.letters:type_name -> snodra.hub.v1.DeadLetterSummary
-	51, // 48: snodra.hub.v1.RegisterAck.type_timeouts_ms:type_name -> snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
-	3,  // 49: snodra.hub.v1.Request.kind:type_name -> snodra.hub.v1.RequestKind
-	52, // 50: snodra.hub.v1.Request.headers:type_name -> snodra.hub.v1.Request.HeadersEntry
-	2,  // 51: snodra.hub.v1.Request.mode:type_name -> snodra.hub.v1.RequestMode
-	38, // 52: snodra.hub.v1.Reply.error:type_name -> snodra.hub.v1.Error
-	4,  // 53: snodra.hub.v1.Error.code:type_name -> snodra.hub.v1.ErrorCode
-	38, // 54: snodra.hub.v1.ReplyPart.error:type_name -> snodra.hub.v1.Error
-	38, // 55: snodra.hub.v1.ReplyEnd.error:type_name -> snodra.hub.v1.Error
-	46, // 56: snodra.hub.v1.TopologyResponse.services:type_name -> snodra.hub.v1.ServiceTopology
-	48, // 57: snodra.hub.v1.TopologyResponse.types:type_name -> snodra.hub.v1.TypeOwnership
-	49, // 58: snodra.hub.v1.TopologyResponse.totals:type_name -> snodra.hub.v1.TopologyTotals
-	47, // 59: snodra.hub.v1.ServiceTopology.instances:type_name -> snodra.hub.v1.InstanceTopology
-	53, // 60: snodra.hub.v1.InstanceTopology.tags:type_name -> snodra.hub.v1.InstanceTopology.TagsEntry
-	10, // 61: snodra.hub.v1.InstanceTopology.processors:type_name -> snodra.hub.v1.ProcessorStatus
-	3,  // 62: snodra.hub.v1.TypeOwnership.kind:type_name -> snodra.hub.v1.RequestKind
-	5,  // 63: snodra.hub.v1.Hub.Connect:input_type -> snodra.hub.v1.ClientMessage
-	44, // 64: snodra.hub.v1.Hub.Topology:input_type -> snodra.hub.v1.TopologyRequest
-	6,  // 65: snodra.hub.v1.Hub.Connect:output_type -> snodra.hub.v1.ServerMessage
-	45, // 66: snodra.hub.v1.Hub.Topology:output_type -> snodra.hub.v1.TopologyResponse
-	65, // [65:67] is the sub-list for method output_type
-	63, // [63:65] is the sub-list for method input_type
-	63, // [63:63] is the sub-list for extension type_name
-	63, // [63:63] is the sub-list for extension extendee
-	0,  // [0:63] is the sub-list for field type_name
+	8,  // 0: snodra.hub.v1.ClientMessage.register:type_name -> snodra.hub.v1.Register
+	39, // 1: snodra.hub.v1.ClientMessage.request:type_name -> snodra.hub.v1.Request
+	40, // 2: snodra.hub.v1.ClientMessage.reply:type_name -> snodra.hub.v1.Reply
+	46, // 3: snodra.hub.v1.ClientMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
+	11, // 4: snodra.hub.v1.ClientMessage.permits:type_name -> snodra.hub.v1.Permits
+	42, // 5: snodra.hub.v1.ClientMessage.part:type_name -> snodra.hub.v1.ReplyPart
+	43, // 6: snodra.hub.v1.ClientMessage.end:type_name -> snodra.hub.v1.ReplyEnd
+	44, // 7: snodra.hub.v1.ClientMessage.flow:type_name -> snodra.hub.v1.Flow
+	45, // 8: snodra.hub.v1.ClientMessage.cancel:type_name -> snodra.hub.v1.Cancel
+	12, // 9: snodra.hub.v1.ClientMessage.status:type_name -> snodra.hub.v1.InstanceStatus
+	37, // 10: snodra.hub.v1.ClientMessage.credentials:type_name -> snodra.hub.v1.Credentials
+	28, // 11: snodra.hub.v1.ClientMessage.control_reply:type_name -> snodra.hub.v1.ControlReply
+	39, // 12: snodra.hub.v1.ServerMessage.request:type_name -> snodra.hub.v1.Request
+	40, // 13: snodra.hub.v1.ServerMessage.reply:type_name -> snodra.hub.v1.Reply
+	41, // 14: snodra.hub.v1.ServerMessage.error:type_name -> snodra.hub.v1.Error
+	46, // 15: snodra.hub.v1.ServerMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
+	38, // 16: snodra.hub.v1.ServerMessage.register_ack:type_name -> snodra.hub.v1.RegisterAck
+	42, // 17: snodra.hub.v1.ServerMessage.part:type_name -> snodra.hub.v1.ReplyPart
+	43, // 18: snodra.hub.v1.ServerMessage.end:type_name -> snodra.hub.v1.ReplyEnd
+	44, // 19: snodra.hub.v1.ServerMessage.flow:type_name -> snodra.hub.v1.Flow
+	45, // 20: snodra.hub.v1.ServerMessage.cancel:type_name -> snodra.hub.v1.Cancel
+	15, // 21: snodra.hub.v1.ServerMessage.control:type_name -> snodra.hub.v1.ControlRequest
+	37, // 22: snodra.hub.v1.Register.credentials:type_name -> snodra.hub.v1.Credentials
+	57, // 23: snodra.hub.v1.Register.tags:type_name -> snodra.hub.v1.Register.TagsEntry
+	9,  // 24: snodra.hub.v1.Register.contracts:type_name -> snodra.hub.v1.MessageContract
+	10, // 25: snodra.hub.v1.Register.event_contracts:type_name -> snodra.hub.v1.EventContract
+	0,  // 26: snodra.hub.v1.MessageContract.kind:type_name -> snodra.hub.v1.ContractKind
+	13, // 27: snodra.hub.v1.InstanceStatus.processors:type_name -> snodra.hub.v1.ProcessorStatus
+	1,  // 28: snodra.hub.v1.ProcessorStatus.state:type_name -> snodra.hub.v1.ProcessorState
+	14, // 29: snodra.hub.v1.ProcessorStatus.segments:type_name -> snodra.hub.v1.SegmentStatus
+	16, // 30: snodra.hub.v1.ControlRequest.pause:type_name -> snodra.hub.v1.ProcessorPause
+	17, // 31: snodra.hub.v1.ControlRequest.resume:type_name -> snodra.hub.v1.ProcessorResume
+	18, // 32: snodra.hub.v1.ControlRequest.reset_prepare:type_name -> snodra.hub.v1.ResetPrepare
+	19, // 33: snodra.hub.v1.ControlRequest.reset_execute:type_name -> snodra.hub.v1.ResetExecute
+	20, // 34: snodra.hub.v1.ControlRequest.reset_finish:type_name -> snodra.hub.v1.ResetFinish
+	24, // 35: snodra.hub.v1.ControlRequest.dead_letter_list:type_name -> snodra.hub.v1.DeadLetterList
+	25, // 36: snodra.hub.v1.ControlRequest.dead_letter_retry:type_name -> snodra.hub.v1.DeadLetterRetry
+	26, // 37: snodra.hub.v1.ControlRequest.dead_letter_retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAll
+	27, // 38: snodra.hub.v1.ControlRequest.dead_letter_discard:type_name -> snodra.hub.v1.DeadLetterDiscard
+	21, // 39: snodra.hub.v1.ResetExecute.target:type_name -> snodra.hub.v1.ResetTarget
+	22, // 40: snodra.hub.v1.ResetTarget.positions:type_name -> snodra.hub.v1.SegmentPositions
+	23, // 41: snodra.hub.v1.SegmentPositions.positions:type_name -> snodra.hub.v1.SegmentPosition
+	29, // 42: snodra.hub.v1.ControlReply.ok:type_name -> snodra.hub.v1.ControlOk
+	30, // 43: snodra.hub.v1.ControlReply.refused:type_name -> snodra.hub.v1.ControlRefused
+	31, // 44: snodra.hub.v1.ControlReply.reset:type_name -> snodra.hub.v1.ResetOutcome
+	33, // 45: snodra.hub.v1.ControlReply.dead_letters:type_name -> snodra.hub.v1.DeadLetterPage
+	35, // 46: snodra.hub.v1.ControlReply.retry:type_name -> snodra.hub.v1.DeadLetterRetryOutcome
+	36, // 47: snodra.hub.v1.ControlReply.retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAllOutcome
+	2,  // 48: snodra.hub.v1.ControlRefused.code:type_name -> snodra.hub.v1.ControlRefusal
+	32, // 49: snodra.hub.v1.ResetOutcome.ranges:type_name -> snodra.hub.v1.ReplayRange
+	34, // 50: snodra.hub.v1.DeadLetterPage.letters:type_name -> snodra.hub.v1.DeadLetterSummary
+	58, // 51: snodra.hub.v1.RegisterAck.type_timeouts_ms:type_name -> snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
+	4,  // 52: snodra.hub.v1.Request.kind:type_name -> snodra.hub.v1.RequestKind
+	59, // 53: snodra.hub.v1.Request.headers:type_name -> snodra.hub.v1.Request.HeadersEntry
+	3,  // 54: snodra.hub.v1.Request.mode:type_name -> snodra.hub.v1.RequestMode
+	41, // 55: snodra.hub.v1.Reply.error:type_name -> snodra.hub.v1.Error
+	5,  // 56: snodra.hub.v1.Error.code:type_name -> snodra.hub.v1.ErrorCode
+	41, // 57: snodra.hub.v1.ReplyPart.error:type_name -> snodra.hub.v1.Error
+	41, // 58: snodra.hub.v1.ReplyEnd.error:type_name -> snodra.hub.v1.Error
+	49, // 59: snodra.hub.v1.TopologyResponse.services:type_name -> snodra.hub.v1.ServiceTopology
+	51, // 60: snodra.hub.v1.TopologyResponse.types:type_name -> snodra.hub.v1.TypeOwnership
+	52, // 61: snodra.hub.v1.TopologyResponse.totals:type_name -> snodra.hub.v1.TopologyTotals
+	50, // 62: snodra.hub.v1.ServiceTopology.instances:type_name -> snodra.hub.v1.InstanceTopology
+	60, // 63: snodra.hub.v1.InstanceTopology.tags:type_name -> snodra.hub.v1.InstanceTopology.TagsEntry
+	13, // 64: snodra.hub.v1.InstanceTopology.processors:type_name -> snodra.hub.v1.ProcessorStatus
+	4,  // 65: snodra.hub.v1.TypeOwnership.kind:type_name -> snodra.hub.v1.RequestKind
+	0,  // 66: snodra.hub.v1.CatalogEntry.kind:type_name -> snodra.hub.v1.ContractKind
+	53, // 67: snodra.hub.v1.ListCatalogResponse.entries:type_name -> snodra.hub.v1.CatalogEntry
+	6,  // 68: snodra.hub.v1.Hub.Connect:input_type -> snodra.hub.v1.ClientMessage
+	47, // 69: snodra.hub.v1.Hub.Topology:input_type -> snodra.hub.v1.TopologyRequest
+	54, // 70: snodra.hub.v1.Catalog.List:input_type -> snodra.hub.v1.ListCatalogRequest
+	56, // 71: snodra.hub.v1.Catalog.Get:input_type -> snodra.hub.v1.GetCatalogRequest
+	7,  // 72: snodra.hub.v1.Hub.Connect:output_type -> snodra.hub.v1.ServerMessage
+	48, // 73: snodra.hub.v1.Hub.Topology:output_type -> snodra.hub.v1.TopologyResponse
+	55, // 74: snodra.hub.v1.Catalog.List:output_type -> snodra.hub.v1.ListCatalogResponse
+	53, // 75: snodra.hub.v1.Catalog.Get:output_type -> snodra.hub.v1.CatalogEntry
+	72, // [72:76] is the sub-list for method output_type
+	68, // [68:72] is the sub-list for method input_type
+	68, // [68:68] is the sub-list for extension type_name
+	68, // [68:68] is the sub-list for extension extendee
+	0,  // [0:68] is the sub-list for field type_name
 }
 
 func init() { file_hub_proto_init() }
@@ -4980,7 +5601,7 @@ func file_hub_proto_init() {
 		(*ServerMessage_Cancel)(nil),
 		(*ServerMessage_Control)(nil),
 	}
-	file_hub_proto_msgTypes[7].OneofWrappers = []any{
+	file_hub_proto_msgTypes[9].OneofWrappers = []any{
 		(*ControlRequest_Pause)(nil),
 		(*ControlRequest_Resume)(nil),
 		(*ControlRequest_ResetPrepare)(nil),
@@ -4991,13 +5612,13 @@ func file_hub_proto_init() {
 		(*ControlRequest_DeadLetterRetryAll)(nil),
 		(*ControlRequest_DeadLetterDiscard)(nil),
 	}
-	file_hub_proto_msgTypes[13].OneofWrappers = []any{
+	file_hub_proto_msgTypes[15].OneofWrappers = []any{
 		(*ResetTarget_Earliest)(nil),
 		(*ResetTarget_Latest)(nil),
 		(*ResetTarget_TimestampMs)(nil),
 		(*ResetTarget_Positions)(nil),
 	}
-	file_hub_proto_msgTypes[20].OneofWrappers = []any{
+	file_hub_proto_msgTypes[22].OneofWrappers = []any{
 		(*ControlReply_Ok)(nil),
 		(*ControlReply_Refused)(nil),
 		(*ControlReply_Reset_)(nil),
@@ -5005,11 +5626,11 @@ func file_hub_proto_init() {
 		(*ControlReply_Retry)(nil),
 		(*ControlReply_RetryAll)(nil),
 	}
-	file_hub_proto_msgTypes[29].OneofWrappers = []any{
+	file_hub_proto_msgTypes[31].OneofWrappers = []any{
 		(*Credentials_Token)(nil),
 		(*Credentials_Jwt)(nil),
 	}
-	file_hub_proto_msgTypes[32].OneofWrappers = []any{
+	file_hub_proto_msgTypes[34].OneofWrappers = []any{
 		(*Reply_Payload)(nil),
 		(*Reply_Error)(nil),
 	}
@@ -5018,10 +5639,10 @@ func file_hub_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_proto_rawDesc), len(file_hub_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   49,
+			NumEnums:      6,
+			NumMessages:   55,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   2,
 		},
 		GoTypes:           file_hub_proto_goTypes,
 		DependencyIndexes: file_hub_proto_depIdxs,
