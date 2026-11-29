@@ -865,19 +865,61 @@ func TestAResponseOverrideOnTheRequestReplacesAnUntypedOrEmptyReply(t *testing.T
 	}
 }
 
-func TestAReplyThatIsAMessageKeepsItsOwnOverrideNotTheRequests(t *testing.T) {
-	d, err := responseDocument[schReplyRequest, schOverridden]()
+func TestAResponseOverrideOnTheRequestWithAMessageReplyIsRefused(t *testing.T) {
+	for _, doc := range []func() (document, error){
+		responseDocument[schReplyRequest, schOverridden],
+		responseDocument[schReplyRequest, *schOverridden],
+		responseDocument[schReplyRequest, schOrderPlaced],
+	} {
+		_, err := doc()
+		if err == nil {
+			t.Fatal("two descriptions of one response were accepted")
+		}
+		contains(t, err.Error(), "the reply type", "is a message type", "its own JSONSchema() describes the response",
+			"schReplyRequest", "ResponseJSONSchema()")
+	}
+	// Without the request's override a message reply keeps its own.
+	d, err := responseDocument[schQuery, schOverridden]()
 	if err != nil {
 		t.Fatal(err)
 	}
 	is(t, d.override, true)
-	contains(t, string(d.schema), `"title" : "fixtures.Overridden"`)
-	d, err = responseDocument[schReplyRequest, schOrderPlaced]()
+}
+
+func TestTwoOverridesForAnUntypedReplyAreRefusedNamingBothTypes(t *testing.T) {
+	_, err := responseDocument[schReplyRequest, schOverrideReply]()
+	if err == nil {
+		t.Fatal("two overrides for one response were accepted")
+	}
+	contains(t, err.Error(), "two overrides", "schReplyRequest.ResponseJSONSchema()", "schOverrideReply.JSONSchema()")
+	// The reply's own override alone still works, and so does the request's alone.
+	d, err := responseDocument[schQuery, schOverrideReply]()
 	if err != nil {
 		t.Fatal(err)
 	}
-	is(t, d.override, false)
-	contains(t, string(d.schema), `"title":"fixtures.OrderPlaced"`)
+	is(t, d.override, true)
+}
+
+func TestAResponseOverrideOnTheRequestWithAnOverriddenSubscriptionTypeIsRefused(t *testing.T) {
+	_, err := subscriptionDocument[schWholeWatch, schNestedOverride, schUpdate]()
+	if err == nil {
+		t.Fatal("two overrides for one response were accepted")
+	}
+	contains(t, err.Error(), "two overrides", "schWholeWatch.ResponseJSONSchema()", "the initial type", "schNestedOverride.JSONSchema()")
+	_, err = subscriptionDocument[schWholeWatch, schInitial, *schNestedOverride]()
+	if err == nil {
+		t.Fatal("two overrides for one response were accepted")
+	}
+	contains(t, err.Error(), "the update type", "schNestedOverride.JSONSchema()")
+}
+
+type schNestedHolder struct {
+	Inner schNestedOverride `json:"inner"`
+}
+
+func TestAJSONSchemaOnANestedFieldTypeDoesNotApply(t *testing.T) {
+	is(t, generate(t, schNestedHolder{}, "fixtures.Holder"), canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.Holder","type":"object",
+ "properties":{"inner":{"type":"object"}},"required":["inner"]}`))
 }
 
 type schBadResponse struct{}

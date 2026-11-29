@@ -25,9 +25,12 @@ type Versioned interface{ MessageVersion() uint32 }
 // checked-in one, for example for a recursive type or a custom wire format. JSONSchema returns
 // the whole document, which is sent exactly as written: a UTF-8 JSON object of at most 64 KiB,
 // nested at most 100 levels, without duplicate keys. The method may be on a message type, which
-// overrides its own document, or on the reply or item type of a handler. It cannot be used on
-// the initial or update type of a subscription query, whose response is one document: describe
-// that with [ResponseSchemaOverride].
+// overrides its own document, or on the reply or item type of a handler. Only those apply: a
+// JSONSchema on the type of a nested field or element is not used, because the schema of a
+// type that is generated is generated whole. An override is never ignored: a reply type with
+// JSONSchema on a request that has [ResponseSchemaOverride] is a registration error, and so is
+// JSONSchema on the initial or update type of a subscription query, whose response is one
+// document: describe that with [ResponseSchemaOverride] and leave the types without it.
 // See https://snodra.damoreira.com/docs/library-authors/contracts/.
 type SchemaOverride interface{ JSONSchema() []byte }
 
@@ -36,8 +39,9 @@ type SchemaOverride interface{ JSONSchema() []byte }
 // response document is titled "<request type>.Response": a reply without content ([Empty]), a
 // reply type that is not a [Message] (a list, a plain structure), and the initial and update
 // pair of a subscription query. A reply type that is a [Message] is described by its own
-// [SchemaOverride]. ResponseJSONSchema returns the whole document, validated and sent as written
-// like any override.
+// [SchemaOverride], and a request that has this method with such a reply type is a registration
+// error. ResponseJSONSchema returns the whole document, validated and sent as written like any
+// override.
 // See https://snodra.damoreira.com/docs/library-authors/contracts/.
 type ResponseSchemaOverride interface{ ResponseJSONSchema() []byte }
 
@@ -119,14 +123,22 @@ func messageDocument(t reflect.Type, name string) (document, error) {
 // request. A type that is a Message is titled with its own name, carries its own version and is
 // overridden by its own JSONSchema; any other type (Empty, a list, a plain structure, any) is
 // titled "<request>.Response" at version 1 and is overridden by the request type's
-// ResponseJSONSchema (or, failing that, by a JSONSchema of its own).
+// ResponseJSONSchema or by a JSONSchema of its own. Two overrides for one document are an error.
 func replyDocument(request string, requestType, t reflect.Type) (document, error) {
 	name, version, named, err := replyIdentity(request, t)
 	if err != nil {
 		return document{}, err
 	}
 	if named {
+		if hasResponseOverride(requestType) {
+			return document{}, fmt.Errorf("snodra: the reply type %v is a message type: its own JSONSchema() describes the response, so %v.ResponseJSONSchema() is refused (remove one)", t, requestType)
+		}
 		return documentOf(t, name, version, overrideHint)
+	}
+	if hasResponseOverride(requestType) {
+		if hasOverride(t) {
+			return document{}, fmt.Errorf("snodra: two overrides describe the response of %v: %v.ResponseJSONSchema() and %v.JSONSchema() (remove one)", requestType, requestType, t)
+		}
 	}
 	if raw, ok, err := responseOverrideOf(requestType, name); err != nil || ok {
 		return document{version: version, schema: raw, override: ok}, err
@@ -168,12 +180,22 @@ func subscriptionDocumentOf(request string, requestType, initial, update reflect
 	if err != nil {
 		return document{}, err
 	}
+	g := &generator{title: title, hint: responseHint}
+	if hasResponseOverride(requestType) {
+		for _, side := range []struct {
+			name string
+			t    reflect.Type
+		}{{"initial", initial}, {"update", update}} {
+			if hasOverride(side.t) {
+				return document{}, fmt.Errorf("snodra: two overrides describe the response of %v: %v.ResponseJSONSchema() and the %s type %v.JSONSchema() (remove one)", requestType, requestType, side.name, side.t)
+			}
+		}
+	}
 	if raw, ok, err := responseOverrideOf(requestType, title); err != nil || ok {
 		return document{version: version, schema: raw, override: ok}, err
 	}
-	g := &generator{title: title, hint: responseHint}
 	nested := func(t reflect.Type, def string) (any, error) {
-		if _, has := newInstance(t).(SchemaOverride); has && t.Kind() != reflect.Interface {
+		if hasOverride(t) {
 			return nil, g.fail([]string{def}, "has a JSONSchema() override, which cannot be nested in the response of a subscription query")
 		}
 		return g.top(t, []string{def})
@@ -260,6 +282,21 @@ func overrideOf(t reflect.Type, name string) (schema []byte, ok bool, err error)
 		return nil
 	})
 	return validatedOverride(name, schema, ok, err)
+}
+
+// hasOverride tells whether t has a JSONSchema method.
+func hasOverride(t reflect.Type) bool {
+	if t.Kind() == reflect.Interface {
+		return false
+	}
+	_, has := newInstance(t).(SchemaOverride)
+	return has
+}
+
+// hasResponseOverride tells whether the request type t has a ResponseJSONSchema method.
+func hasResponseOverride(t reflect.Type) bool {
+	_, has := newInstance(t).(ResponseSchemaOverride)
+	return has
 }
 
 // responseOverrideOf is the checked-in schema the request type requestType returns from
