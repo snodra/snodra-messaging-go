@@ -230,10 +230,10 @@ settled; where an entry is settled its behaviour is the specification. The code 
 
 ### SG-15: a live stream closed with a refusal code
 
-- **Specification:** describes `ALREADY_EXISTS`, `INVALID_ARGUMENT`, `FAILED_PRECONDITION` (a contract that is live with
-  a different schema), `UNAUTHENTICATED` and `PERMISSION_DENIED` as the hub's answer to a `Register` instead of an ack; it says nothing of a stream closed with one of them after its
-  ack (for example access revoked on a live session), apart from the client certificate's expiry, which is an
-  ordinary reconnect.
+- **Specification:** describes `ALREADY_EXISTS`, `INVALID_ARGUMENT`, `FAILED_PRECONDITION` (a contract that is live
+  with a different schema), `UNAUTHENTICATED` and `PERMISSION_DENIED` as the hub's answer to a `Register` instead of an
+  ack; it says nothing of a stream closed with one of them after its ack (for example access revoked on a live
+  session), apart from the client certificate's expiry, which is an ordinary reconnect.
 - **Settled:** such a close is a refusal whether or not the stream was acknowledged (kept as the latest rejection, the
   next attempt after 80 to 100 % of the backoff cap), except the hub's close of an acknowledged certificate session
   at the certificate's end (`UNAUTHENTICATED` "certificate expired"), which reconnects from the backoff floor and

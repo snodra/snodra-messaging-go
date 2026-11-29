@@ -754,15 +754,33 @@ func TestALiveEventContractWithAnotherSchemaIsFailedPrecondition(t *testing.T) {
 func TestARegisterOfTheSameStreamReplacesItsOwnContracts(t *testing.T) {
 	hub := Start(t)
 	c := dial(t, hub.Addr())
+	send(t, c, registerMsg(commandRegister("i-1", command("orders.Place"), command("orders.Cancel"))))
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	is(t, len(hub.Contracts()), 2)
+	// The same contract again, one fewer: the stream's declaration is replaced.
+	send(t, c, registerMsg(commandRegister("i-1", command("orders.Place"))))
+	s.RecvRegister(t)
+	is(t, len(hub.Contracts()), 1)
+	// A new version of the type is another contract: accepted.
+	v2 := command("orders.Place")
+	v2.PayloadVersion, v2.PayloadSchema = 2, schema("v2")
+	send(t, c, registerMsg(commandRegister("i-1", v2)))
+	s.RecvRegister(t)
+	is(t, hub.Contracts()[0].GetPayloadVersion(), uint32(2))
+}
+
+func TestAReRegisterWithAChangedSchemaAtTheSameVersionIsFailedPrecondition(t *testing.T) {
+	hub := Start(t)
+	c := dial(t, hub.Addr())
 	send(t, c, registerMsg(commandRegister("i-1", command("orders.Place"))))
 	s := hub.Next(t)
 	s.RecvRegister(t)
-	is(t, len(hub.Contracts()), 1)
 	changed := command("orders.Place")
-	changed.PayloadSchema = schema("changed") // same key, new schema, but nobody else holds it
+	changed.PayloadSchema = schema("changed") // the same key, another schema: the instance alone holds it
 	send(t, c, registerMsg(commandRegister("i-1", changed)))
 	s.RecvRegister(t)
-	is(t, string(hub.Contracts()[0].GetPayloadSchema()), string(schema("changed")))
+	is(t, status.Code(recvErr(t, c)), codes.FailedPrecondition)
 }
 
 func TestWithoutTheCatalogueContractsAreIgnored(t *testing.T) {

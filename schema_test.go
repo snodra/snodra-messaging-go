@@ -275,6 +275,53 @@ func TestATopLevelAnyOrRawMessageIsOnlyTheEnvelope(t *testing.T) {
 	is(t, string(b), want)
 }
 
+// schOpen embeds json.RawMessage alone: encoding/json writes it as the raw value.
+type schOpen struct{ json.RawMessage }
+
+func (schOpen) MessageType() string { return "fixtures.Open" }
+
+// schOpenPtr embeds *json.RawMessage alone.
+type schOpenPtr struct{ *json.RawMessage }
+
+func (schOpenPtr) MessageType() string { return "fixtures.OpenPtr" }
+
+// schOpenNamed holds a json.RawMessage in a named field: an object with one property.
+type schOpenNamed struct {
+	Raw json.RawMessage `json:"raw"`
+}
+
+// schOpenAndMore embeds json.RawMessage beside another field.
+type schOpenAndMore struct {
+	json.RawMessage
+	N int `json:"n"`
+}
+
+func TestAStructThatOnlyEmbedsARawMessageIsAnyJSONValue(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		doc  func() (document, error)
+	}{
+		{"fixtures.Open", payloadDocument[schOpen]},
+		{"fixtures.OpenPtr", payloadDocument[schOpenPtr]},
+	} {
+		doc, err := c.doc()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		is(t, string(doc.schema), canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"`+c.name+`"}`))
+		is(t, doc.override, false)
+		is(t, doc.version, uint32(1))
+	}
+	// As a field, it is any JSON value too.
+	is(t, generate(t, struct {
+		V schOpen `json:"v"`
+	}{}, "fixtures.Holder"), canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.Holder","type":"object","properties":{"v":{}},"required":["v"]}`))
+	// A named field is a property, not the whole value.
+	is(t, generate(t, schOpenNamed{}, "fixtures.Named"), canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.Named","type":"object","properties":{"raw":{}},"required":["raw"]}`))
+	// Another field beside it: the promoted MarshalJSON writes only the raw value, so its form is unknown.
+	contains(t, generateErr(t, schOpenAndMore{}, "fixtures.More"), "json.Marshaler")
+}
+
 func TestAMessageWithoutFieldsIsAnObjectWithoutProperties(t *testing.T) {
 	is(t, generate(t, struct{}{}, "fixtures.None"), canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.None","type":"object"}`))
 }

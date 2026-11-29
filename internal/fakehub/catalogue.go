@@ -24,7 +24,9 @@ import (
 // is FAILED_PRECONDITION: a changed schema needs a new version. Schemas are compared in their
 // canonical form (keys sorted, no insignificant whitespace). A contract is live while a
 // registered stream declares it: a later Register of the stream replaces its contracts (one with
-// none strips them) and the end of the stream strips them. A version of 0 reads as 1.
+// none strips them) and the end of the stream strips them. A Register is judged against every live
+// contract, the instance's own included, so a changed schema at the same version is refused also
+// on a re-register. A version of 0 reads as 1.
 const (
 	maxSchemaBytes = 64 * 1024
 	maxSchemaDepth = 100
@@ -139,11 +141,11 @@ func (h *Hub) admit(s *Stream, r *hubpb.Register) (codes.Code, string) {
 	if code, msg := listsAgree(r, declared); code != codes.OK {
 		return code, msg
 	}
-	// What this Register replaces judges nothing: the stream's own earlier declaration, and, one
-	// session per instance id, an older stream of the instance that has not ended yet.
-	others := slices.DeleteFunc(slices.Clone(h.lives), func(l liveStream) bool { return l.stream == s || l.instance == r.GetInstanceId() })
+	// Judged against everything live, the instance's own earlier declaration included, as the
+	// reference hub checks before it removes the instance's old registration: a changed schema at
+	// the same version is refused even when the instance re-registers alone.
 	for key, c := range declared.contracts {
-		for _, other := range others {
+		for _, other := range h.lives {
 			if prior, ok := other.live.contracts[key]; ok && (!bytes.Equal(prior.payload, c.payload) || !bytes.Equal(prior.response, c.response)) {
 				return codes.FailedPrecondition, fmt.Sprintf("%s (payload %d, response %d) already has a live definition with a different schema; a changed schema needs a new version",
 					key.typ, key.payload, key.respond)
@@ -151,7 +153,7 @@ func (h *Hub) admit(s *Stream, r *hubpb.Register) (codes.Code, string) {
 		}
 	}
 	for key, schema := range declared.events {
-		for _, other := range others {
+		for _, other := range h.lives {
 			if prior, ok := other.live.events[key]; ok && !bytes.Equal(prior, schema) {
 				return codes.FailedPrecondition, fmt.Sprintf("event %s (payload %d) already has a live definition with a different schema; a changed schema needs a new version",
 					key.typ, key.payload)

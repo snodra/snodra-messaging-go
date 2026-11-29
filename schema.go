@@ -611,6 +611,17 @@ func (g *generator) dereference(t reflect.Type, path []string) (base reflect.Typ
 	return t, nullable, nil
 }
 
+// embedsOnlyRawMessage tells whether t is a struct whose one field is an anonymous, embedded
+// json.RawMessage or *json.RawMessage: encoding/json writes it through the promoted MarshalJSON,
+// as the raw value, so it is any JSON value.
+func embedsOnlyRawMessage(t reflect.Type) bool {
+	if t.Kind() != reflect.Struct || t.NumField() != 1 {
+		return false
+	}
+	f := t.Field(0)
+	return f.Anonymous && (f.Type == rawMessageType || f.Type == reflect.PointerTo(rawMessageType))
+}
+
 // field is the schema of a value of type t: a pointer is nullable.
 func (g *generator) field(t reflect.Type, path []string, quoted bool) (map[string]any, error) {
 	base, nullable, err := g.dereference(t, path)
@@ -641,7 +652,7 @@ func (g *generator) body(t reflect.Type, path []string, quoted bool) (map[string
 		return map[string]any{"type": "string", "format": "date-time"}, nil
 	case t == durationType:
 		return nil, g.fail(path, "has the type time.Duration, which has no schema in the supported subset (durations are refused)")
-	case t == rawMessageType:
+	case t == rawMessageType, embedsOnlyRawMessage(t):
 		return map[string]any{}, nil
 	case t.Kind() == reflect.Interface:
 		if t.NumMethod() == 0 {

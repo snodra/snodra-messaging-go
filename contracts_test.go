@@ -578,7 +578,7 @@ func TestFailedPreconditionIsARefusalWithAtMostOneRegisterInASecond(t *testing.T
 	rej, ok := second.Rejection()
 	is(t, ok, true)
 	is(t, rej.Code, "FAILED_PRECONDITION")
-	if !strings.Contains(rej.Message, "ct.Place") || !strings.Contains(rej.Message, "a changed schema needs a new version") {
+	if !strings.Contains(rej.Message, "ct.Place (payload 2, response 3)") || !strings.Contains(rej.Message, "a changed schema needs a new version") {
 		t.Fatalf("the hub's message: %q", rej.Message)
 	}
 	_, ok = first.Rejection()

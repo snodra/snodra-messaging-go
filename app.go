@@ -107,11 +107,12 @@ type App struct {
 // Rejection is a hub's refusal of the instance's Register: the hub closed the stream with
 // ALREADY_EXISTS (a type another service owns), INVALID_ARGUMENT, FAILED_PRECONDITION (a
 // contract that is live with a different schema), UNAUTHENTICATED or PERMISSION_DENIED instead
-// of acknowledging it. The instance keeps running and retries at its backoff cap. With [JWT], a failure to get an access token, when no stream could be
-// opened, is kept too (Code UNAUTHENTICATED, a Message that names the access token); it is
-// retried at the ordinary backoff. Like any kept refusal it is not cleared when a hub accepts
-// the Register later: a token endpoint that failed once at startup leaves it here while the
-// instance runs registered, and it replaces an earlier refusal by a hub.
+// of acknowledging it. The instance keeps running and retries at its backoff cap. With [JWT], a
+// failure to get an access token, when no stream could be opened, is kept too (Code
+// UNAUTHENTICATED, a Message that names the access token); it is retried at the ordinary
+// backoff. Like any kept refusal it is not cleared when a hub accepts the Register later: a
+// token endpoint that failed once at startup leaves it here while the instance runs registered,
+// and it replaces an earlier refusal by a hub.
 type Rejection struct {
 	// Hub is the hub's address (host:port); a refused Register carries no hub id.
 	Hub string
