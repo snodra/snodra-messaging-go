@@ -69,7 +69,8 @@ func (r *sagaRelay) deliverNotice(ctx context.Context, entry SagaDispatch) {
 	if !present {
 		correlation = entry.ID
 	}
-	headers := map[string]string{HeaderID: messageID, HeaderType: commandFailedTypeName, HeaderCorrelationID: correlation}
+	headers := map[string]string{HeaderID: messageID, HeaderType: commandFailedTypeName, HeaderCorrelationID: correlation,
+		HeaderSchemaVersion: "1"}
 	if err := app.dispatchLocalEvent(ctx, commandFailedTypeName, payload, messageID, correlation, "", headers); err != nil {
 		attempts := entry.NoticeAttempts + 1
 		if attempts >= app.cfg.events.sagaDispatchTries {

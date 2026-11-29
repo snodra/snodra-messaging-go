@@ -107,7 +107,8 @@ func TestPublishFillsTheSevenHeaders(t *testing.T) {
 			t.Errorf("the event has no %q header", name)
 		}
 	}
-	is(t, len(outgoing.Headers), len(EventHeaders))
+	is(t, outgoing.Headers[HeaderSchemaVersion], "1") // the version of the type, explicit
+	is(t, len(outgoing.Headers), len(EventHeaders)+1)
 }
 
 // Outside any handling the event has a fresh correlation id, no userId and no traceparent.

@@ -81,7 +81,7 @@ func TestOutsideAnyHandlingTheCorrelationIDIsFresh(t *testing.T) {
 		r := s.RecvRequest(t)
 		id := r.GetHeaders()["correlationId"]
 		is(t, uuidV4.MatchString(id), true)
-		is(t, len(r.GetHeaders()), 1) // no authorization, no traceparent
+		is(t, len(r.GetHeaders()), 3) // the two versions; no authorization, no traceparent
 		seen[id] = true
 		s.Send(t, replyTo(r.GetId(), `{}`))
 		is(t, await(t, sent).err, nil)

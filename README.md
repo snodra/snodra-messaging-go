@@ -30,6 +30,10 @@ retries and timeouts.
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `snodra.AlwaysRouteThroughHub(true)` sends it through the hub like any other request.
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are `iter.Seq2`.
+- **Message versions**: an optional `MessageVersion()` (default 1) names the version of a message type. Every request
+  carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode, in-process answers and the saga
+  relay included; every published event carries `snodra-schema-version`, and a consumer skips and acknowledges a record
+  of another version of a type it handles.
 - **Events** through an outbox: `Publish` appends the event in the transaction the context carries, and a relay in
   every instance publishes it to the event store, at least once. `Key` is the order key.
 - **Event handlers** with processed-event markers: `HandleEvent` runs in the `default` processor or in a named one

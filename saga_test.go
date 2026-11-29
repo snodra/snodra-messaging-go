@@ -1494,13 +1494,13 @@ func TestALocalSagaCommandAbandonedAtTheBoundIsTransient(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	err := sendRawCommand(ctx, app, "orders.ResolveOrder", []byte(`{"orderId":"o-1"}`), "", nil, 0)
+	err := sendRawCommand(ctx, app, "orders.ResolveOrder", []byte(`{"orderId":"o-1"}`), "", nil, defaultVersions, 0)
 	if !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("the abandoned local command: %v, want ErrOutcomeUnknown", err)
 	}
 	done, cancelNow := context.WithCancel(context.Background())
 	cancelNow()
-	err = sendRawCommand(done, app, "orders.ResolveOrder", []byte(`{"orderId":"o-1"}`), "", nil, 0)
+	err = sendRawCommand(done, app, "orders.ResolveOrder", []byte(`{"orderId":"o-1"}`), "", nil, defaultVersions, 0)
 	if !errors.Is(err, ErrNeverSent) {
 		t.Fatalf("the command with an ended context: %v, want ErrNeverSent", err)
 	}

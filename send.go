@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -135,7 +136,7 @@ func request[R any](ctx context.Context, app *App, kind hubpb.RequestKind, m Mes
 // doRequest is request without the telemetry; typ is the message type once it is known.
 func doRequest[R any](ctx context.Context, app *App, kind hubpb.RequestKind, m Message, opts []SendOption) (_ R, typ string, _ error) {
 	var zero R
-	out, err := prepare(ctx, app, kind, hubpb.RequestMode_UNARY, m, opts)
+	out, err := prepare(ctx, app, kind, hubpb.RequestMode_UNARY, m, reflect.TypeFor[R](), opts)
 	if out != nil {
 		typ = out.typ
 	}
@@ -186,10 +187,11 @@ type outgoing struct {
 	budget time.Duration // the time all attempts share, when the policy retries
 }
 
-// prepare checks a call of m in mode with opts and builds what its attempts send. Nothing is
-// sent when it fails; the outgoing it returns then holds the message type once that is known
-// (for the telemetry), nothing else.
-func prepare(ctx context.Context, app *App, kind hubpb.RequestKind, mode hubpb.RequestMode, m Message, opts []SendOption) (*outgoing, error) {
+// prepare checks a call of m in mode with opts and builds what its attempts send; response is the
+// type of the answer the caller expects (the reply, the stream item, the initial type of a
+// subscription), whose version goes in the request. Nothing is sent when it fails; the outgoing it
+// returns then holds the message type once that is known (for the telemetry), nothing else.
+func prepare(ctx context.Context, app *App, kind hubpb.RequestKind, mode hubpb.RequestMode, m Message, response reflect.Type, opts []SendOption) (*outgoing, error) {
 	if app == nil {
 		return nil, errors.New("snodra: send on a nil App")
 	}
@@ -197,7 +199,7 @@ func prepare(ctx context.Context, app *App, kind hubpb.RequestKind, mode hubpb.R
 	if err != nil {
 		return nil, err
 	}
-	out, err := prepareTyped(ctx, app, typ, kind, mode, m, opts)
+	out, err := prepareTyped(ctx, app, typ, kind, mode, m, response, opts)
 	if err != nil {
 		return &outgoing{typ: typ}, err
 	}
@@ -205,17 +207,21 @@ func prepare(ctx context.Context, app *App, kind hubpb.RequestKind, mode hubpb.R
 }
 
 // prepareTyped is prepare for a message named typ.
-func prepareTyped(ctx context.Context, app *App, typ string, kind hubpb.RequestKind, mode hubpb.RequestMode, m Message, opts []SendOption) (*outgoing, error) {
+func prepareTyped(ctx context.Context, app *App, typ string, kind hubpb.RequestKind, mode hubpb.RequestMode, m Message, response reflect.Type, opts []SendOption) (*outgoing, error) {
+	versions, err := versionsOf(m, typ, response)
+	if err != nil {
+		return nil, err
+	}
 	payload, err := app.cfg.codec.Marshal(m)
 	if err != nil {
 		return nil, fmt.Errorf("snodra: cannot encode %s: %w", typ, err)
 	}
-	return preparePayload(ctx, app, typ, kind, mode, payload, opts)
+	return preparePayload(ctx, app, typ, kind, mode, payload, versions, opts)
 }
 
-// preparePayload is prepareTyped with the payload already encoded: the relay sends a saga's
-// stored bytes without decoding them.
-func preparePayload(ctx context.Context, app *App, typ string, kind hubpb.RequestKind, mode hubpb.RequestMode, payload []byte, opts []SendOption) (*outgoing, error) {
+// preparePayload is prepareTyped with the payload already encoded and the versions known: the
+// relay sends a saga's stored bytes, with the versions the saga recorded, without decoding them.
+func preparePayload(ctx context.Context, app *App, typ string, kind hubpb.RequestKind, mode hubpb.RequestMode, payload []byte, versions requestVersions, opts []SendOption) (*outgoing, error) {
 	cfg, policy, err := sendSettings(app, typ, opts)
 	if err != nil {
 		return nil, err
@@ -241,6 +247,7 @@ func preparePayload(ctx context.Context, app *App, typ string, kind hubpb.Reques
 		priority = cfg.priority
 	}
 	headers := outgoingHeaders(ctx, cfg.headers, app.cfg.forwardJWT)
+	versions.set(headers)
 	app.tel.inject(ctx, headers)
 	tmpl := &hubpb.Request{
 		Kind:       kind,
@@ -274,8 +281,10 @@ func preparePayload(ctx context.Context, app *App, typ string, kind hubpb.Reques
 
 // sendRawCommand sends a command by its wire type and stored payload, the way a saga relay does:
 // no sender retry (the relay owns them), the caller's correlation/trace in ctx, and a local
-// handler when this service has one and does not route every request through the hub.
-func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, routingKey string, headers map[string]string, timeout time.Duration) error {
+// handler when this service has one and does not route every request through the hub. The
+// versions are the two the saga recorded with the command: they go on the request unchanged, also
+// on the local path, and are never given as caller headers, whose names are reserved.
+func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, routingKey string, headers map[string]string, versions requestVersions, timeout time.Duration) error {
 	opts := []SendOption{NoRetry()}
 	if routingKey != "" {
 		opts = append(opts, RoutingKey(routingKey))
@@ -285,8 +294,8 @@ func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, r
 	}
 	for name, value := range headers {
 		switch name {
-		case sagaCorrelationHeader, sagaTraceparentHeader:
-			continue // carried by the handling context, not as caller headers
+		case sagaCorrelationHeader, sagaTraceparentHeader, payloadVersionHeader, responseVersionHeader:
+			continue // carried by the handling context or by versions, not as caller headers
 		}
 		opts = append(opts, Header(name, value))
 	}
@@ -298,7 +307,7 @@ func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, r
 		h := app.handlers[typ]
 		app.mu.Unlock()
 		if h != nil && h.kind == kindCommand {
-			_, werr := app.serveLocally(ctx, h, hubpb.RequestKind_COMMAND, typ, payload, headers)
+			_, werr := app.serveLocally(ctx, h, hubpb.RequestKind_COMMAND, typ, payload, headers, versions)
 			if werr != nil {
 				if err := ctx.Err(); err != nil {
 					// The caller's bound ended while the handler ran: the handler may or may
@@ -310,7 +319,7 @@ func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, r
 			return nil
 		}
 	}
-	out, err := preparePayload(ctx, app, typ, hubpb.RequestKind_COMMAND, hubpb.RequestMode_UNARY, payload, opts)
+	out, err := preparePayload(ctx, app, typ, hubpb.RequestKind_COMMAND, hubpb.RequestMode_UNARY, payload, versions, opts)
 	if err != nil {
 		return err
 	}

@@ -79,17 +79,31 @@ func (c *SagaContext) End() { c.end = true }
 // none). It returns why the command cannot be recorded (a nil message, an unencodable payload,
 // or more than 999 messages in one handling); the handler decides whether to return the error,
 // which fails the handling and retries or parks the event.
+//
+// The command is recorded with the two schema versions it will be sent with: the version of its
+// type, and the response version of its handler when this instance handles it (1 when it does not,
+// or when the handler's reply is not a versioned message). For a command another service handles,
+// whose reply is a versioned message, use [SendReply].
 func (c *SagaContext) Send(command Message, routingKey string) error {
-	return c.record(DispatchCommand, command, routingKey)
+	return c.record(DispatchCommand, command, routingKey, nil)
+}
+
+// SendReply is [SagaContext.Send] for a command whose reply the caller names as R, so that the
+// command is recorded with the response version of R, which routes it to the handlers that answer
+// with that version. The reply itself is never read: a saga learns the outcome from the events
+// that follow.
+func SendReply[R any](c *SagaContext, command Message, routingKey string) error {
+	reply := reflect.TypeFor[R]()
+	return c.record(DispatchCommand, command, routingKey, &reply)
 }
 
 // Publish records event, to be appended to the outbox after the transaction commits, with key
 // (empty for none). The same limits as [SagaContext.Send] apply.
 func (c *SagaContext) Publish(event Message, key string) error {
-	return c.record(DispatchEvent, event, key)
+	return c.record(DispatchEvent, event, key, nil)
 }
 
-func (c *SagaContext) record(kind DispatchKind, message Message, routingKey string) error {
+func (c *SagaContext) record(kind DispatchKind, message Message, routingKey string, reply *reflect.Type) error {
 	if message == nil {
 		return errors.New("snodra: a saga cannot record a nil message")
 	}
@@ -99,6 +113,20 @@ func (c *SagaContext) record(kind DispatchKind, message Message, routingKey stri
 	typ, err := messageName(message)
 	if err != nil {
 		return err
+	}
+	headers := map[string]string{sagaCorrelationHeader: c.correlationID}
+	if kind == DispatchCommand {
+		versions, err := c.commandVersions(message, typ, reply)
+		if err != nil {
+			return err
+		}
+		versions.set(headers)
+	} else {
+		version, err := eventVersionOf(reflect.TypeOf(message), typ)
+		if err != nil {
+			return err
+		}
+		headers[payloadVersionHeader] = formatVersion(version)
 	}
 	payload, err := c.app.cfg.codec.Marshal(message)
 	if err != nil {
@@ -118,15 +146,37 @@ func (c *SagaContext) record(kind DispatchKind, message Message, routingKey stri
 	}
 	c.entries = append(c.entries, SagaDispatch{
 		ID: fmt.Sprintf("%s:%d", c.id, seq), SagaID: c.id, Seq: seq, Kind: kind,
-		Type: typ, Payload: string(payload), Headers: map[string]string{
-			sagaCorrelationHeader: c.correlationID,
-		},
+		Type: typ, Payload: string(payload), Headers: headers,
 		RoutingKey: key, CreatedAt: c.now,
 	})
 	if c.traceparent != "" {
 		c.entries[len(c.entries)-1].Headers[sagaTraceparentHeader] = c.traceparent
 	}
 	return nil
+}
+
+// commandVersions are the versions the saga records with the command: the version of its type and
+// the response version of reply, else of the handler of this instance, else 1.
+func (c *SagaContext) commandVersions(command Message, typ string, reply *reflect.Type) (requestVersions, error) {
+	payload, err := versionOf(reflect.TypeOf(command), typ)
+	if err != nil {
+		return requestVersions{}, err
+	}
+	response := uint32(1)
+	switch {
+	case reply != nil:
+		if response, err = responseVersionOf(typ, *reply); err != nil {
+			return requestVersions{}, err
+		}
+	default:
+		c.app.mu.Lock()
+		h := c.app.handlers[typ]
+		c.app.mu.Unlock()
+		if h != nil && h.kind == kindCommand {
+			response = max(h.response.version, 1)
+		}
+	}
+	return requestVersions{payload: payload, response: response}, nil
 }
 
 // Schedule records a deadline named name to fire after d, with payload (nil for none). It

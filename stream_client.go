@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"reflect"
 	"sync"
 	"time"
 
@@ -49,7 +50,7 @@ func InitialCredit(n uint32) SendOption { return func(c *sendConfig) { c.initial
 func Stream[T any](ctx context.Context, app *App, q Message, opts ...SendOption) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		var zero T
-		out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_STREAMING, q, opts)
+		out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_STREAMING, q, reflect.TypeFor[T](), opts)
 		if err != nil {
 			yield(zero, err)
 			return

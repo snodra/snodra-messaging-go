@@ -3,6 +3,7 @@ package snodra
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
@@ -52,7 +53,7 @@ type Gathered[R any] struct {
 // are dropped), the context's error, or a local failure.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Scatter-gather).
 func Gather[R any](ctx context.Context, app *App, q Message, opts ...SendOption) (*Gathered[R], error) {
-	out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_SCATTER_GATHER, q, opts)
+	out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_SCATTER_GATHER, q, reflect.TypeFor[R](), opts)
 	if err != nil {
 		return nil, err
 	}

@@ -24,12 +24,16 @@ var reservedHeaders = map[string]bool{
 	"tracestate":     true,
 	"correlationid":  true,
 	"correlation-id": true,
+
+	payloadVersionHeader:  true,
+	responseVersionHeader: true,
 }
 
 // Header adds the header name with value to this call's request; the handler sees it in
 // [MessageInfo].Headers. The names the library sets itself (authorization, traceparent,
-// tracestate, correlationId, correlation-id, in any letter case) are refused: the call fails
-// with [ErrReservedHeader] before anything is sent. A later Header of the same name wins.
+// tracestate, correlationId, correlation-id, and the schema version headers
+// snodra-schema-version and snodra-response-schema-version, in any letter case) are refused: the
+// call fails with [ErrReservedHeader] before anything is sent, never silently overwritten. A later Header of the same name wins.
 func Header(name, value string) SendOption {
 	return func(c *sendConfig) {
 		if c.headers == nil {

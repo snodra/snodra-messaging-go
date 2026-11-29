@@ -55,9 +55,15 @@ const (
 	HeaderUserID = "userId"
 	// HeaderTraceparent is the W3C trace context of the message that caused the event.
 	HeaderTraceparent = "traceparent"
+	// HeaderSchemaVersion is the version of the event's type, a positive integer as decimal text.
+	// Every event the library publishes carries it, always explicit; a consumer skips a record
+	// that names another version than the one registered for its type, reads an absent one as 1
+	// and treats a malformed one as an invalid record. It is not one of the seven [EventHeaders]:
+	// an event store carries it as any other header.
+	HeaderSchemaVersion = "snodra-schema-version"
 )
 
-// EventHeaders lists the seven headers, in the order the specification gives them.
+// EventHeaders lists the seven standard headers ([HeaderSchemaVersion] comes on top of them), in the order the specification gives them.
 var EventHeaders = [...]string{
 	HeaderType,
 	HeaderID,

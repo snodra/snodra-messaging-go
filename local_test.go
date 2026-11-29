@@ -44,7 +44,9 @@ func TestACommandThisInstanceHandlesIsAnsweredInProcess(t *testing.T) {
 	is(t, info.Type, "orders.PlaceOrder")
 	is(t, info.ID != "", true)
 	is(t, info.CorrelationID != "" && info.CorrelationID != info.ID, true) // a new correlation id
-	is(t, len(info.Headers), 2)
+	is(t, len(info.Headers), 4)
+	is(t, info.Headers["snodra-schema-version"], "1")
+	is(t, info.Headers["snodra-response-schema-version"], "1")
 	is(t, info.Headers["x-tenant"], "t-1")
 	is(t, info.Headers["correlationId"], info.CorrelationID)
 	s.Nothing(t, 200*ms, "request") // the hub saw nothing

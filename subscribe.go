@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"reflect"
 	"sync"
 	"time"
 
@@ -73,7 +74,7 @@ type Subscription[I, U any] struct {
 // subscription after that many updates. [RoutingKey] is ignored.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Subscription).
 func Subscribe[I, U any](ctx context.Context, app *App, q Message, opts ...SendOption) (*Subscription[I, U], error) {
-	out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_SUBSCRIPTION, q, opts)
+	out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_SUBSCRIPTION, q, reflect.TypeFor[I](), opts)
 	if err != nil {
 		return nil, err
 	}

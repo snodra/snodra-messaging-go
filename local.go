@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 	"github.com/snodra/snodra-messaging-go/internal/uuid"
@@ -54,6 +55,10 @@ func local[R any](ctx context.Context, app *App, h *handler, kind hubpb.RequestK
 	if err != nil {
 		return zero, err
 	}
+	versions, err := versionsOf(m, typ, reflect.TypeFor[R]())
+	if err != nil {
+		return zero, err
+	}
 	payload, err := app.cfg.codec.Marshal(m)
 	if err != nil {
 		return zero, fmt.Errorf("snodra: cannot encode %s: %w", typ, err)
@@ -61,7 +66,7 @@ func local[R any](ctx context.Context, app *App, h *handler, kind hubpb.RequestK
 	if err := ctx.Err(); err != nil {
 		return zero, fmt.Errorf("%w: %w", ErrNeverSent, err)
 	}
-	answer, werr := app.serveLocally(ctx, h, kind, typ, payload, cfg.headers)
+	answer, werr := app.serveLocally(ctx, h, kind, typ, payload, cfg.headers, versions)
 	if werr != nil {
 		if err := ctx.Err(); err != nil {
 			// The caller gave up while the handler ran: as for a written request, the context's
@@ -77,9 +82,10 @@ func local[R any](ctx context.Context, app *App, h *handler, kind hubpb.RequestK
 	return r, nil
 }
 
-// serveLocally runs h on payload, a request of kind and typ with the caller's own headers, under
-// ctx: its answer, or the error a hub request would have been answered with.
-func (a *App) serveLocally(ctx context.Context, h *handler, kind hubpb.RequestKind, typ string, payload []byte, own map[string]string) ([]byte, *hubpb.Error) {
+// serveLocally runs h on payload, a request of kind and typ with the caller's own headers and the
+// two version headers of versions, under ctx: its answer, or the error a hub request would have
+// been answered with.
+func (a *App) serveLocally(ctx context.Context, h *handler, kind hubpb.RequestKind, typ string, payload []byte, own map[string]string, versions requestVersions) ([]byte, *hubpb.Error) {
 	id := uuid.New()
 	fail := func(code hubpb.ErrorCode, msg string) *hubpb.Error {
 		return &hubpb.Error{RequestId: id, Code: code, Message: msg}
@@ -98,9 +104,10 @@ func (a *App) serveLocally(ctx context.Context, h *handler, kind hubpb.RequestKi
 	if correlation == "" {
 		correlation = uuid.New()
 	}
-	headers := make(map[string]string, len(own)+1)
+	headers := make(map[string]string, len(own)+3)
 	maps.Copy(headers, own)
 	headers[correlationIDHeader] = correlation
+	versions.set(headers)
 	scope := &handling{info: MessageInfo{ID: id, Type: typ, CorrelationID: correlation, Headers: headers}}
 	if parent != nil { // the caller of the request being handled calls on
 		scope.traceparent = parent.traceparent

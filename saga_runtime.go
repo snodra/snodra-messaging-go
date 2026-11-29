@@ -108,6 +108,20 @@ func (r *sagaRuntime) interested(eventType string) bool {
 	return r != nil && len(r.byEvent[eventType]) > 0
 }
 
+// eventVersion is the version of the event type eventType as the sagas consume it: the version their
+// handlers declare, which every consumer of the type shares; ok is false when no saga handles it.
+func (r *sagaRuntime) eventVersion(eventType string) (version uint32, ok bool) {
+	if r == nil {
+		return 0, false
+	}
+	for _, typ := range r.byEvent[eventType] {
+		if handlers := typ.handlers[eventType]; len(handlers) > 0 {
+			return max(handlers[0].doc.version, 1), true
+		}
+	}
+	return 0, false
+}
+
 // sagaMessage is what stage 2 knows of the delivered message: its identity, correlation, trace
 // and headers. The payload is passed separately, as stored.
 type sagaMessage struct {

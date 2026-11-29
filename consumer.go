@@ -242,6 +242,24 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 	if strings.TrimSpace(id) == "" {
 		id = s.p.subscription.Source + "-" + d.Segment + "-" + d.Position
 	}
+	// After the interest check: another version of a type this processor consumes is not its
+	// contract, so the record is skipped and acknowledged (the position advances; it is never
+	// retried and never a dead letter). An absent header reads 1; a malformed one is invalid.
+	if registered, consumed := a.registeredEventVersion(s.p, typeName); consumed {
+		version, ok := headerVersion(d.Headers, HeaderSchemaVersion)
+		if !ok {
+			a.log.Warn("an event record's schema version is not a version; parking it as a dead letter",
+				"processor", s.p.name, "type", typeName, "source", s.p.subscription.Source,
+				"segment", d.Segment, "position", d.Position)
+			return a.parkInvalid(ctx, s, d, "snodra-schema-version header is not a version")
+		}
+		if version != registered {
+			a.log.Debug("an event record is another version of its type than the processor consumes; skipping it",
+				"processor", s.p.name, "type", typeName, "id", id, "version", version, "consumes", registered)
+			a.acknowledge(s.p, s.sub, d)
+			return nil
+		}
+	}
 	if len(handlers) == 0 {
 		if a.sagaRuntime != nil && a.sagaRuntime.interested(typeName) && s.p.name == DefaultProcessor {
 			if err := a.runSagas(s.p, d, id, typeName); err != nil {

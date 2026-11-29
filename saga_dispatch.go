@@ -225,7 +225,13 @@ func (r *sagaRelay) dispatchEvent(ctx context.Context, entry SagaDispatch) bool 
 	if !present {
 		correlation = entry.ID
 	}
-	headers := map[string]string{HeaderCorrelationID: correlation}
+	version, ok := headerVersion(entry.Headers, payloadVersionHeader)
+	if !ok {
+		_ = tx.Rollback(txctx)
+		return r.invalidEvent(ctx, entry, fmt.Errorf("the recorded %s of %s is %q, not a version",
+			payloadVersionHeader, entry.Type, entry.Headers[payloadVersionHeader]))
+	}
+	headers := map[string]string{HeaderCorrelationID: correlation, HeaderSchemaVersion: formatVersion(version)}
 	if trace := validTraceparent(entry.Headers); trace != "" {
 		headers[HeaderTraceparent] = trace
 	}
@@ -290,11 +296,16 @@ func (r *sagaRelay) dispatchCommand(ctx context.Context, entry SagaDispatch) boo
 		sendCtx, cancel = context.WithTimeout(sendCtx, wait)
 		defer cancel()
 	}
+	versions, verr := recordedVersions(entry.Headers, entry.Type)
+	if verr != nil {
+		// A stored entry the library cannot have written: sending it again cannot succeed.
+		return r.fail(ctx, entry, FailureInvalid, verr.Error(), entry.Attempts)
+	}
 	headers := map[string]string{
 		idempotencyKeyHeader: entry.ID,
 		"saga-id":            entry.SagaID,
 	}
-	err := sendSagaCommand(sendCtx, app, entry, headers, wait, bound)
+	err := sendSagaCommand(sendCtx, app, entry, headers, versions, wait, bound)
 	if err == nil {
 		if err := app.cfg.store.Sagas().Dispatch.MarkDispatched(ctx, entry.ID, app.now()); err != nil {
 			app.log.Warn("could not mark a saga command dispatched", "saga", entry.SagaID, "entry", entry.ID, "error", err)
@@ -343,10 +354,10 @@ func (a *App) sagaCommandLocal(typ string) bool {
 // cannot hold the saga forever: the relay abandons the call at the bound and retries later with
 // the same idempotency key. The goroutine may outlive the bound when the handler ignores its
 // context; the library cannot stop a Go call, and the entry's key keeps a later retry harmless.
-func sendSagaCommand(ctx context.Context, app *App, entry SagaDispatch, headers map[string]string, wait, timeout time.Duration) error {
+func sendSagaCommand(ctx context.Context, app *App, entry SagaDispatch, headers map[string]string, versions requestVersions, wait, timeout time.Duration) error {
 	done := make(chan error, 1)
 	go func() {
-		done <- sendRawCommand(ctx, app, entry.Type, []byte(entry.Payload), derefString(entry.RoutingKey), headers, timeout)
+		done <- sendRawCommand(ctx, app, entry.Type, []byte(entry.Payload), derefString(entry.RoutingKey), headers, versions, timeout)
 	}()
 	if wait <= 0 {
 		return <-done

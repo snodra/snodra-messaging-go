@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -305,13 +306,19 @@ func Publish[E Message](ctx context.Context, app *App, e E, opts ...PublishOptio
 	if err := CheckOutboxPayload(typ, payload); err != nil {
 		return err
 	}
+	version, err := eventVersionOf(reflect.TypeFor[E](), typ)
+	if err != nil {
+		return err
+	}
 	now := app.now()
 	id := uuid.New()
+	headers := eventHeaders(ctx)
+	headers[HeaderSchemaVersion] = formatVersion(version)
 	entry := OutboxEntry{
 		ID:        id,
 		Type:      typ,
 		Key:       cfg.key,
-		Headers:   eventHeaders(ctx),
+		Headers:   headers,
 		Payload:   payload,
 		CreatedAt: now,
 		Seq:       app.nextOutboxSeq(),
