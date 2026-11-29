@@ -504,8 +504,8 @@ func TestAParkedRecordOfAnotherVersionIsSkippedByItsRetry(t *testing.T) {
 
 	s.Send(t, deadLetterRetryControl("retry-other", DefaultProcessor, other.ID))
 	outcome := s.RecvControlReply(t).GetRetry()
-	is(t, outcome.GetResult(), retryDuplicate) // the letter is gone and nothing failed
-	is(t, strings.HasPrefix(outcome.GetDetail(), "skipped:"), true)
+	is(t, outcome.GetResult(), "Skipped") // the letter is gone and nothing failed
+	is(t, outcome.GetDetail(), "the letter is version 1 of ver.Event, the processor consumes version 2")
 	is(t, calls.Load(), int64(0)) // the handler did not run
 	if got, _ := store.DeadLetters().Get(context.Background(), other.ID); got != nil {
 		t.Fatalf("the letter of another version is still parked: %+v", got)

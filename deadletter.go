@@ -158,9 +158,8 @@ const (
 	retryBlocked      = "Blocked"
 	retryNotRetriable = "NotRetriable"
 	retryNotFound     = "NotFound"
-	// retrySkipped is internal: the letter's record is another version of its type than the
-	// processor consumes, so it was deleted without running a handler. On the wire it is a
-	// Duplicate (the letter is gone, nothing failed) whose detail says so.
+	// retrySkipped: the letter's record is another version of its type than the processor
+	// consumes, so it was deleted without running a handler.
 	retrySkipped = "Skipped"
 )
 
@@ -205,7 +204,7 @@ func (a *App) retryDeadLetter(ctx context.Context, p *processor, letter *DeadLet
 			a.log.Info("a dead letter's event is another version of its type than the processor consumes; deleted the letter",
 				"processor", p.name, "letter", letter.ID, "version", version, "consumes", registered)
 			return retryOutcome{result: retrySkipped,
-				detail: fmt.Sprintf("skipped: the record is version %d of %s, the processor consumes version %d", version, typeName, registered)}, nil
+				detail: fmt.Sprintf("the letter is version %d of %s, the processor consumes version %d", version, typeName, registered)}, nil
 		}
 	}
 	markerID := ProcessorMarker(p.name, id)
