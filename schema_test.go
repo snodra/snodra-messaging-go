@@ -358,9 +358,16 @@ func keysOf(t *testing.T, document []byte, at ...string) []string {
 }
 
 func TestTheGeneratedPropertyNamesAreTheKeysTheDefaultCodecWrites(t *testing.T) {
+	note, one, raw, anything := "n", 1, json.RawMessage(`{}`), any(1)
+	zip, maybe := "z", schPriority("low")
+	// Every optional field is filled, so the codec writes every property the schema describes.
 	cases := []any{
-		schPlaceOrder{}, schTags{Raw: json.RawMessage(`1`), AnyField: 1}, schEmbedded{schOther: &schOther{}},
-		schEmbeddedRaw{}, schHolder{}, schAddress{},
+		schPlaceOrder{Express: true, Note: &note, Extra: raw},
+		schTags{Empty: "e", Zero: 1, Pointer: &one, AnyField: 1, Raw: raw, RawPtr: &raw, AnyPtr: &anything, Plain: 1, Renamed: "r", Dash: "d"},
+		schEmbedded{schOther: &schOther{}, Self: "s"},
+		schEmbeddedRaw{},
+		schHolder{Maybe: &maybe},
+		schAddress{Zip: &zip},
 	}
 	for _, v := range cases {
 		written, err := JSON.Marshal(v)
@@ -378,37 +385,9 @@ func TestTheGeneratedPropertyNamesAreTheKeysTheDefaultCodecWrites(t *testing.T) 
 		sort.Strings(wrote)
 		schema := generate(t, v, "fixtures.X")
 		if got := keysOf(t, []byte(schema), "properties"); !reflect.DeepEqual(got, wrote) {
-			// omitempty and nil pointers legitimately leave keys out of one value; all of them must be properties
-			for _, k := range wrote {
-				if !contains2(got, k) {
-					t.Errorf("%T: the codec writes %q, the schema does not describe it: %s", v, k, schema)
-				}
-			}
+			t.Errorf("%T: properties %v, codec keys %v", v, got, wrote)
 		}
 	}
-	// A value that sets every optional field makes the two key sets equal.
-	note, extra := "n", json.RawMessage(`{}`)
-	full := schPlaceOrder{Express: true, Note: &note, Extra: extra}
-	written, _ := JSON.Marshal(full)
-	var object map[string]any
-	_ = json.Unmarshal(written, &object)
-	var wrote []string
-	for k := range object {
-		wrote = append(wrote, k)
-	}
-	sort.Strings(wrote)
-	if got := keysOf(t, []byte(generate(t, full, "fixtures.PlaceOrder")), "properties"); !reflect.DeepEqual(got, wrote) {
-		t.Errorf("properties %v, codec keys %v", got, wrote)
-	}
-}
-
-func contains2(list []string, s string) bool {
-	for _, e := range list {
-		if e == s {
-			return true
-		}
-	}
-	return false
 }
 
 type schWidths struct {
@@ -655,13 +634,15 @@ func TestAGeneratedDocumentOver64KiBFailsNamingTheType(t *testing.T) {
 		})
 	}
 	big := reflect.New(reflect.StructOf(fields)).Elem().Interface()
-	b, err := schemaOf(reflect.TypeOf(big), "fixtures.Big")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = checkLimits("fixtures.Big", b)
+	_, err := schemaOf(reflect.TypeOf(big), "fixtures.Big")
 	if err == nil {
-		t.Fatalf("a %d byte document passed", len(b))
+		t.Fatal("a document over 64 KiB was generated")
+	}
+	contains(t, err.Error(), "'fixtures.Big'", "64 KiB")
+	// The document is also checked as a whole before it is sent.
+	err = checkLimits("fixtures.Big", []byte(`{"a":"`+strings.Repeat("x", 65*1024)+`"}`))
+	if err == nil {
+		t.Fatal("a document over 64 KiB passed")
 	}
 	contains(t, err.Error(), "'fixtures.Big'", "64 KiB")
 }
@@ -671,15 +652,18 @@ func TestAGeneratedDocumentNestedOver100LevelsFailsNamingTheType(t *testing.T) {
 	for i := 0; i < 101; i++ {
 		typ = reflect.SliceOf(typ)
 	}
-	doc, err := schemaOf(typ, "fixtures.Deep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = checkLimits("fixtures.Deep", doc)
+	_, err := schemaOf(typ, "fixtures.Deep")
 	if err == nil {
-		t.Fatal("a document nested 101 arrays deep passed")
+		t.Fatal("a document nested 101 arrays deep was generated")
 	}
-	contains(t, err.Error(), "'fixtures.Deep'", "levels deep")
+	contains(t, err.Error(), "'fixtures.Deep'", "nested too deeply")
+	// A document nested over the limit by its own braces is caught by the final check.
+	doc := []byte(strings.Repeat(`{"a":`, 101) + `0` + strings.Repeat(`}`, 101))
+	if err := checkLimits("fixtures.Deep", doc); err == nil {
+		t.Fatal("depth 101 passed")
+	} else {
+		contains(t, err.Error(), "'fixtures.Deep'", "levels deep")
+	}
 }
 
 func TestCheckLimitsAcceptsTheLimitsAndRejectsMore(t *testing.T) {
@@ -775,4 +759,240 @@ func TestAPointerMessageOverrideAndVersionAreFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	is(t, doc.override, true)
+}
+
+type schKind string
+
+func (schKind) EnumValues() []string { return []string{"a", "b"} }
+
+type schEnumKeys struct {
+	M map[schKind]string `json:"m"`
+}
+
+type schNumKind int
+
+func (schNumKind) EnumValues() []string { return []string{"1"} }
+
+type schNumKindHolder struct {
+	K schNumKind `json:"k"`
+}
+
+type schDupKind string
+
+func (schDupKind) EnumValues() []string { return []string{"a", "b", "a"} }
+
+type schDupHolder struct {
+	K schDupKind `json:"k"`
+}
+
+func TestAMapKeyedByAnEnumIsRefused(t *testing.T) {
+	contains(t, generateErr(t, schEnumKeys{}, "fixtures.E"), "field 'M'", "enum", "string keys")
+}
+
+func TestAnEnumValuesMethodOnANonStringTypeIsRefused(t *testing.T) {
+	contains(t, generateErr(t, schNumKindHolder{}, "fixtures.N"), "field 'K'", "not a string type")
+}
+
+func TestDuplicateEnumValuesAreRefused(t *testing.T) {
+	contains(t, generateErr(t, schDupHolder{}, "fixtures.D"), "field 'K'", `"a" twice`)
+}
+
+// A subscription whose response is described whole by the request type.
+type schWholeWatch struct{}
+
+func (schWholeWatch) MessageType() string { return "fixtures.WholeWatch" }
+func (schWholeWatch) ResponseJSONSchema() []byte {
+	return []byte(`{ "title":"fixtures.WholeWatch.Response", "type":"object", "n":1.50 }`)
+}
+
+type schNestedOverride struct{}
+
+func (schNestedOverride) JSONSchema() []byte { return []byte(`{"type":"object"}`) }
+
+type schUntypedReply struct {
+	Rows []string `json:"rows"`
+}
+
+type schReplyRequest struct{}
+
+func (schReplyRequest) MessageType() string { return "fixtures.ReplyRequest" }
+func (schReplyRequest) ResponseJSONSchema() []byte {
+	return []byte(`{"type":"object","title":"fixtures.ReplyRequest.Response","description":"mine"}`)
+}
+
+func TestAResponseOverrideOnTheRequestDescribesTheWholeSubscriptionResponse(t *testing.T) {
+	doc, err := subscriptionDocument[schWholeWatch, schInitial, schUpdate]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, doc.override, true)
+	is(t, doc.version, uint32(3))
+	is(t, string(doc.schema), `{ "title":"fixtures.WholeWatch.Response", "type":"object", "n":1.50 }`)
+	// Even a type that cannot be generated is fine: nothing is generated.
+	if _, err := subscriptionDocument[schWholeWatch, schNode, schUpdate](); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnOverrideOnAnInitialOrUpdateTypeOfASubscriptionIsRefused(t *testing.T) {
+	_, err := subscriptionDocument[schWatch, schNestedOverride, schUpdate]()
+	if err == nil {
+		t.Fatal("a nested override was accepted")
+	}
+	contains(t, err.Error(), "'fixtures.Watch.Response'", "field 'initial'", "cannot be nested",
+		"returned by ResponseJSONSchema() on the request type.")
+	_, err = subscriptionDocument[schWatch, schInitial, *schNestedOverride]()
+	if err == nil {
+		t.Fatal("a nested override was accepted")
+	}
+	contains(t, err.Error(), "field 'update'")
+}
+
+func TestAResponseOverrideOnTheRequestReplacesAnUntypedOrEmptyReply(t *testing.T) {
+	for _, doc := range []func() (document, error){
+		responseDocument[schReplyRequest, schUntypedReply],
+		responseDocument[schReplyRequest, Empty],
+		responseDocument[schReplyRequest, []string],
+		responseDocument[schReplyRequest, any],
+	} {
+		d, err := doc()
+		if err != nil {
+			t.Fatal(err)
+		}
+		is(t, d.override, true)
+		is(t, d.version, uint32(1))
+		is(t, string(d.schema), `{"type":"object","title":"fixtures.ReplyRequest.Response","description":"mine"}`)
+	}
+}
+
+func TestAReplyThatIsAMessageKeepsItsOwnOverrideNotTheRequests(t *testing.T) {
+	d, err := responseDocument[schReplyRequest, schOverridden]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, d.override, true)
+	contains(t, string(d.schema), `"title" : "fixtures.Overridden"`)
+	d, err = responseDocument[schReplyRequest, schOrderPlaced]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, d.override, false)
+	contains(t, string(d.schema), `"title":"fixtures.OrderPlaced"`)
+}
+
+type schBadResponse struct{}
+
+func (schBadResponse) MessageType() string        { return "fixtures.BadResponse" }
+func (schBadResponse) ResponseJSONSchema() []byte { return []byte(`{"a":1,"a":2}`) }
+
+type schBigResponse struct{}
+
+func (schBigResponse) MessageType() string { return "fixtures.BigResponse" }
+func (schBigResponse) ResponseJSONSchema() []byte {
+	return []byte(`{"a":"` + strings.Repeat("x", 65*1024) + `"}`)
+}
+
+func TestAResponseOverrideIsValidatedLikeAnyOverride(t *testing.T) {
+	_, err := responseDocument[schBadResponse, Empty]()
+	if err == nil {
+		t.Fatal("duplicate keys were accepted")
+	}
+	contains(t, err.Error(), "'fixtures.BadResponse.Response'", "duplicate key")
+	_, err = subscriptionDocument[schBigResponse, schInitial, schUpdate]()
+	if err == nil {
+		t.Fatal("65 KiB was accepted")
+	}
+	contains(t, err.Error(), "'fixtures.BigResponse.Response'", "65536")
+}
+
+func TestTheOverrideHintNamesWhereTheOverrideGoes(t *testing.T) {
+	contains(t, generateErr(t, schNode{}, "fixtures.Node"), "returned by JSONSchema() on the message type.")
+	_, err := responseDocument[schQuery, schNode]()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	contains(t, err.Error(), "returned by ResponseJSONSchema() on the request type.")
+	_, err = subscriptionDocument[schWatch, schNode, schUpdate]()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	contains(t, err.Error(), "returned by ResponseJSONSchema() on the request type.")
+	// A reply that is a Message is overridden by its own method.
+	_, err = responseDocument[schQuery, schNodeMessage]()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	contains(t, err.Error(), "returned by JSONSchema() on the message type.")
+}
+
+type schNodeMessage struct {
+	Next *schNodeMessage `json:"next"`
+}
+
+func (schNodeMessage) MessageType() string { return "fixtures.NodeMessage" }
+
+// schWide0 has two pointer fields (so the type stays small) of schWide1, which has two of schWide2, and so on: 2^40 leaves in all.
+type schWide0 struct{ A, B *schWide1 }
+type schWide1 struct{ A, B *schWide2 }
+type schWide2 struct{ A, B *schWide3 }
+type schWide3 struct{ A, B *schWide4 }
+type schWide4 struct{ A, B *schWide5 }
+type schWide5 struct{ A, B *schWide6 }
+type schWide6 struct{ A, B *schWide7 }
+type schWide7 struct{ A, B *schWide8 }
+type schWide8 struct{ A, B *schWide9 }
+type schWide9 struct{ A, B *schWide10 }
+type schWide10 struct{ A, B *schWide11 }
+type schWide11 struct{ A, B *schWide12 }
+type schWide12 struct{ A, B *schWide13 }
+type schWide13 struct{ A, B *schWide14 }
+type schWide14 struct{ A, B *schWide15 }
+type schWide15 struct{ A, B *schWide16 }
+type schWide16 struct{ A, B *schWide17 }
+type schWide17 struct{ A, B *schWide18 }
+type schWide18 struct{ A, B *schWide19 }
+type schWide19 struct{ A, B *schWide20 }
+type schWide20 struct{ A, B *schWide21 }
+type schWide21 struct{ A, B *schWide22 }
+type schWide22 struct{ A, B *schWide23 }
+type schWide23 struct{ A, B *schWide24 }
+type schWide24 struct{ A, B *schWide25 }
+type schWide25 struct{ A, B *schWide26 }
+type schWide26 struct{ A, B *schWide27 }
+type schWide27 struct{ A, B *schWide28 }
+type schWide28 struct{ A, B *schWide29 }
+type schWide29 struct{ A, B *schWide30 }
+type schWide30 struct{ A, B *schWide31 }
+type schWide31 struct{ A, B *schWide32 }
+type schWide32 struct{ A, B *schWide33 }
+type schWide33 struct{ A, B *schWide34 }
+type schWide34 struct{ A, B *schWide35 }
+type schWide35 struct{ A, B *schWide36 }
+type schWide36 struct{ A, B *schWide37 }
+type schWide37 struct{ A, B *schWide38 }
+type schWide38 struct{ A, B *schWide39 }
+type schWide39 struct{ A, B string }
+
+func TestATypeThatExpandsWithoutEndFailsFast(t *testing.T) {
+	start := time.Now()
+	_, err := schemaOf(reflect.TypeFor[schWide0](), "fixtures.Wide")
+	if err == nil {
+		t.Fatal("a type of 2^40 leaves was generated")
+	}
+	contains(t, err.Error(), "'fixtures.Wide'", "nested too deeply or expands without end")
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("generation took %v", took)
+	}
+}
+
+func TestATypeNestedOver100LevelsFailsDuringGeneration(t *testing.T) {
+	typ := reflect.TypeFor[string]()
+	for i := 0; i < 120; i++ {
+		typ = reflect.StructOf([]reflect.StructField{{Name: "A", Type: typ}})
+	}
+	_, err := schemaOf(typ, "fixtures.Deep")
+	if err == nil {
+		t.Fatal("a type nested 120 levels deep was generated")
+	}
+	contains(t, err.Error(), "nested too deeply or expands without end", "more than 100 levels")
 }

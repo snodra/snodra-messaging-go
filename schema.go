@@ -24,13 +24,27 @@ type Versioned interface{ MessageVersion() uint32 }
 // SchemaOverride is the optional method of a type that replaces the generated JSON Schema with a
 // checked-in one, for example for a recursive type or a custom wire format. JSONSchema returns
 // the whole document, which is sent exactly as written: a UTF-8 JSON object of at most 64 KiB,
-// nested at most 100 levels, without duplicate keys. The method may be on a message type or on
-// the reply type of a handler.
+// nested at most 100 levels, without duplicate keys. The method may be on a message type, which
+// overrides its own document, or on the reply or item type of a handler. It cannot be used on
+// the initial or update type of a subscription query, whose response is one document: describe
+// that with [ResponseSchemaOverride].
 // See https://snodra.damoreira.com/docs/library-authors/contracts/.
 type SchemaOverride interface{ JSONSchema() []byte }
 
+// ResponseSchemaOverride is the optional method of a request type that replaces the generated
+// JSON Schema of the whole response with a checked-in one. It applies to every request whose
+// response document is titled "<request type>.Response": a reply without content ([Empty]), a
+// reply type that is not a [Message] (a list, a plain structure), and the initial and update
+// pair of a subscription query. A reply type that is a [Message] is described by its own
+// [SchemaOverride]. ResponseJSONSchema returns the whole document, validated and sent as written
+// like any override.
+// See https://snodra.damoreira.com/docs/library-authors/contracts/.
+type ResponseSchemaOverride interface{ ResponseJSONSchema() []byte }
+
 // EnumValuer is the optional method of a string type that lists the values the type may hold, in
-// declaration order. The generated JSON Schema of a field of that type is a string enum.
+// declaration order, each once. The generated JSON Schema of a field of that type is a string
+// enum. A type that is not a string type cannot have it, and a map cannot be keyed by such a
+// type.
 // See https://snodra.damoreira.com/docs/library-authors/contracts/.
 type EnumValuer interface{ EnumValues() []string }
 
@@ -39,6 +53,7 @@ const (
 	maxSchemaBytes = 64 * 1024
 	maxSchemaDepth = 100
 	overrideHint   = "JSONSchema() on the message type"
+	responseHint   = "ResponseJSONSchema() on the request type"
 )
 
 // document is one side of a contract: the version, the JSON Schema (canonical when generated,
@@ -50,12 +65,15 @@ type document struct {
 }
 
 var (
+	// Go cannot see that "type D time.Duration" came from a Duration, so only time.Duration itself
+	// (and so every container of it) is refused; a named type over it takes the integer schema.
 	timeType          = reflect.TypeFor[time.Time]()
 	durationType      = reflect.TypeFor[time.Duration]()
 	rawMessageType    = reflect.TypeFor[json.RawMessage]()
 	numberType        = reflect.TypeFor[json.Number]()
 	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
 	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+	enumValuerType    = reflect.TypeFor[EnumValuer]()
 )
 
 // payloadDocument is the document of the payload M: its version and schema.
@@ -74,7 +92,7 @@ func responseDocument[M Message, R any]() (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	return replyDocument(name, reflect.TypeFor[R]())
+	return replyDocument(name, reflect.TypeFor[M](), reflect.TypeFor[R]())
 }
 
 // subscriptionDocument is the response document of the subscription query M: the initial type I
@@ -84,7 +102,7 @@ func subscriptionDocument[M Message, I, U any]() (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	return subscriptionDocumentOf(name, reflect.TypeFor[I](), reflect.TypeFor[U]())
+	return subscriptionDocumentOf(name, reflect.TypeFor[M](), reflect.TypeFor[I](), reflect.TypeFor[U]())
 }
 
 // messageDocument is the document of a type that is a message named name: its own version, and
@@ -94,25 +112,34 @@ func messageDocument(t reflect.Type, name string) (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	return documentOf(t, name, version)
+	return documentOf(t, name, version, overrideHint)
 }
 
-// replyDocument is the document of the reply, item or initial type t of the request named request.
-// A type that is a Message is titled with its own name and carries its own version; any other
-// type (Empty, a list, a plain structure, any) is titled "<request>.Response" at version 1.
-func replyDocument(request string, t reflect.Type) (document, error) {
-	name, version, err := replyIdentity(request, t)
+// replyDocument is the document of the reply or item type t of the request type requestType, named
+// request. A type that is a Message is titled with its own name, carries its own version and is
+// overridden by its own JSONSchema; any other type (Empty, a list, a plain structure, any) is
+// titled "<request>.Response" at version 1 and is overridden by the request type's
+// ResponseJSONSchema (or, failing that, by a JSONSchema of its own).
+func replyDocument(request string, requestType, t reflect.Type) (document, error) {
+	name, version, named, err := replyIdentity(request, t)
 	if err != nil {
 		return document{}, err
 	}
-	return documentOf(t, name, version)
+	if named {
+		return documentOf(t, name, version, overrideHint)
+	}
+	if raw, ok, err := responseOverrideOf(requestType, name); err != nil || ok {
+		return document{version: version, schema: raw, override: ok}, err
+	}
+	return documentOf(t, name, version, responseHint)
 }
 
-// replyIdentity is the title and the version of the reply type t of the request named request.
-func replyIdentity(request string, t reflect.Type) (name string, version uint32, err error) {
+// replyIdentity is the title and the version of the reply type t of the request named request;
+// named tells whether t is a Message, which gives both.
+func replyIdentity(request string, t reflect.Type) (name string, version uint32, named bool, err error) {
 	name, version = request+".Response", 1
 	if t.Kind() == reflect.Interface {
-		return name, version, nil
+		return name, version, false, nil
 	}
 	err = safely(t, "MessageType", func() error {
 		m, ok := newInstance(t).(Message)
@@ -123,39 +150,31 @@ func replyIdentity(request string, t reflect.Type) (name string, version uint32,
 		if own == "" {
 			return fmt.Errorf("snodra: %v has an empty type name (MessageType returned \"\")", t)
 		}
-		name = own
+		name, named = own, true
 		version, err = versionOf(t, own)
 		return err
 	})
-	return name, version, err
+	return name, version, named, err
 }
 
 // subscriptionDocumentOf is the response document of a subscription query named request: titled
 // "<request>.Response" at the version of the initial type (1 when it is not a Message), holding
-// the initial and the update type as nested schemas. An initial or update type with a
-// JSONSchema() method contributes that document, without its $schema and title.
-func subscriptionDocumentOf(request string, initial, update reflect.Type) (document, error) {
+// the initial and the update type as nested schemas. An override of the initial or update type
+// would have to be nested, so it is refused; the request type's ResponseJSONSchema describes the
+// whole response instead.
+func subscriptionDocumentOf(request string, requestType, initial, update reflect.Type) (document, error) {
 	title := request + ".Response"
-	_, version, err := replyIdentity(request, initial)
+	_, version, _, err := replyIdentity(request, initial)
 	if err != nil {
 		return document{}, err
 	}
-	g := &generator{title: title}
-	var overridden bool
+	if raw, ok, err := responseOverrideOf(requestType, title); err != nil || ok {
+		return document{version: version, schema: raw, override: ok}, err
+	}
+	g := &generator{title: title, hint: responseHint}
 	nested := func(t reflect.Type, def string) (any, error) {
-		if raw, ok, err := overrideOf(t, title); err != nil || ok {
-			if err != nil {
-				return nil, err
-			}
-			tree, err := parseStrict(raw)
-			if err != nil {
-				return nil, err
-			}
-			root := tree.(map[string]any)
-			delete(root, "$schema")
-			delete(root, "title")
-			overridden = true
-			return root, nil
+		if _, has := newInstance(t).(SchemaOverride); has && t.Kind() != reflect.Interface {
+			return nil, g.fail([]string{def}, "has a JSONSchema() override, which cannot be nested in the response of a subscription query")
 		}
 		return g.top(t, []string{def})
 	}
@@ -177,17 +196,17 @@ func subscriptionDocumentOf(request string, initial, update reflect.Type) (docum
 	if err := checkLimits(title, text); err != nil {
 		return document{}, err
 	}
-	return document{version: version, schema: text, override: overridden}, nil
+	return document{version: version, schema: text}, nil
 }
 
 // documentOf is the override of t when it has one, else the schema generated for t titled name.
-func documentOf(t reflect.Type, name string, version uint32) (document, error) {
+func documentOf(t reflect.Type, name string, version uint32, hint string) (document, error) {
 	if raw, ok, err := overrideOf(t, name); err != nil {
 		return document{}, err
 	} else if ok {
 		return document{version: version, schema: raw, override: true}, nil
 	}
-	text, err := schemaOf(t, name)
+	text, err := schemaWithHint(t, name, hint)
 	if err != nil {
 		return document{}, err
 	}
@@ -235,14 +254,28 @@ func versionOf(t reflect.Type, name string) (version uint32, err error) {
 // has no such method.
 func overrideOf(t reflect.Type, name string) (schema []byte, ok bool, err error) {
 	err = safely(t, "JSONSchema", func() error {
-		o, has := newInstance(t).(SchemaOverride)
-		if !has {
-			return nil
+		if o, has := newInstance(t).(SchemaOverride); has {
+			ok, schema = true, bytes.Clone(o.JSONSchema())
 		}
-		ok = true
-		schema = bytes.Clone(o.JSONSchema())
 		return nil
 	})
+	return validatedOverride(name, schema, ok, err)
+}
+
+// responseOverrideOf is the checked-in schema the request type requestType returns from
+// ResponseJSONSchema for the response document titled name, validated; ok is false when it has no
+// such method.
+func responseOverrideOf(requestType reflect.Type, name string) (schema []byte, ok bool, err error) {
+	err = safely(requestType, "ResponseJSONSchema", func() error {
+		if o, has := newInstance(requestType).(ResponseSchemaOverride); has {
+			ok, schema = true, bytes.Clone(o.ResponseJSONSchema())
+		}
+		return nil
+	})
+	return validatedOverride(name, schema, ok, err)
+}
+
+func validatedOverride(name string, schema []byte, ok bool, err error) ([]byte, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
@@ -457,7 +490,12 @@ func writeString(out *bytes.Buffer, s string) error {
 // omitempty and omitzero optional, a pointer nullable and optional. Everything outside the
 // supported subset fails with an error naming the type and the field.
 func schemaOf(t reflect.Type, title string) ([]byte, error) {
-	g := &generator{title: title}
+	return schemaWithHint(t, title, overrideHint)
+}
+
+// schemaWithHint is schemaOf with the place an override of this document goes named in its errors.
+func schemaWithHint(t reflect.Type, title, hint string) ([]byte, error) {
+	g := &generator{title: title, hint: hint}
 	body, err := g.top(t, nil)
 	if err != nil {
 		return nil, err
@@ -471,7 +509,11 @@ func schemaOf(t reflect.Type, title string) ([]byte, error) {
 
 type generator struct {
 	title string
+	hint  string
 	stack []reflect.Type
+	// size is a lower bound of the bytes written so far, so a type that expands without end (many
+	// fields of types that each have many fields) stops early instead of building a huge tree.
+	size int
 }
 
 // top is the body of t with its nullability dropped.
@@ -489,7 +531,7 @@ func (g *generator) fail(path []string, format string, args ...any) error {
 		subject = fmt.Sprintf("field '%s'", strings.Join(path, "."))
 	}
 	return fmt.Errorf("Cannot generate a JSON Schema for message type '%s': %s %s. Describe it with a checked-in JSON Schema returned by %s.",
-		g.title, subject, fmt.Sprintf(format, args...), overrideHint)
+		g.title, subject, fmt.Sprintf(format, args...), g.hint)
 }
 
 // dereference follows pointers; nullable tells whether there was one.
@@ -524,6 +566,12 @@ func (g *generator) field(t reflect.Type, path []string, quoted bool) (map[strin
 // body is the schema of a non-pointer type t. quoted is the ",string" tag option, which makes
 // encoding/json write a number, a boolean or a string as a JSON string.
 func (g *generator) body(t reflect.Type, path []string, quoted bool) (map[string]any, error) {
+	if err := g.grow(path, len(`{}`)); err != nil {
+		return nil, err
+	}
+	if t.Kind() != reflect.String && reflect.PointerTo(t).Implements(enumValuerType) {
+		return nil, g.fail(path, "has the type %v, which has EnumValues but is not a string type; only a string type can be an enum", t)
+	}
 	switch {
 	case t == timeType:
 		return map[string]any{"type": "string", "format": "date-time"}, nil
@@ -600,6 +648,13 @@ func (g *generator) stringSchema(t reflect.Type, path []string) (map[string]any,
 	if len(values) == 0 {
 		return nil, g.fail(path, "has the type %v, whose EnumValues lists no value", t)
 	}
+	seen := map[string]bool{}
+	for _, v := range values {
+		if seen[v] {
+			return nil, g.fail(path, "has the type %v, whose EnumValues lists %q twice", t, v)
+		}
+		seen[v] = true
+	}
 	return map[string]any{"type": "string", "enum": append([]string(nil), values...)}, nil
 }
 
@@ -609,7 +664,19 @@ func (g *generator) enter(t reflect.Type, path []string) error {
 			return g.fail(path, "is recursive: %v contains itself, and a recursive type has no finite schema", t)
 		}
 	}
+	if len(g.stack) >= maxSchemaDepth {
+		return g.fail(path, "is nested too deeply or expands without end: %v is more than %d levels deep", t, maxSchemaDepth)
+	}
 	g.stack = append(g.stack, t)
+	return nil
+}
+
+// grow adds the least number of bytes a property or a schema takes in the document, and stops
+// generation once the document is certainly over the limit.
+func (g *generator) grow(path []string, bytes int) error {
+	if g.size += bytes; g.size > maxSchemaBytes {
+		return g.fail(path, "is nested too deeply or expands without end: the schema is over the limit of %d bytes (64 KiB)", maxSchemaBytes)
+	}
 	return nil
 }
 
@@ -630,6 +697,9 @@ func (g *generator) array(t reflect.Type, path []string) (map[string]any, error)
 func (g *generator) mapSchema(t reflect.Type, path []string) (map[string]any, error) {
 	if t.Key().Kind() != reflect.String {
 		return nil, g.fail(path, "has a map with keys of type %v; maps must have string keys", t.Key())
+	}
+	if reflect.PointerTo(t.Key()).Implements(enumValuerType) {
+		return nil, g.fail(path, "has a map keyed by the enum %v; maps must have plain string keys", t.Key())
 	}
 	if err := g.enter(t, path); err != nil {
 		return nil, err
@@ -653,6 +723,9 @@ func (g *generator) object(t reflect.Type, path []string) (map[string]any, error
 		at := append(append([]string(nil), path...), f.goName)
 		schema, err := g.field(f.typ, at, f.quoted)
 		if err != nil {
+			return nil, err
+		}
+		if err := g.grow(at, len(f.name)+len(`"":,`)); err != nil {
 			return nil, err
 		}
 		properties[f.name] = schema
