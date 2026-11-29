@@ -3212,7 +3212,9 @@ func (x *DeadLetterSummary) GetLastAttemptAtMs() int64 {
 
 type DeadLetterRetryOutcome struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Retried, Duplicate, Failed, Blocked, NotRetriable or NotFound.
+	// Retried, Duplicate, Failed, Blocked, Skipped, NotRetriable or NotFound. Skipped: the letter
+	// names another schema version than the processor consumes; it was deleted without running the
+	// handler.
 	Result string `protobuf:"bytes,1,opt,name=result,proto3" json:"result,omitempty"`
 	// Failed: the error (at most 512 bytes); Blocked: the head letter's id.
 	Detail        string `protobuf:"bytes,2,opt,name=detail,proto3" json:"detail,omitempty"`
