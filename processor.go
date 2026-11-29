@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"sync"
 	"sync/atomic"
 )
 
@@ -73,6 +74,10 @@ type processor struct {
 	processedTotal atomic.Uint64
 	// failedTotal counts the records that exhausted their attempts.
 	failedTotal atomic.Uint64
+	// skippedTotal counts the records skipped because they name another version of their type than
+	// the processor consumes; skippedVersions remembers each (type, version) already logged at info.
+	skippedTotal    atomic.Uint64
+	skippedVersions sync.Map
 	// deadLetterCount is the processor's letters, sampled every deadLetterSample.
 	deadLetterCount atomic.Uint64
 	// parkedSinceSample is set when a letter was parked: the sampler looks before its next tick.

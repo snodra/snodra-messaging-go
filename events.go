@@ -238,6 +238,18 @@ func (a *App) checkEventHandler(h *eventHandler) error {
 	if h.name == "" || h.processor == "" {
 		return errors.New("snodra: an event handler needs a type name and a processor")
 	}
+	// Every handler of one type in a processor consumes one version and one schema: the record
+	// is skipped or handled by the type, not by the handler. (Across processors and sagas the
+	// same rule is checked with the contracts, at Start.)
+	if first := a.eventHandlers[h.processor][h.name]; len(first) > 0 {
+		own, other := eventConsumer{label: h.label, doc: h.doc}, eventConsumer{label: first[0].label, doc: first[0].doc}
+		switch {
+		case own.doc.version != other.doc.version:
+			return conflictingEvent(h.name, other, own, "different versions")
+		case !sameSchema(own.doc.schema, other.doc.schema):
+			return conflictingEvent(h.name, other, own, "different schemas")
+		}
+	}
 	return nil
 }
 

@@ -3,6 +3,9 @@ package snodra
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -397,4 +400,134 @@ func TestASagaStageSkipsAnotherVersionOfItsEvent(t *testing.T) {
 	waitUntil(t, "both acknowledgements", func() bool { return observer.count() >= 2 })
 	letters, _ := store.DeadLetters().List(context.Background(), DefaultProcessor, 0)
 	is(t, len(letters), 0)
+}
+
+// Request shapes whose response version both the contract and the request header decide.
+type (
+	parityOne     struct{}
+	parityList    struct{}
+	parityWatch   struct{}
+	parityPlain   struct{ N int }
+	parityAny     struct{}
+	parityPointer struct{}
+)
+
+func (parityOne) MessageType() string     { return "parity.One" }
+func (parityList) MessageType() string    { return "parity.List" }
+func (parityWatch) MessageType() string   { return "parity.Watch" }
+func (parityPlain) MessageType() string   { return "parity.Plain" }
+func (parityAny) MessageType() string     { return "parity.Any" }
+func (parityPointer) MessageType() string { return "parity.Pointer" }
+
+// The contract and the request header take the response version from one function: the table lists
+// the shapes (a message reply, also through a pointer, a slice, Empty, any, a plain structure, a
+// stream item, a subscription's initial type) and compares them.
+func TestTheRequestHeaderAndTheContractAgreeOnTheResponseVersion(t *testing.T) {
+	type shape struct {
+		name     string
+		contract func() (document, error)
+		header   func() (requestVersions, error)
+		want     uint32
+	}
+	reply := func(name string, want uint32, contract func() (document, error), m Message, response reflect.Type) shape {
+		return shape{name, contract, func() (requestVersions, error) { return versionsOf(m, m.MessageType(), response) }, want}
+	}
+	shapes := []shape{
+		reply("a message reply", 3, responseDocument[parityOne, ctPlaced], parityOne{}, reflect.TypeFor[ctPlaced]()),
+		reply("a pointer to a message reply", 3, responseDocument[parityPointer, *ctPlaced], parityPointer{}, reflect.TypeFor[*ctPlaced]()),
+		reply("a plain structure", 1, responseDocument[parityPlain, ctView], parityPlain{}, reflect.TypeFor[ctView]()),
+		reply("a slice of messages", 1, responseDocument[parityList, []ctPlaced], parityList{}, reflect.TypeFor[[]ctPlaced]()),
+		reply("Empty", 1, responseDocument[parityOne, Empty], parityOne{}, reflect.TypeFor[Empty]()),
+		reply("any", 1, responseDocument[parityAny, any], parityAny{}, reflect.TypeFor[any]()),
+		reply("a stream item", 3, responseDocument[parityList, ctPlaced], parityList{}, reflect.TypeFor[ctPlaced]()),
+		reply("a subscription's initial type", 6, subscriptionDocument[parityWatch, ctInitial, ctUpdate], parityWatch{}, reflect.TypeFor[ctInitial]()),
+		reply("a subscription's plain initial type", 1, subscriptionDocument[parityWatch, ctView, ctUpdate], parityWatch{}, reflect.TypeFor[ctView]()),
+	}
+	for _, s := range shapes {
+		doc, err := s.contract()
+		is(t, err, nil)
+		got, err := s.header()
+		is(t, err, nil)
+		if doc.version != s.want || got.response != s.want {
+			t.Errorf("%s: contract %d, header %d, want %d", s.name, doc.version, got.response, s.want)
+		}
+	}
+}
+
+func TestTwoHandlersOfOneTypeInOneProcessorAgreeOnTheVersionWithoutAHub(t *testing.T) {
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()))
+	is(t, HandleEvent(app, ctTickOneHandler), nil)
+	err := HandleEvent(app, ctTickTwoHandler) // the same (default) processor, version 2
+	if err == nil || !strings.Contains(err.Error(), "different versions") || !strings.Contains(err.Error(), "'ct.Tick'") {
+		t.Fatalf("HandleEvent: %v", err)
+	}
+	if err := app.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "different versions") {
+		t.Fatalf("Start: %v", err)
+	}
+}
+
+func TestASkippedVersionIsCountedAndLoggedOnceAtInfo(t *testing.T) {
+	var calls atomic.Int64
+	recorder := &logRecorder{}
+	store, events, observer := versionedConsumer(t, &calls, Logger(slog.New(recorder)))
+	_ = store
+	for i := range 5 {
+		publishTestEvent(t, events, "v3-"+string(rune('a'+i)), "ver.Event", nil, map[string]string{HeaderSchemaVersion: "3"})
+	}
+	publishTestEvent(t, events, "v4-a", "ver.Event", nil, map[string]string{HeaderSchemaVersion: "4"})
+	waitUntil(t, "six acknowledgements", func() bool { return observer.count() >= 6 })
+	is(t, calls.Load(), int64(0))
+	const info = "events of another version of a type are skipped: a publisher is on a different version"
+	is(t, recorder.count(slog.LevelInfo, info), 2) // once per (type, version), not per record
+	is(t, recorder.count(slog.LevelDebug, "an event record is another version of its type than the processor consumes; skipping it"), 6)
+}
+
+func TestAParkedRecordOfAnotherVersionIsSkippedByItsRetry(t *testing.T) {
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	var calls atomic.Int64
+	app, s := l3Serving(t, hub, func(app *App) {
+		is(t, HandleEvent(app, func(context.Context, verEvent) error { calls.Add(1); return nil }), nil)
+	}, WithStore(store), WithEventStore(NewMemoryEventStore()))
+	park := func(position, version string) DeadLetter {
+		letter := letterFor(DefaultProcessor, DefaultEventsSource, "0", position, "", DeadLetterHandlerFailed)
+		letter.EventType = "ver.Event"
+		letter.Headers[HeaderType] = "ver.Event"
+		if version != "" {
+			letter.Headers[HeaderSchemaVersion] = version
+		}
+		_, err := store.DeadLetters().Park(context.Background(), letter)
+		is(t, err, nil)
+		return letter
+	}
+	other, mine, bad := park("0", "1"), park("1", "2"), park("2", "x")
+
+	s.Send(t, deadLetterRetryControl("retry-other", DefaultProcessor, other.ID))
+	outcome := s.RecvControlReply(t).GetRetry()
+	is(t, outcome.GetResult(), retryDuplicate) // the letter is gone and nothing failed
+	is(t, strings.HasPrefix(outcome.GetDetail(), "skipped:"), true)
+	is(t, calls.Load(), int64(0)) // the handler did not run
+	if got, _ := store.DeadLetters().Get(context.Background(), other.ID); got != nil {
+		t.Fatalf("the letter of another version is still parked: %+v", got)
+	}
+	if exists, _ := store.Processed().Exists(context.Background(), ProcessorMarker(DefaultProcessor, other.EventID)); exists {
+		t.Fatal("a skipped retry recorded a marker")
+	}
+
+	s.Send(t, deadLetterRetryControl("retry-bad", DefaultProcessor, bad.ID))
+	is(t, s.RecvControlReply(t).GetRetry().GetResult(), retryNotRetriable)
+
+	s.Send(t, deadLetterRetryControl("retry-mine", DefaultProcessor, mine.ID))
+	is(t, s.RecvControlReply(t).GetRetry().GetResult(), retryRetried)
+	is(t, calls.Load(), int64(1))
+
+	// Retry-all counts the skipped as skipped.
+	again := park("3", "9")
+	s.Send(t, deadLetterRetryAllControl("retry-all", DefaultProcessor))
+	all := s.RecvControlReply(t).GetRetryAll()
+	is(t, all.GetSkipped() >= 1, true)
+	if got, _ := store.DeadLetters().Get(context.Background(), again.ID); got != nil {
+		t.Fatalf("retry-all kept the letter of another version: %+v", got)
+	}
+	is(t, app.processors[0].skippedTotal.Load() >= 2, true)
 }

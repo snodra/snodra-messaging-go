@@ -254,8 +254,7 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			return a.parkInvalid(ctx, s, d, "snodra-schema-version header is not a version")
 		}
 		if version != registered {
-			a.log.Debug("an event record is another version of its type than the processor consumes; skipping it",
-				"processor", s.p.name, "type", typeName, "id", id, "version", version, "consumes", registered)
+			a.skipVersion(s.p, typeName, id, version, registered)
 			a.acknowledge(s.p, s.sub, d)
 			return nil
 		}
@@ -298,6 +297,19 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 		return nil
 	}
 	return a.attemptRecord(ctx, s, d, id, typeName, scope, replay)
+}
+
+// skipVersion counts a record of another version of its type than processor p consumes. Each record
+// is logged at debug; the first skipped version of a type is logged once at info, so a newer
+// publisher is noticed without a line per record.
+func (a *App) skipVersion(p *processor, typeName, id string, version, consumes uint32) {
+	p.skippedTotal.Add(1)
+	a.log.Debug("an event record is another version of its type than the processor consumes; skipping it",
+		"processor", p.name, "type", typeName, "id", id, "version", version, "consumes", consumes)
+	if _, seen := p.skippedVersions.LoadOrStore(typeName+"@"+formatVersion(version), struct{}{}); !seen {
+		a.log.Info("events of another version of a type are skipped: a publisher is on a different version",
+			"processor", p.name, "type", typeName, "version", version, "consumes", consumes)
+	}
 }
 
 // sequence parks a record SEQUENCED when an earlier letter of its key is parked, and finishes

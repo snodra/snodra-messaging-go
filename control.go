@@ -402,6 +402,9 @@ func controlOK(req *hubpb.ControlRequest, detail string) *hubpb.ControlReply {
 
 // controlRetry is a ControlReply.retry with its outcome.
 func controlRetry(req *hubpb.ControlRequest, outcome retryOutcome) *hubpb.ControlReply {
+	if outcome.result == retrySkipped {
+		outcome.result = retryDuplicate
+	}
 	return &hubpb.ControlReply{
 		ControlId: req.GetControlId(),
 		Result: &hubpb.ControlReply_Retry{Retry: &hubpb.DeadLetterRetryOutcome{

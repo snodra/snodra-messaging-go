@@ -158,6 +158,10 @@ const (
 	retryBlocked      = "Blocked"
 	retryNotRetriable = "NotRetriable"
 	retryNotFound     = "NotFound"
+	// retrySkipped is internal: the letter's record is another version of its type than the
+	// processor consumes, so it was deleted without running a handler. On the wire it is a
+	// Duplicate (the letter is gone, nothing failed) whose detail says so.
+	retrySkipped = "Skipped"
 )
 
 // retryDeadLetter retries one letter: stage 1 of the letter's processor runs under the record's
@@ -188,6 +192,22 @@ func (a *App) retryDeadLetter(ctx context.Context, p *processor, letter *DeadLet
 		return outcome, err
 	}
 	id := letter.DedupeID()
+	if registered, consumed := a.registeredEventVersion(p, typeName); consumed {
+		version, ok := headerVersion(letter.Headers, HeaderSchemaVersion)
+		if !ok {
+			return retryOutcome{result: retryNotRetriable, detail: "the snodra-schema-version header is not a version"}, nil
+		}
+		if version != registered {
+			if _, err := a.cfg.store.DeadLetters().Delete(ctx, letter.ID); err != nil {
+				return retryOutcome{}, err
+			}
+			a.skipVersion(p, typeName, id, version, registered)
+			a.log.Info("a dead letter's event is another version of its type than the processor consumes; deleted the letter",
+				"processor", p.name, "letter", letter.ID, "version", version, "consumes", registered)
+			return retryOutcome{result: retrySkipped,
+				detail: fmt.Sprintf("skipped: the record is version %d of %s, the processor consumes version %d", version, typeName, registered)}, nil
+		}
+	}
 	markerID := ProcessorMarker(p.name, id)
 	scope := eventHandling(id, typeName, letter.Headers)
 	done, duplicate, gone, failure := a.retryStage1(ctx, p, letter, markerID, typeName, handlers, scope)
