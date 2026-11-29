@@ -259,7 +259,7 @@ settled; where an entry is settled its behaviour is the specification. The code 
 - **Specification:** [protocol.md, Replies and errors](https://snodra.damoreira.com/docs/library-authors/protocol/) says a
   library must "keep `Error.message` for the codes a handler produces" (`HANDLER_ERROR`, `UNAUTHENTICATED`,
   `PERMISSION_DENIED`, `INVALID_REQUEST`); it says nothing of the message of the other codes.
-- **Settled:** the caller reads these texts: "No handler registered for '<type>'" (`NO_HANDLER`),
+- **Settled:** the caller reads these texts: "No handler registered for '<type>'" (`NO_HANDLER`; when the hub's message names the live contracts, `; live: ...`, it is kept whole in `Error.Detail` and `Error()` appends it after the fixed text),
   "Timed out waiting for reply to '<type>'" (`TIMEOUT`), "Handler for '<type>' disconnected"
   (`HANDLER_DISCONNECTED`), "Handler for '<type>' is busy: its hub queue or session buffer is full"
   (`RESOURCE_EXHAUSTED`; for a subscription the hub's own reason after the colon, a subscriber buffer overflow or an

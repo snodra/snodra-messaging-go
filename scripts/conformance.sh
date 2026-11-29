@@ -13,6 +13,10 @@
 # SNODRA_CONFORMANCE_REPORT=<file> the runner's report is also written to that file; the exit
 # code is the runner's either way.
 #
+# SNODRA_SERVER_CATALOG sets the hubs' schema catalogue, on or off (default off until the runner
+# declares contracts: its own peer registers without any, which a catalogue-on hub refuses; the
+# service under test declares its contracts either way).
+#
 # SNODRA_HUB_PORT moves the hubs to other local ports (the second hub is 100 above): on macOS
 # the AirPlay Receiver holds port 7000, so run there with, say, SNODRA_HUB_PORT=17000.
 set -euo pipefail

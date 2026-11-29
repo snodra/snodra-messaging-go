@@ -189,10 +189,12 @@ func TestCatalogueEndToEnd(t *testing.T) {
 			}
 		}
 		// Payload 1 with the response of version 2 is a contract nobody serves: the hub answers
-		// NO_HANDLER (the library's own text for the code replaces the hub's list of live contracts).
+		// NO_HANDLER naming the live contracts, which the error keeps as Detail.
 		_, err := snodra.Send[ReceiptV2](ctx, client, PlaceV1{OrderID: "o-3"})
 		var protocol *snodra.Error
-		if !errors.As(err, &protocol) || protocol.Code != snodra.CodeNoHandler {
+		if !errors.As(err, &protocol) || protocol.Code != snodra.CodeNoHandler ||
+			!strings.Contains(protocol.Detail, "live: (payload 1, response 1), (payload 2, response 2)") ||
+			!strings.Contains(err.Error(), "live: (payload 1, response 1), (payload 2, response 2)") {
 			t.Fatalf("a contract nobody serves: %v", err)
 		}
 	})

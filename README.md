@@ -23,8 +23,8 @@
 ## What it is
 
 One package, `snodra`, that gives a Go service what it needs to send and serve requests in a Snodra system, with the
-same wire protocol as services written with any Snodra library: you write functions, the library keeps the hub streams, permits,
-retries and timeouts.
+same wire protocol as services written with any Snodra library: you write functions, the library keeps the hub
+streams, permits, retries and timeouts.
 
 - **Commands and queries** through Snodra Server, with deadlines, retries and routing keys. A command or a query that
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;

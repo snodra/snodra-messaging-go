@@ -103,3 +103,26 @@ func TestTheMessagesOfTheCodesNoHandlerProduces(t *testing.T) { // SG-17
 		"Handler for 'orders.GetOrder' is busy: its hub queue or session buffer is full")
 	is(t, errorFromWire("orders.ListOrders", &hubpb.Error{Code: hubpb.ErrorCode_CANCELLED}).Message, "cancelled by the hub")
 }
+
+// A NO_HANDLER whose hub message names the live contracts keeps it as Detail, after the fixed text.
+func TestNoHandlerKeepsTheHubsLiveVersions(t *testing.T) {
+	hubText := "no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"
+	e := errorFromWire("orders.PlaceOrder", &hubpb.Error{Code: hubpb.ErrorCode_NO_HANDLER, Message: hubText})
+	is(t, e.Code, CodeNoHandler)
+	is(t, e.Message, "No handler registered for 'orders.PlaceOrder'") // the fixed text stays
+	is(t, e.Detail, hubText)
+	is(t, e.Error(), "NO_HANDLER: No handler registered for 'orders.PlaceOrder': "+hubText)
+
+	several := "no handler for orders.PlaceOrder (payload 3, response 3); live: (payload 1, response 1), (payload 2, response 2)"
+	is(t, errorFromWire("orders.PlaceOrder", &hubpb.Error{Code: hubpb.ErrorCode_NO_HANDLER, Message: several}).Detail, several)
+
+	// A message with no "; live: " is not a detail, for the hub's other NO_HANDLER texts too.
+	for _, plain := range []string{"", "no instance", "No handler registered for type orders.PlaceOrder"} {
+		e := errorFromWire("orders.PlaceOrder", &hubpb.Error{Code: hubpb.ErrorCode_NO_HANDLER, Message: plain})
+		is(t, e.Detail, "")
+		is(t, e.Error(), "NO_HANDLER: No handler registered for 'orders.PlaceOrder'")
+	}
+	// Other codes never carry one.
+	is(t, errorFromWire("x.Y", &hubpb.Error{Code: hubpb.ErrorCode_TIMEOUT, Message: "a; live: b"}).Detail, "")
+	is(t, subscriptionErrorFromWire("x.Y", &hubpb.Error{Code: hubpb.ErrorCode_NO_HANDLER, Message: hubText}).Detail, hubText)
+}

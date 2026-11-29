@@ -248,8 +248,8 @@ jobs:
           path: conformance-reports/
           if-no-files-found: warn
 
-  # The catalogue end to end: two services serve two versions of one type on the real hub image with
-  # its schema catalogue on (catalogue_e2e_test.go, behind the e2e build tag).
+  # The catalogue end to end: two instances of one service serve two versions of one type on the real
+  # hub image with its schema catalogue on (catalogue_e2e_test.go, behind the e2e build tag).
   catalogue:
     runs-on: ubuntu-latest
     timeout-minutes: 15

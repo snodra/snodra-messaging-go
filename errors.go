@@ -34,16 +34,25 @@ func (c Code) String() string {
 }
 
 // Error is an error answered by the hub or by a remote handler. Details holds
-// the handler's machine-readable details (JSON), only for CodeHandlerError.
+// the handler's machine-readable details (JSON), only for CodeHandlerError. Detail is the hub's
+// own message of a CodeNoHandler that names the contracts that are live for the type
+// ("no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"),
+// else empty; Message stays the library's fixed text.
 // See https://snodra.damoreira.com/docs/library-authors/messages/.
 type Error struct {
 	Code    Code
 	Message string
 	Details json.RawMessage
+	Detail  string
 }
 
-// Error returns "<CODE>: <Message>".
-func (e *Error) Error() string { return e.Code.String() + ": " + e.Message }
+// Error returns "<CODE>: <Message>", and ": <Detail>" after it when there is one.
+func (e *Error) Error() string {
+	if e.Detail != "" {
+		return e.Code.String() + ": " + e.Message + ": " + e.Detail
+	}
+	return e.Code.String() + ": " + e.Message
+}
 
 // Errors the library itself reports, to be tested with errors.Is.
 var (
@@ -109,7 +118,8 @@ func WithDetails(err error, details any) error {
 // handler's e: its code (an unknown one, and ERROR_CODE_UNSPECIFIED, read as HANDLER_ERROR), the
 // details for HANDLER_ERROR only, and the message, except for NO_HANDLER, TIMEOUT,
 // HANDLER_DISCONNECTED and RESOURCE_EXHAUSTED, whose message is the library's own, naming typ, and
-// an empty CANCELLED, which reads "cancelled by the hub".
+// an empty CANCELLED, which reads "cancelled by the hub". A NO_HANDLER whose hub message names the
+// live contracts ("; live: ...") keeps that message as Error.Detail.
 // TODO(spec-gap): SG-17 (the message of the codes no handler produces).
 func errorFromWire(typ string, e *hubpb.Error) *Error { return fromWire(typ, e, false) }
 
@@ -123,9 +133,12 @@ func fromWire(typ string, e *hubpb.Error, subscription bool) *Error {
 	if code < CodeNoHandler || code > CodeCancelled {
 		code = CodeHandlerError
 	}
-	msg := e.GetMessage()
+	msg, detail := e.GetMessage(), ""
 	switch code {
 	case CodeNoHandler:
+		if strings.Contains(msg, "; live: ") {
+			detail = msg // the hub names the versions that are live: keep it
+		}
 		msg = noHandlerText(typ)
 	case CodeTimeout:
 		msg = timeoutText(typ)
@@ -142,7 +155,7 @@ func fromWire(typ string, e *hubpb.Error, subscription bool) *Error {
 			msg = "cancelled by the hub"
 		}
 	}
-	out := &Error{Code: code, Message: msg}
+	out := &Error{Code: code, Message: msg, Detail: detail}
 	if code == CodeHandlerError && len(e.GetDetails()) > 0 {
 		out.Details = json.RawMessage(append([]byte(nil), e.GetDetails()...))
 	}
