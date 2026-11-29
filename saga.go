@@ -83,15 +83,20 @@ func (c *SagaContext) End() { c.end = true }
 // The command is recorded with the two schema versions it will be sent with: the version of its
 // type, and the response version of its handler when this instance handles it (1 when it does not,
 // or when the handler's reply is not a versioned message). For a command another service handles,
-// whose reply is a versioned message, use [SendReply].
+// whose reply is a versioned message, use [SendReply], which takes precedence.
 func (c *SagaContext) Send(command Message, routingKey string) error {
 	return c.record(DispatchCommand, command, routingKey, nil)
 }
 
 // SendReply is [SagaContext.Send] for a command whose reply the caller names as R, so that the
 // command is recorded with the response version of R, which routes it to the handlers that answer
-// with that version. The reply itself is never read: a saga learns the outcome from the events
-// that follow.
+// with that version. The response version is the one of the R of SendReply when given, else the
+// one of this instance's handler of the command, else 1. The reply itself is never read: a saga
+// learns the outcome from the events that follow.
+//
+//	// PlaceOrderReply is a message with MessageVersion() 3; another service handles PlaceOrder.
+//	err := snodra.SendReply[PlaceOrderReply](saga, PlaceOrder{OrderID: id}, id)
+//	// the command is recorded and later sent with snodra-response-schema-version: 3
 func SendReply[R any](c *SagaContext, command Message, routingKey string) error {
 	reply := reflect.TypeFor[R]()
 	return c.record(DispatchCommand, command, routingKey, &reply)

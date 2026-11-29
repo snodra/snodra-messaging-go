@@ -506,7 +506,7 @@ func TestAParkedRecordOfAnotherVersionIsSkippedByItsRetry(t *testing.T) {
 	s.Send(t, deadLetterRetryControl("retry-other", DefaultProcessor, other.ID))
 	outcome := s.RecvControlReply(t).GetRetry()
 	is(t, outcome.GetResult(), "Skipped") // the letter is gone and nothing failed
-	is(t, outcome.GetDetail(), "the letter is version 1 of ver.Event, the processor consumes version 2")
+	is(t, outcome.GetDetail(), "letter is version 1, the processor consumes version 2")
 	is(t, calls.Load(), int64(0)) // the handler did not run
 	if got, _ := store.DeadLetters().Get(context.Background(), other.ID); got != nil {
 		t.Fatalf("the letter of another version is still parked: %+v", got)
@@ -559,4 +559,27 @@ func TestMoreSkippedVersionsThanTheCapLogOneFullLine(t *testing.T) {
 	is(t, calls.Load(), int64(0))
 	is(t, recorder.count(slog.LevelInfo, "events of another version of a type are skipped: a publisher is on a different version"), maxSkippedVersions)
 	is(t, recorder.count(slog.LevelInfo, "too many distinct skipped event versions; further first skips are not reported"), 1)
+}
+
+func TestTheVersionCheckOfARetryComesBeforeTheNoHandlerCheck(t *testing.T) {
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	_, s := l3Serving(t, hub, func(app *App) {
+		is(t, HandleEvent(app, func(context.Context, verEvent) error { return nil }), nil)
+	}, WithStore(store), WithEventStore(NewMemoryEventStore()))
+	letter := letterFor(DefaultProcessor, DefaultEventsSource, "0", "0", "", DeadLetterHandlerFailed)
+	letter.EventType = "ver.Event"
+	letter.Headers[HeaderSchemaVersion] = "7"
+	_, err := store.DeadLetters().Park(context.Background(), letter)
+	is(t, err, nil)
+	// A type the processor does not handle is NoHandler (Failed) whatever its version header says.
+	other := letterFor(DefaultProcessor, DefaultEventsSource, "0", "1", "", DeadLetterHandlerFailed)
+	other.EventType = "orders.Unknown"
+	other.Headers[HeaderSchemaVersion] = "7"
+	_, err = store.DeadLetters().Park(context.Background(), other)
+	is(t, err, nil)
+	s.Send(t, deadLetterRetryControl("retry-1", DefaultProcessor, letter.ID))
+	is(t, s.RecvControlReply(t).GetRetry().GetResult(), "Skipped")
+	s.Send(t, deadLetterRetryControl("retry-2", DefaultProcessor, other.ID))
+	is(t, s.RecvControlReply(t).GetRetry().GetResult(), retryFailed)
 }

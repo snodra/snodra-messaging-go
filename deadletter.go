@@ -184,12 +184,6 @@ func (a *App) retryDeadLetter(ctx context.Context, p *processor, letter *DeadLet
 	if typeName == "" {
 		return retryOutcome{result: retryNotRetriable}, nil
 	}
-	handlers := p.handlers[typeName]
-	if len(handlers) == 0 {
-		failure := NewDeadLetterError("NoHandler", "no handler for "+typeName+" in processor "+p.name)
-		outcome, err := a.deadLetterRetryFailed(ctx, letter, failure)
-		return outcome, err
-	}
 	id := letter.DedupeID()
 	if registered, consumed := a.registeredEventVersion(p, typeName); consumed {
 		version, ok := headerVersion(letter.Headers, HeaderSchemaVersion)
@@ -204,8 +198,14 @@ func (a *App) retryDeadLetter(ctx context.Context, p *processor, letter *DeadLet
 			a.log.Info("a dead letter's event is another version of its type than the processor consumes; deleted the letter",
 				"processor", p.name, "letter", letter.ID, "version", version, "consumes", registered)
 			return retryOutcome{result: retrySkipped,
-				detail: fmt.Sprintf("the letter is version %d of %s, the processor consumes version %d", version, typeName, registered)}, nil
+				detail: fmt.Sprintf("letter is version %d, the processor consumes version %d", version, registered)}, nil
 		}
+	}
+	handlers := p.handlers[typeName]
+	if len(handlers) == 0 {
+		failure := NewDeadLetterError("NoHandler", "no handler for "+typeName+" in processor "+p.name)
+		outcome, err := a.deadLetterRetryFailed(ctx, letter, failure)
+		return outcome, err
 	}
 	markerID := ProcessorMarker(p.name, id)
 	scope := eventHandling(id, typeName, letter.Headers)
