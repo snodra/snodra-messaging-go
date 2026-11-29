@@ -347,7 +347,8 @@ func TestConsumedEventsAndSagaEventsCarryEventContracts(t *testing.T) {
 	r := hub.Next(t).RecvRegister(t)
 
 	// Once per type across the processors and the sagas, sorted.
-	is(t, strings.Join(eventTypesOf(r), ","), "ct.Paid,ct.SagaStarted,ct.Shipped,"+commandFailedTypeName)
+	// The saga failure notice is local to the instance: never declared.
+	is(t, strings.Join(eventTypesOf(r), ","), "ct.Paid,ct.SagaStarted,ct.Shipped")
 	versions := map[string]uint32{}
 	for _, e := range r.GetEventContracts() {
 		versions[e.GetType()] = e.GetPayloadVersion()
@@ -364,6 +365,17 @@ func TestConsumedEventsAndSagaEventsCarryEventContracts(t *testing.T) {
 		}
 	}
 	is(t, len(r.GetCommandTypes())+len(r.GetContracts()), 0) // a service that consumes only handles no command or query
+}
+
+func TestAProcessorHandlerOfTheSagaFailureNoticeDeclaresNothing(t *testing.T) {
+	hub := fakehub.Start(t)
+	app := ctApp(t, hub)
+	is(t, HandleCommand(app, ctPlaceHandler), nil)
+	is(t, HandleEvent(app, func(context.Context, SagaCommandFailed) error { return nil }), nil)
+	is(t, HandleEvent(app, ctShippedAudit, InProcessor("audit")), nil)
+	is(t, app.Start(context.Background()), nil)
+	r := hub.Next(t).RecvRegister(t)
+	is(t, strings.Join(eventTypesOf(r), ","), "ct.Shipped")
 }
 
 func TestAServiceThatOnlyPublishesDeclaresNoEventContract(t *testing.T) {

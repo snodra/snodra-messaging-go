@@ -103,7 +103,9 @@ type eventConsumer struct {
 }
 
 // eventConsumers are the consumers of every event type across the processors and the sagas, in
-// a stable order: the processors by name, then the sagas as registered.
+// a stable order: the processors by name, then the sagas as registered. The saga failure notice
+// (snodra.SagaCommandFailed) is left out: it is dispatched inside the instance only, never
+// published, so the hub has nothing to catalogue for it.
 func (a *App) eventConsumers() map[string][]eventConsumer {
 	consumers := map[string][]eventConsumer{}
 	processors := make([]string, 0, len(a.eventHandlers))
@@ -113,6 +115,9 @@ func (a *App) eventConsumers() map[string][]eventConsumer {
 	slices.Sort(processors)
 	for _, processor := range processors {
 		for eventType, handlers := range a.eventHandlers[processor] {
+			if eventType == commandFailedTypeName {
+				continue
+			}
 			for _, h := range handlers {
 				consumers[eventType] = append(consumers[eventType], eventConsumer{
 					label: fmt.Sprintf("%s in processor %q", h.label, processor), doc: h.doc})
@@ -121,6 +126,9 @@ func (a *App) eventConsumers() map[string][]eventConsumer {
 	}
 	for _, typ := range a.sagaTypes {
 		for eventType, handlers := range typ.handlers {
+			if eventType == commandFailedTypeName {
+				continue
+			}
 			for _, h := range handlers {
 				consumers[eventType] = append(consumers[eventType], eventConsumer{
 					label: fmt.Sprintf("%s in saga %q", h.label, typ.name), doc: h.doc})
