@@ -26,6 +26,29 @@ type Done struct{ json.RawMessage }
 // MessageType is the contract's type name.
 func (Done) MessageType() string { return "conformance.Done" }
 
+// Versioned is the one type of the service that is not at version 1 (the contract's
+// "conformance.Versioned"): its request type is at version 2 and its reply type,
+// VersionedAnswer, at version 3.
+type Versioned struct{ json.RawMessage }
+
+// MessageType is the contract's type name.
+func (Versioned) MessageType() string { return "conformance.Versioned" }
+
+// MessageVersion is the payload version the contract names.
+func (Versioned) MessageVersion() uint32 { return 2 }
+
+// VersionedAnswer is the answer of Versioned: a message type of its own, at version 3.
+type VersionedAnswer struct {
+	InstanceID string            `json:"instanceId"`
+	Headers    map[string]string `json:"headers"`
+}
+
+// MessageType is the contract's type name.
+func (VersionedAnswer) MessageType() string { return "conformance.VersionedAnswer" }
+
+// MessageVersion is the response version the contract names.
+func (VersionedAnswer) MessageVersion() uint32 { return 3 }
+
 // Sleep sleeps Ms milliseconds, then answers (command).
 type Sleep struct {
 	Ms int64 `json:"ms"`

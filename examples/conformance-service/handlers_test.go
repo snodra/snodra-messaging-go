@@ -47,9 +47,9 @@ func started(t *testing.T, e env) (*snodra.App, *fakehub.Hub, *fakehub.Stream) {
 	})
 	s := hub.Next(t)
 	r := s.RecvRegister(t)
-	commands := "conformance.Done,conformance.Echo,conformance.Emit,conformance.Fail,conformance.Relay,conformance.Send,conformance.Sleep,conformance.Strict"
+	commands := "conformance.Done,conformance.Echo,conformance.Emit,conformance.Fail,conformance.Relay,conformance.Send,conformance.Sleep,conformance.Strict,conformance.Versioned"
 	if e.jwksURL != "" { // Guarded only with the issuer's keys
-		commands = "conformance.Done,conformance.Echo,conformance.Emit,conformance.Fail,conformance.Guarded,conformance.Relay,conformance.Send,conformance.Sleep,conformance.Strict"
+		commands = "conformance.Done,conformance.Echo,conformance.Emit,conformance.Fail,conformance.Guarded,conformance.Relay,conformance.Send,conformance.Sleep,conformance.Strict,conformance.Versioned"
 	}
 	if got := strings.Join(r.GetCommandTypes(), ","); got != commands {
 		t.Fatalf("command types %s", got)
@@ -773,5 +773,45 @@ func TestSendsToItsOwnTypesGoThroughTheHub(t *testing.T) {
 		if _, reply = nextFrame(t, s); reply.GetRequestId() != id {
 			t.Fatalf("%s: reply %v", target, reply)
 		}
+	}
+}
+
+func TestVersionedIsSentAtItsVersionsAndAnswersWhoSawWhat(t *testing.T) {
+	app, _, s := started(t, env{service: "conformance-go", instance: "i-1", capacity: 4})
+	s.Ack(t, fakehub.Ack("hub-1"))
+	ready(t, app)
+
+	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "r-versioned", Kind: hubpb.RequestKind_COMMAND, Type: "conformance.Send",
+		Payload: []byte(`{"op":"unary","target":"versioned","payload":{"mark":"v"}}`)}))
+	sent, reply := nextFrame(t, s)
+	if sent == nil {
+		t.Fatalf("answered %v without a request to the hub", reply)
+	}
+	if sent.GetType() != "conformance.Versioned" || sent.GetKind() != hubpb.RequestKind_COMMAND ||
+		sent.GetHeaders()["snodra-schema-version"] != "2" || sent.GetHeaders()["snodra-response-schema-version"] != "3" {
+		t.Fatalf("the library sent %v", sent)
+	}
+	s.Send(t, &hubpb.ServerMessage{Message: &hubpb.ServerMessage_Reply{Reply: &hubpb.Reply{
+		RequestId: sent.GetId(), Result: &hubpb.Reply_Payload{Payload: []byte(`{"instanceId":"i-9","headers":{"a":"b"}}`)}}}})
+	_, reply = nextFrame(t, s)
+	out := decode(t, reply)
+	if out["result"] != "ok" || fmt.Sprint(out["payload"]) != "map[headers:map[a:b] instanceId:i-9]" {
+		t.Fatalf("outcome %v", out)
+	}
+}
+
+func TestVersionedAnswersItsInstanceAndTheHeadersItSaw(t *testing.T) {
+	app, _, s := started(t, env{service: "conformance-go", instance: "i-1", capacity: 4})
+	s.Ack(t, fakehub.Ack("hub-1"))
+	ready(t, app)
+	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "r-v", Kind: hubpb.RequestKind_COMMAND, Type: "conformance.Versioned",
+		Headers: map[string]string{"snodra-schema-version": "2", "x-mark": "m"}, Payload: []byte(`{"any":1}`)}))
+	_, reply := nextFrame(t, s)
+	var a VersionedAnswer
+	if err := json.Unmarshal(reply.GetPayload(), &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.InstanceID != "i-1" || a.Headers["x-mark"] != "m" || a.Headers["snodra-schema-version"] != "2" {
+		t.Fatalf("answer %+v", a)
 	}
 }

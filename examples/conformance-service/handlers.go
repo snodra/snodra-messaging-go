@@ -30,6 +30,10 @@ func registerHandlers(app *snodra.App, e env) error {
 		err,
 		snodra.HandleCommand(app, s.emit),
 		snodra.HandleCommand(app, func(ctx context.Context, m Echo) (EchoAnswer, error) { return s.echo(ctx, m.RawMessage), nil }),
+		snodra.HandleCommand(app, func(ctx context.Context, _ Versioned) (VersionedAnswer, error) {
+			a := s.echo(ctx, nil)
+			return VersionedAnswer{InstanceID: a.InstanceID, Headers: a.Headers}, nil
+		}),
 		snodra.HandleQuery(app, func(ctx context.Context, m EchoQuery) (EchoAnswer, error) { return s.echo(ctx, m.RawMessage), nil }),
 		snodra.HandleCommand(app, func(context.Context, Done) (snodra.Empty, error) { return snodra.Empty{}, nil }),
 		snodra.HandleCommand(app, func(ctx context.Context, m Sleep) (SleepAnswer, error) { return s.sleep(ctx, m.Ms) }),

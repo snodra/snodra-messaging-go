@@ -3,7 +3,7 @@
 #
 #   scripts/conformance.sh [--hubs 1|2] [--report text|json] [runner args...]
 #
-# Builds bin/conformance-service, fetches the runner (snodra-conformance v0.4.1) into bin/
+# Builds bin/conformance-service, fetches the runner (snodra-conformance v0.5.0) into bin/
 # unless SNODRA_CONFORMANCE_BIN names one (the download is checked against the sha256 pinned in
 # scripts/conformance-runner.sha256, as in CI), starts snodra/snodra-server:${SNODRA_SERVER_VERSION}
 # (default 0.8.0) on 127.0.0.1:7000 (and 127.0.0.1:7100 with --hubs 2), runs the runner with the
@@ -13,21 +13,15 @@
 # SNODRA_CONFORMANCE_REPORT=<file> the runner's report is also written to that file; the exit
 # code is the runner's either way.
 #
-# SNODRA_SERVER_CATALOG sets the hubs' schema catalogue, on or off (default off until the runner
-# declares contracts: its own peer registers without any, which a catalogue-on hub refuses; the
-# service under test declares its contracts either way).
+# SNODRA_SERVER_CATALOG sets the hubs' schema catalogue, on or off (default: the hub's own, on):
+# the runner declares contracts for its own types, so the catalogue runs on, as L1-CATALOGUE checks.
 #
 # SNODRA_HUB_PORT moves the hubs to other local ports (the second hub is 100 above): on macOS
 # the AirPlay Receiver holds port 7000, so run there with, say, SNODRA_HUB_PORT=17000.
 set -euo pipefail
 
-runner_version=v0.4.1
+runner_version=v0.5.0
 server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.8.0}"
-# The conformance hubs run with the schema catalogue off until the runner declares contracts: its own
-# peer (the probe, shared and scatter types of L1-UNARY, L1-SHARED and L1-SCATTER) registers without
-# any, which a catalogue-on hub refuses. The service under test declares its contracts either way, and
-# the catalogue end-to-end test (catalogue_e2e_test.go) runs against a catalogue-on hub.
-catalog="${SNODRA_SERVER_CATALOG:-off}"
 base_port="${SNODRA_HUB_PORT:-7000}"
 port_error="SNODRA_HUB_PORT must be a port number from 1 to 65435, got '$base_port'"
 if ! [[ "$base_port" =~ ^0*[0-9]{1,5}$ ]]; then
@@ -143,7 +137,7 @@ hub_args=()
 for i in $(seq 1 "$hubs"); do
   port=$((base_port + (i - 1) * 100))
   name="snodra-conformance-hub-$port-$$"
-  docker run -d --rm --name "$name" -e "SNODRA_SERVER_CATALOG=$catalog" -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
+  docker run -d --rm --name "$name" ${SNODRA_SERVER_CATALOG:+-e "SNODRA_SERVER_CATALOG=$SNODRA_SERVER_CATALOG"} -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
   containers+=("$name")
   hub_args+=(--hub "127.0.0.1:$port")
 done

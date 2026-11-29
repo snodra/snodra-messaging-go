@@ -114,6 +114,12 @@ func (s *service) unary(ctx context.Context, m Send) map[string]any {
 		reply, err = snodra.Query[json.RawMessage](ctx, s.app, EchoQuery{m.Payload}, opts...)
 	case "shared-query":
 		reply, err = snodra.Query[json.RawMessage](ctx, s.app, SharedQuery{m.Payload}, opts...)
+	case "versioned":
+		// The reply type is the named VersionedAnswer: the library sends the response version from it.
+		var answer VersionedAnswer
+		if answer, err = snodra.Send[VersionedAnswer](ctx, s.app, Versioned{m.Payload}, opts...); err == nil {
+			reply, err = json.Marshal(answer)
+		}
 	default:
 		return unsupported("target " + m.Target + " is not a unary target")
 	}

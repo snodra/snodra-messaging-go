@@ -72,7 +72,7 @@ streams, permits, retries and timeouts.
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
   handlers.
 - **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `observability` module.
-- **Feature level 4**, proved by the 33 level-1 checks of the conformance runner, by the level-2 to level-4
+- **Feature level 4**, proved by the 39 level-1 checks of the conformance runner, by the level-2 to level-4
   event-store and message-store kits, and by the cross-language interop run. The saga store ports, the level-4 store
   checks, the saga runtime (stage 2, the dispatch relay, failure notices and deadlines) and the idempotent
   external-call adapter with its two markers are part of the release.
