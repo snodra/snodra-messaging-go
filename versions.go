@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"sync"
 )
 
 // The headers that name the contract versions of a request and of an event
@@ -110,4 +111,52 @@ func (a *App) registeredEventVersion(p *processor, typeName string) (version uin
 		return a.sagaRuntime.eventVersion(typeName)
 	}
 	return 0, false
+}
+
+// maxSkippedVersions bounds what an instance remembers of the skipped versions it logged: a
+// publisher cannot grow the set without limit by inventing versions.
+const maxSkippedVersions = 1024
+
+type skipKey struct {
+	processor, eventType string
+	version              uint32
+}
+
+// skippedVersions is the bounded set of (processor, type, version) whose first skip was logged.
+type skippedVersions struct {
+	mu   sync.Mutex
+	seen map[skipKey]struct{}
+	full bool // the "too many" line was logged
+}
+
+// skipLogResult says what to log for a skipped record.
+type skipLogResult int
+
+const (
+	skipLogged  skipLogResult = iota // already reported, or the set is full and said so
+	firstSkip                        // the first skip of this version: log it
+	skipLogFull                      // the set just filled: log the one line that says so
+)
+
+// first records the version and reports whether this is its first skip. Once the set holds
+// [maxSkippedVersions], nothing more is added and the first call after that reports skipLogFull.
+func (s *skippedVersions) first(processor, eventType string, version uint32) skipLogResult {
+	key := skipKey{processor, eventType, version}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.seen[key]; ok {
+		return skipLogged
+	}
+	if len(s.seen) >= maxSkippedVersions {
+		if s.full {
+			return skipLogged
+		}
+		s.full = true
+		return skipLogFull
+	}
+	if s.seen == nil {
+		s.seen = map[skipKey]struct{}{}
+	}
+	s.seen[key] = struct{}{}
+	return firstSkip
 }

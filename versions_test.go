@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -530,4 +531,32 @@ func TestAParkedRecordOfAnotherVersionIsSkippedByItsRetry(t *testing.T) {
 		t.Fatalf("retry-all kept the letter of another version: %+v", got)
 	}
 	is(t, app.processors[0].skippedTotal.Load() >= 2, true)
+}
+
+func TestTheSkippedVersionLogIsBounded(t *testing.T) {
+	var s skippedVersions
+	for v := uint32(1); v <= maxSkippedVersions; v++ {
+		is(t, s.first("default", "ver.Event", v), firstSkip)
+	}
+	is(t, s.first("default", "ver.Event", 1), skipLogged)                     // remembered
+	is(t, s.first("default", "ver.Event", maxSkippedVersions+1), skipLogFull) // the cap: one line
+	is(t, s.first("default", "ver.Event", maxSkippedVersions+2), skipLogged)  // nothing more is added
+	is(t, s.first("audit", "ver.Event", 1), skipLogged)
+	is(t, len(s.seen), maxSkippedVersions)
+	is(t, s.first("default", "ver.Event", 2), skipLogged) // the entries already there still count
+}
+
+func TestMoreSkippedVersionsThanTheCapLogOneFullLine(t *testing.T) {
+	var calls atomic.Int64
+	recorder := &logRecorder{}
+	_, events, observer := versionedConsumer(t, &calls, Logger(slog.New(recorder)))
+	const records = maxSkippedVersions + 20
+	for i := range records {
+		publishTestEvent(t, events, "v-"+strconv.Itoa(i), "ver.Event", nil,
+			map[string]string{HeaderSchemaVersion: strconv.Itoa(i + 3)})
+	}
+	waitUntil(t, "every acknowledgement", func() bool { return observer.count() >= records })
+	is(t, calls.Load(), int64(0))
+	is(t, recorder.count(slog.LevelInfo, "events of another version of a type are skipped: a publisher is on a different version"), maxSkippedVersions)
+	is(t, recorder.count(slog.LevelInfo, "too many distinct skipped event versions; further first skips are not reported"), 1)
 }

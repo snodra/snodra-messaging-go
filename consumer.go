@@ -300,15 +300,19 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 }
 
 // skipVersion counts a record of another version of its type than processor p consumes. Each record
-// is logged at debug; the first skipped version of a type is logged once at info, so a newer
-// publisher is noticed without a line per record.
+// is logged at debug; the first skipped version of a type is logged once at info (for at most
+// [maxSkippedVersions] distinct versions per instance), so a newer publisher is noticed without a
+// line per record.
 func (a *App) skipVersion(p *processor, typeName, id string, version, consumes uint32) {
 	p.skippedTotal.Add(1)
 	a.log.Debug("an event record is another version of its type than the processor consumes; skipping it",
 		"processor", p.name, "type", typeName, "id", id, "version", version, "consumes", consumes)
-	if _, seen := p.skippedVersions.LoadOrStore(typeName+"@"+formatVersion(version), struct{}{}); !seen {
+	switch a.skipped.first(p.name, typeName, version) {
+	case firstSkip:
 		a.log.Info("events of another version of a type are skipped: a publisher is on a different version",
 			"processor", p.name, "type", typeName, "version", version, "consumes", consumes)
+	case skipLogFull:
+		a.log.Info("too many distinct skipped event versions; further first skips are not reported")
 	}
 }
 

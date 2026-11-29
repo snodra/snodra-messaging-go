@@ -36,6 +36,9 @@ type App struct {
 	cfg config
 	log *slog.Logger
 
+	// skipped remembers the (processor, type, version) whose first skip was logged at info.
+	skipped skippedVersions
+
 	ready     chan struct{} // closed at the first RegisterAck
 	readyOnce sync.Once
 	stopped   chan struct{} // closed when Shutdown begins
