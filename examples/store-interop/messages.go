@@ -1,6 +1,24 @@
 package main
 
-import "encoding/json"
+import (
+	"embed"
+	"encoding/json"
+)
+
+// schemas are the shared schema files of the probes' commands (interop/stores/schemas of
+// snodra-conformance), byte for byte: the Go and the Python probe declare the same documents, which
+// is what lets both serve one type on a hub with its schema catalogue on.
+//
+//go:embed schemas/*.schema.json
+var schemas embed.FS
+
+func schemaFile(name string) []byte {
+	b, err := schemas.ReadFile("schemas/" + name)
+	if err != nil {
+		panic("store-interop: " + err.Error())
+	}
+	return b
+}
 
 // The probe's wire messages. They are commands (a command answers, so the driver can address one
 // instance with a routing key); the shapes are the neutral orders-service naming the rest of the
@@ -11,6 +29,14 @@ import "encoding/json"
 type Who struct{}
 
 func (Who) MessageType() string { return "orders.interop.Who" }
+
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (Who) JSONSchema() []byte { return schemaFile("orders.interop.Who.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (Who) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.Who.Response.v1.schema.json")
+}
 
 // WhoReply says which probe answered.
 type WhoReply struct {
@@ -31,6 +57,14 @@ type Publish struct {
 
 func (Publish) MessageType() string { return "orders.interop.Publish" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (Publish) JSONSchema() []byte { return schemaFile("orders.interop.Publish.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (Publish) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.Publish.Response.v1.schema.json")
+}
+
 // PublishReply names the ids of the appended outbox entries.
 type PublishReply struct {
 	Instance string   `json:"instance"`
@@ -49,6 +83,14 @@ type PublishRaw struct {
 
 func (PublishRaw) MessageType() string { return "orders.interop.PublishRaw" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (PublishRaw) JSONSchema() []byte { return schemaFile("orders.interop.PublishRaw.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (PublishRaw) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.PublishRaw.Response.v1.schema.json")
+}
+
 // PublishRawReply names the ids the event store accepted.
 type PublishRawReply struct {
 	Instance  string   `json:"instance"`
@@ -63,6 +105,14 @@ type State struct {
 
 func (State) MessageType() string { return "orders.interop.State" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (State) JSONSchema() []byte { return schemaFile("orders.interop.State.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (State) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.State.Response.v1.schema.json")
+}
+
 // ControlSet pauses or resumes this instance's processor by writing the message store's processor
 // control state directly: the driver uses it to prove that a pause one language persists is seen
 // and obeyed by the other, before the hub's own control calls run.
@@ -74,6 +124,14 @@ type ControlSet struct {
 }
 
 func (ControlSet) MessageType() string { return "orders.interop.ControlSet" }
+
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (ControlSet) JSONSchema() []byte { return schemaFile("orders.interop.ControlSet.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (ControlSet) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.ControlSet.Response.v1.schema.json")
+}
 
 // ControlReply is the processor's control state after a ControlSet, and the instance that wrote
 // it.
@@ -96,6 +154,14 @@ type Poison struct {
 
 func (Poison) MessageType() string { return "orders.interop.Poison" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (Poison) JSONSchema() []byte { return schemaFile("orders.interop.Poison.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (Poison) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.Poison.Response.v1.schema.json")
+}
+
 // PoisonReply names the id the event store accepted.
 type PoisonReply struct {
 	Instance  string `json:"instance"`
@@ -111,6 +177,14 @@ type Allow struct {
 }
 
 func (Allow) MessageType() string { return "orders.interop.Allow" }
+
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (Allow) JSONSchema() []byte { return schemaFile("orders.interop.Allow.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (Allow) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.Allow.Response.v1.schema.json")
+}
 
 // AllowReply names the instance and how many ids it now allows.
 type AllowReply struct {
@@ -207,6 +281,14 @@ type SagaFail struct {
 
 func (SagaFail) MessageType() string { return SagaFailType }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaFail) JSONSchema() []byte { return schemaFile("orders.interop.SagaFail.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaFail) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaFail.Response.v1.schema.json")
+}
+
 // SagaFailReply is the command's answer; the handler never returns it.
 type SagaFailReply struct{}
 
@@ -217,6 +299,14 @@ type SagaSlow struct {
 }
 
 func (SagaSlow) MessageType() string { return SagaSlowType }
+
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaSlow) JSONSchema() []byte { return schemaFile("orders.interop.SagaSlow.v1.schema.json") }
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaSlow) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaSlow.Response.v1.schema.json")
+}
 
 // SagaSlowReply is the slow command's answer.
 type SagaSlowReply struct{}
@@ -267,6 +357,16 @@ type SagaPublish struct {
 
 func (SagaPublish) MessageType() string { return "orders.interop.SagaPublish" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaPublish) JSONSchema() []byte {
+	return schemaFile("orders.interop.SagaPublish.v1.schema.json")
+}
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaPublish) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaPublish.Response.v1.schema.json")
+}
+
 // SagaPublishReply names the id the event store accepted.
 type SagaPublishReply struct {
 	Instance  string `json:"instance"`
@@ -284,6 +384,16 @@ type SagaStateRequest struct {
 }
 
 func (SagaStateRequest) MessageType() string { return "orders.interop.SagaState" }
+
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaStateRequest) JSONSchema() []byte {
+	return schemaFile("orders.interop.SagaState.v1.schema.json")
+}
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaStateRequest) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaState.Response.v1.schema.json")
+}
 
 // SagaStateReply is one saga instance as the shared store holds it; State is the decoded JSON.
 type SagaStateReply struct {
@@ -313,6 +423,16 @@ type SagaDispatchRequest struct {
 
 func (SagaDispatchRequest) MessageType() string { return "orders.interop.SagaDispatch" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaDispatchRequest) JSONSchema() []byte {
+	return schemaFile("orders.interop.SagaDispatch.v1.schema.json")
+}
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaDispatchRequest) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaDispatch.Response.v1.schema.json")
+}
+
 // SagaDispatchReply is the pending entry and the count; Pending is false when none.
 type SagaDispatchReply struct {
 	Instance     string `json:"instance"`
@@ -336,6 +456,16 @@ type SagaLeaseRequest struct {
 
 func (SagaLeaseRequest) MessageType() string { return "orders.interop.SagaLease" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaLeaseRequest) JSONSchema() []byte {
+	return schemaFile("orders.interop.SagaLease.v1.schema.json")
+}
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaLeaseRequest) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaLease.Response.v1.schema.json")
+}
+
 // SagaLeaseReply says whether the probe owner got the lease.
 type SagaLeaseReply struct {
 	Instance string `json:"instance"`
@@ -352,6 +482,16 @@ type SagaReleaseRequest struct {
 
 func (SagaReleaseRequest) MessageType() string { return "orders.interop.SagaRelease" }
 
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaReleaseRequest) JSONSchema() []byte {
+	return schemaFile("orders.interop.SagaRelease.v1.schema.json")
+}
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaReleaseRequest) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaRelease.Response.v1.schema.json")
+}
+
 // SagaReleaseReply says whether the probe owner's lease was released.
 type SagaReleaseReply struct {
 	Instance string `json:"instance"`
@@ -366,6 +506,16 @@ type SagaNoticeRequest struct {
 }
 
 func (SagaNoticeRequest) MessageType() string { return "orders.interop.SagaNotice" }
+
+// JSONSchema is the shared schema of the payload, as written (interop/stores/schemas of snodra-conformance).
+func (SagaNoticeRequest) JSONSchema() []byte {
+	return schemaFile("orders.interop.SagaNotice.v1.schema.json")
+}
+
+// ResponseJSONSchema is the shared schema of the response, as written.
+func (SagaNoticeRequest) ResponseJSONSchema() []byte {
+	return schemaFile("orders.interop.SagaNotice.Response.v1.schema.json")
+}
 
 // SagaNoticeReply says how many ordinary notices this instance delivered for the saga and how many
 // event-store deliveries the notice id has: the notice is local, so the latter is zero.
