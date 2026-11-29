@@ -106,8 +106,6 @@ func contains(t *testing.T, text string, parts ...string) {
 	}
 }
 
-const schEnvelope = `"$schema":"https://json-schema.org/draft/2020-12/schema"`
-
 const goldenPlaceOrder = `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.PlaceOrder","type":"object",
  "properties":{"orderId":{"type":"string"},"quantity":{"type":"integer"},"price":{"type":"number"},
   "express":{"type":"boolean"},"note":{"anyOf":[{"type":"string"},{"type":"null"}]},
@@ -285,7 +283,7 @@ type schTags struct {
 	Renamed  string `json:"wire_name"`
 	Plain    int
 	Skipped  string `json:"-"`
-	Dash     string `json:"-,"`
+	Dash     string `json:"-,"` //nolint:staticcheck // intentional: the key is named "-"
 	hidden   string
 	Empty    string `json:"empty,omitempty"`
 	Zero     int    `json:",omitzero"`
@@ -298,7 +296,7 @@ type schTags struct {
 }
 
 func TestFieldsFollowEncodingJSON(t *testing.T) {
-	got := generate(t, schTags{}, "fixtures.Tags")
+	got := generate(t, schTags{hidden: "unexported fields are skipped"}, "fixtures.Tags")
 	is(t, got, canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.Tags","type":"object",
  "properties":{"wire_name":{"type":"string"},"Plain":{"type":"integer"},"-":{"type":"string"},"empty":{"type":"string"},
   "Zero":{"type":"integer"},"quoted":{"type":"string"},
@@ -315,10 +313,6 @@ type schBase struct {
 type schOther struct {
 	Shade string `json:"shade"`
 	Only  int    `json:"only"`
-}
-
-type schOverrides struct {
-	ID string `json:"id"`
 }
 
 type schEmbedded struct {
@@ -513,6 +507,11 @@ type schErrField struct {
 	Err error `json:"err"`
 }
 
+func TestAMapKeyedByANamedStringTypeIsAccepted(t *testing.T) {
+	is(t, generate(t, schNamedKeys{}, "fixtures.N"), canon(t, `{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"fixtures.N","type":"object",
+ "properties":{"m":{"type":"object","additionalProperties":{"type":"string"}}},"required":["m"]}`))
+}
+
 func TestDurationsIntegerKeyedMapsAndPolymorphicFieldsAreRefused(t *testing.T) {
 	contains(t, generateErr(t, schDurations{}, "fixtures.D"), "field 'Wait'", "time.Duration")
 	contains(t, generateErr(t, schIntKeys{}, "fixtures.K"), "field 'M'", "string keys")
@@ -528,7 +527,7 @@ type schUUID [16]byte
 
 func (u schUUID) MarshalText() ([]byte, error) { return []byte("x"), nil }
 
-type schCustom struct{ v int }
+type schCustom struct{}
 
 func (c schCustom) MarshalJSON() ([]byte, error) { return []byte("1"), nil }
 
@@ -579,11 +578,6 @@ func TestAnOverrideOnAReplyWithoutANameIsFoundOnTheSameType(t *testing.T) {
 	is(t, doc.version, uint32(1))
 	is(t, string(doc.schema), `{"type":"object","title":"mine"}`)
 }
-
-type schBadOverride struct{ raw []byte }
-
-func (schBadOverride) MessageType() string  { return "fixtures.BadOverride" }
-func (b schBadOverride) JSONSchema() []byte { return b.raw }
 
 type schOverrideProbe struct{}
 

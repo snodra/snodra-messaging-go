@@ -320,7 +320,7 @@ func parseStrict(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	value, err := readValue(dec)
-	if err == io.EOF {
+	if errors.Is(err, io.EOF) {
 		err = errors.New("the document ends inside a value")
 	}
 	if err != nil {
@@ -334,7 +334,7 @@ func parseStrict(data []byte) (any, error) {
 
 func readValue(dec *json.Decoder) (any, error) {
 	tok, err := dec.Token()
-	if err == io.EOF {
+	if errors.Is(err, io.EOF) {
 		return nil, errors.New("the document is empty")
 	}
 	if err != nil {

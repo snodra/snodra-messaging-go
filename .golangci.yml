@@ -7,6 +7,12 @@ linters:
   exclusions:
     paths:
       - internal/hubpb
+    rules:
+      # error text shared with the other Snodra libraries
+      - path: schema\.go
+        linters:
+          - staticcheck
+        text: ST1005
 formatters:
   enable:
     - gofmt
