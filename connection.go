@@ -223,9 +223,10 @@ func (c *hubConn) stopRequested() bool {
 }
 
 // isRefusal reports whether the hub closing a stream with code refuses the registration.
+// FAILED_PRECONDITION is the hub's answer to a contract that is live with a different schema.
 func isRefusal(code codes.Code) bool {
 	switch code {
-	case codes.AlreadyExists, codes.InvalidArgument, codes.Unauthenticated, codes.PermissionDenied:
+	case codes.AlreadyExists, codes.InvalidArgument, codes.FailedPrecondition, codes.Unauthenticated, codes.PermissionDenied:
 		return true
 	}
 	return false

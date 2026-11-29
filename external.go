@@ -125,6 +125,7 @@ func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context,
 	handler := &handler{kind: kindCommand, name: name, idempotent: true, cfg: cfg}
 	if err == nil {
 		handler.invoke = idempotentInvoker(app, name, h, cfg.externalIdempotent)
+		handler.payload, handler.response, err = handlerDocuments[C, R](kindCommand, name)
 	}
 	return app.addHandler(handler, err)
 }

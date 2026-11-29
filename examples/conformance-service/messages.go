@@ -8,11 +8,20 @@ import (
 // The service's message types (the conformance contract, "The service's types"). Payloads the
 // contract leaves open ("any JSON value") embed json.RawMessage, so they decode whole.
 
+// anyValueSchema is the JSON Schema of a payload the contract leaves open (any JSON value): the
+// embedded json.RawMessage has no fields to generate a schema from.
+func anyValueSchema(title string) []byte {
+	return []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"` + title + `"}`)
+}
+
 // Echo answers what it got (command).
 type Echo struct{ json.RawMessage }
 
 // MessageType is the contract's type name.
 func (Echo) MessageType() string { return "conformance.Echo" }
+
+// JSONSchema is the document of a payload that is any JSON value.
+func (Echo) JSONSchema() []byte { return anyValueSchema("conformance.Echo") }
 
 // EchoQuery is Echo as a query.
 type EchoQuery struct{ json.RawMessage }
@@ -20,11 +29,17 @@ type EchoQuery struct{ json.RawMessage }
 // MessageType is the contract's type name.
 func (EchoQuery) MessageType() string { return "conformance.EchoQuery" }
 
+// JSONSchema is the document of a payload that is any JSON value.
+func (EchoQuery) JSONSchema() []byte { return anyValueSchema("conformance.EchoQuery") }
+
 // Done is a command without a result.
 type Done struct{ json.RawMessage }
 
 // MessageType is the contract's type name.
 func (Done) MessageType() string { return "conformance.Done" }
+
+// JSONSchema is the document of a payload that is any JSON value.
+func (Done) JSONSchema() []byte { return anyValueSchema("conformance.Done") }
 
 // Sleep sleeps Ms milliseconds, then answers (command).
 type Sleep struct {
@@ -104,6 +119,9 @@ type View struct{ json.RawMessage }
 // MessageType is the contract's type name.
 func (View) MessageType() string { return "conformance.View" }
 
+// JSONSchema is the document of a payload that is any JSON value.
+func (View) JSONSchema() []byte { return anyValueSchema("conformance.View") }
+
 // Relay sends Payload on to the runner's Probe (Target "probe") or Missing ("missing").
 type Relay struct {
 	Target  string          `json:"target"`
@@ -152,6 +170,9 @@ type SharedQuery struct{ json.RawMessage }
 
 // MessageType is the contract's type name.
 func (SharedQuery) MessageType() string { return "conformance.SharedQuery" }
+
+// JSONSchema is the document of a payload that is any JSON value.
+func (SharedQuery) JSONSchema() []byte { return anyValueSchema("conformance.SharedQuery") }
 
 // Stream is the contract's streaming query: Count items {n: 1..Count}, each after DelayMs.
 type Stream struct {

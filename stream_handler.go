@@ -32,7 +32,11 @@ func HandleStream[Q Message, T any](app *App, h func(context.Context, Q, *Stream
 	if err == nil && cfg.externalIdempotent {
 		err = fmt.Errorf("snodra: ExternalIdempotent applies to HandleIdempotentCommand (%s)", name)
 	}
-	return app.addHandler(&handler{kind: kindStream, name: name, stream: streamInvokerOf(h), cfg: cfg}, err)
+	registered := &handler{kind: kindStream, name: name, stream: streamInvokerOf(h), cfg: cfg}
+	if err == nil {
+		registered.payload, registered.response, err = handlerDocuments[Q, T](kindStream, name)
+	}
+	return app.addHandler(registered, err)
 }
 
 // streamInvokerOf adapts h to the dispatcher: decode a fresh Q, run h with a writer on out.

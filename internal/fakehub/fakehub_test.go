@@ -602,3 +602,177 @@ func TestARecvHelperGivesUpAfterFiveSecondsDespiteHeartbeats(t *testing.T) {
 		t.Fatalf("RecvReply gave up after %v (%s)", d, msg)
 	}
 }
+
+func schema(title string) []byte {
+	return []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"` + title + `","type":"object"}`)
+}
+
+func contract(typ string, kind hubpb.ContractKind, payload, response []byte) *hubpb.MessageContract {
+	return &hubpb.MessageContract{Type: typ, Kind: kind, PayloadVersion: 1, ResponseVersion: 1, PayloadSchema: payload, ResponseSchema: response}
+}
+
+func commandRegister(instance string, contracts ...*hubpb.MessageContract) *hubpb.Register {
+	r := &hubpb.Register{ServiceName: "orders-service", InstanceId: instance, InitialPermits: 10, Contracts: contracts}
+	for _, c := range contracts {
+		r.CommandTypes = append(r.CommandTypes, c.GetType())
+	}
+	return r
+}
+
+func registerMsg(r *hubpb.Register) *hubpb.ClientMessage {
+	return &hubpb.ClientMessage{Message: &hubpb.ClientMessage_Register{Register: r}}
+}
+
+func command(typ string) *hubpb.MessageContract {
+	return contract(typ, hubpb.ContractKind_CONTRACT_KIND_COMMAND, schema(typ), schema(typ+".Response"))
+}
+
+func TestTheCatalogueJudgesTheContractsOfEveryRegister(t *testing.T) {
+	huge := command("orders.Place")
+	huge.PayloadSchema = []byte(`{"title":"` + strings.Repeat("x", 65*1024) + `"}`)
+	deep := command("orders.Place")
+	deep.ResponseSchema = []byte(strings.Repeat(`{"a":`, 101) + "1" + strings.Repeat("}", 101))
+	noKind := command("orders.Place")
+	noKind.Kind = hubpb.ContractKind_CONTRACT_KIND_UNSPECIFIED
+	array := command("orders.Place")
+	array.PayloadSchema = []byte(`[]`)
+	notJSON := command("orders.Place")
+	notJSON.PayloadSchema = []byte(`{`)
+	shared := command("orders.Place")
+	shared.Shared = true
+	query := command("orders.Place")
+	query.Kind = hubpb.ContractKind_CONTRACT_KIND_QUERY
+	subscription := command("orders.Place")
+	subscription.Subscription = true
+
+	for name, r := range map[string]*hubpb.Register{
+		"a missing contract": {ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 1, CommandTypes: []string{"orders.Place"}},
+		"an extra contract": {ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 1, Contracts: []*hubpb.MessageContract{command("orders.Place")},
+			CommandTypes: []string{"orders.Cancel"}},
+		"a contract for an unlisted type":    commandRegisterWith(command("orders.Place"), "orders.Cancel"),
+		"a duplicate contract":               commandRegister("i-1", command("orders.Place"), command("orders.Place")),
+		"a kind that disagrees":              commandRegister("i-1", query),
+		"a shared flag that disagrees":       commandRegister("i-1", shared),
+		"a subscription flag that disagrees": commandRegister("i-1", subscription),
+		"no kind":                            commandRegister("i-1", noKind),
+		"a schema over 64 KiB":               commandRegister("i-1", huge),
+		"a schema over 100 levels":           commandRegister("i-1", deep),
+		"a schema that is not an object":     commandRegister("i-1", array),
+		"a schema that is not JSON":          commandRegister("i-1", notJSON),
+		"an event without a type": {ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 1,
+			EventContracts: []*hubpb.EventContract{{PayloadSchema: schema("x")}}},
+		"an event type twice": {ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 1,
+			EventContracts: []*hubpb.EventContract{{Type: "e", PayloadSchema: schema("e")}, {Type: "e", PayloadSchema: schema("e")}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := Start(t)
+			c := dial(t, hub.Addr())
+			send(t, c, registerMsg(r))
+			is(t, status.Code(recvErr(t, c)), codes.InvalidArgument)
+		})
+	}
+}
+
+func commandRegisterWith(c *hubpb.MessageContract, listed string) *hubpb.Register {
+	return &hubpb.Register{ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 1,
+		Contracts: []*hubpb.MessageContract{c}, CommandTypes: []string{listed}}
+}
+
+func TestACatalogueAcceptsAFullRegisterAndKeepsItsContractsWhileItIsLive(t *testing.T) {
+	hub := Start(t)
+	c := dial(t, hub.Addr())
+	r := commandRegister("i-1", command("orders.Place"), command("orders.Cancel"))
+	r.EventContracts = []*hubpb.EventContract{{Type: "orders.Placed", PayloadVersion: 0, PayloadSchema: schema("orders.Placed")}}
+	send(t, c, registerMsg(r))
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	s.Ack(t, Ack("hub-1"))
+	recv(t, c)
+	is(t, len(hub.Contracts()), 2)
+	is(t, hub.Contracts()[0].GetType(), "orders.Cancel") // sorted
+	is(t, len(hub.EventContracts()), 1)
+	// An empty Register of the stream strips them.
+	send(t, c, registerMsg(&hubpb.Register{ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 10}))
+	s.RecvRegister(t)
+	is(t, len(hub.Contracts())+len(hub.EventContracts()), 0)
+	// A later one declares them again; the end of the stream strips them.
+	send(t, c, registerMsg(r))
+	s.RecvRegister(t)
+	is(t, len(hub.Contracts()), 2)
+	s.Close(codes.OK, "")
+	deadline := time.Now().Add(2 * time.Second)
+	for len(hub.Contracts()) > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	is(t, len(hub.Contracts())+len(hub.EventContracts()), 0)
+}
+
+func TestALiveContractWithAnotherSchemaIsFailedPrecondition(t *testing.T) {
+	hub := Start(t)
+	a := dial(t, hub.Addr())
+	send(t, a, registerMsg(commandRegister("i-1", command("orders.Place"))))
+	hub.Next(t).RecvRegister(t)
+
+	// Another instance of another service, same key, another schema.
+	other := command("orders.Place")
+	other.ResponseSchema = schema("another")
+	b := dial(t, hub.Addr())
+	r := commandRegister("i-2", other)
+	r.ServiceName = "billing-service"
+	send(t, b, registerMsg(r))
+	is(t, status.Code(recvErr(t, b)), codes.FailedPrecondition)
+
+	// The same schema, written with other key order and spaces, is the same document.
+	same := command("orders.Place")
+	same.PayloadSchema = []byte(`{ "type" : "object", "title":"orders.Place", "$schema":"https://json-schema.org/draft/2020-12/schema" }`)
+	c := dial(t, hub.Addr())
+	send(t, c, registerMsg(commandRegister("i-3", same)))
+	is(t, len(hub.Next(t).RecvRegister(t).GetContracts()), 1)
+
+	// Another version of the type is another contract.
+	v2 := command("orders.Place")
+	v2.PayloadVersion, v2.PayloadSchema = 2, schema("v2")
+	d := dial(t, hub.Addr())
+	send(t, d, registerMsg(commandRegister("i-4", v2)))
+	is(t, len(hub.Next(t).RecvRegister(t).GetContracts()), 1)
+}
+
+func TestALiveEventContractWithAnotherSchemaIsFailedPrecondition(t *testing.T) {
+	hub := Start(t)
+	event := func(instance, title string) *hubpb.Register {
+		return &hubpb.Register{ServiceName: "orders-service", InstanceId: instance, InitialPermits: 1,
+			EventContracts: []*hubpb.EventContract{{Type: "orders.Placed", PayloadVersion: 1, PayloadSchema: schema(title)}}}
+	}
+	a := dial(t, hub.Addr())
+	send(t, a, registerMsg(event("i-1", "one")))
+	hub.Next(t).RecvRegister(t)
+	b := dial(t, hub.Addr())
+	send(t, b, registerMsg(event("i-2", "two")))
+	is(t, status.Code(recvErr(t, b)), codes.FailedPrecondition)
+}
+
+func TestARegisterOfTheSameStreamReplacesItsOwnContracts(t *testing.T) {
+	hub := Start(t)
+	c := dial(t, hub.Addr())
+	send(t, c, registerMsg(commandRegister("i-1", command("orders.Place"))))
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	is(t, len(hub.Contracts()), 1)
+	changed := command("orders.Place")
+	changed.PayloadSchema = schema("changed") // same key, new schema, but nobody else holds it
+	send(t, c, registerMsg(commandRegister("i-1", changed)))
+	s.RecvRegister(t)
+	is(t, string(hub.Contracts()[0].GetPayloadSchema()), string(schema("changed")))
+}
+
+func TestWithoutTheCatalogueContractsAreIgnored(t *testing.T) {
+	hub := Start(t, WithoutCatalogue())
+	c := dial(t, hub.Addr())
+	send(t, c, registerMsg(&hubpb.Register{ServiceName: "orders-service", InstanceId: "i-1", InitialPermits: 1,
+		CommandTypes: []string{"orders.Place"}})) // no contract
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	s.Ack(t, Ack("hub-1"))
+	recv(t, c)
+	is(t, len(hub.Contracts()), 0)
+}

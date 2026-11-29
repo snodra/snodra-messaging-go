@@ -187,9 +187,15 @@ func HandleEvent[E Message](app *App, h func(context.Context, E) error, opts ...
 	if processor == "" {
 		processor = DefaultProcessor
 	}
+	doc, err := eventDocument[E](name)
+	if err != nil {
+		return app.addEventHandler(&eventHandler{name: name}, err)
+	}
 	handler := &eventHandler{
 		processor:      processor,
 		name:           name,
+		doc:            doc,
+		label:          funcName(h),
 		disallowReplay: cfg.disallowReplay,
 		invoke: func(ctx context.Context, codec PayloadCodec, payload []byte) error {
 			event, err := decodeMessage[E](codec, payload)

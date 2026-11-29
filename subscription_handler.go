@@ -41,6 +41,9 @@ func HandleSubscription[Q Message, I, U any](app *App, initial func(context.Cont
 		err = fmt.Errorf("snodra: ExternalIdempotent applies to HandleIdempotentCommand (%s)", name)
 	}
 	h := &handler{kind: kindSubscription, name: name, invoke: invokerOf(initial), decode: queryDecoderOf[Q](), cfg: cfg}
+	if err == nil {
+		h.payload, h.response, err = subscriptionHandlerDocuments[Q, I, U](name)
+	}
 	if err := app.addHandler(h, err); err != nil {
 		return nil, err
 	}

@@ -11,7 +11,10 @@
 // differs" section of https://snodra.damoreira.com/docs/library-authors/conformance/): a first frame
 // that is not a Register closes the stream with FAILED_PRECONDITION; a Register with an empty
 // identity, without permits, or with a reserved name closes it with INVALID_ARGUMENT; the
-// RegisterAck is written only when the script sends it and heartbeat echoes only follow it.
+// RegisterAck is written only when the script sends it and heartbeat echoes only follow it. Like
+// the reference hub with its catalogue on, it judges the contracts of every Register (see
+// catalogue.go): a type without a contract is INVALID_ARGUMENT, a contract live with another
+// schema FAILED_PRECONDITION; [WithoutCatalogue] ignores them for a script of raw Registers.
 // A refused stream is still handed to [Hub.Next], with the offending frame readable, before it
 // is closed.
 package fakehub
@@ -74,6 +77,11 @@ type Hub struct {
 	refuse  bool
 	refCode codes.Code
 	refMsg  string
+
+	// catalogueOff is [WithoutCatalogue]; lives are the contracts the registered streams declare,
+	// judged by admit (see catalogue.go).
+	catalogueOff bool
+	lives        []liveStream
 
 	connecting atomic.Int32 // Connect handlers running (tests of the package)
 	buffer     int          // streams waiting for Next before Connect blocks
@@ -218,6 +226,7 @@ func (h *Hub) Connect(srv grpc.BidiStreamingServer[hubpb.ClientMessage, hubpb.Se
 	h.mu.Unlock()
 
 	s := &Stream{
+		hub:    h,
 		Index:  idx,
 		srv:    srv,
 		in:     newInbox(),
@@ -234,6 +243,7 @@ func (h *Hub) Connect(srv grpc.BidiStreamingServer[hubpb.ClientMessage, hubpb.Se
 	case <-srv.Context().Done(): // the client left before the script took the stream
 		return status.FromContextError(srv.Context().Err()).Err()
 	}
+	defer h.strip(s)
 	go s.pump()
 	select {
 	case <-s.done:
@@ -330,6 +340,7 @@ type Stream struct {
 	// PeerCertificates is the client certificate chain, when the hub runs mutual TLS.
 	PeerCertificates []*x509.Certificate
 
+	hub    *Hub
 	srv    grpc.BidiStreamingServer[hubpb.ClientMessage, hubpb.ServerMessage]
 	in     *inbox
 	pushed []*hubpb.ClientMessage // frames Nothing took and Recv has yet to return
@@ -368,14 +379,21 @@ func (s *Stream) pump() {
 			return
 		}
 		s.observe(m)
-		s.in.push(m)
+		// Judged before the frame is queued: a script that has read a Register knows what the hub
+		// holds of it.
+		code, msg := codes.OK, ""
 		if first {
 			first = false
-			if code, msg := checkFirst(m); code != codes.OK {
-				s.Close(code, msg)
-				s.in.end(status.Error(code, msg)) // the script learns of it at once
-				return
-			}
+			code, msg = checkFirst(m)
+		}
+		if r := m.GetRegister(); r != nil && code == codes.OK {
+			code, msg = s.hub.admit(s, r)
+		}
+		s.in.push(m)
+		if code != codes.OK {
+			s.Close(code, msg)
+			s.in.end(status.Error(code, msg)) // the script learns of it at once
+			return
 		}
 	}
 }

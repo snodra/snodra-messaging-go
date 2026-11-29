@@ -40,6 +40,10 @@ type eventHandler struct {
 	disallowReplay bool
 	// invoke decodes one event and runs the handler.
 	invoke func(ctx context.Context, codec PayloadCodec, payload []byte) error
+	// doc is the document of the event type the handler decodes to, and label names the handler
+	// in the errors about its contract (see contracts.go).
+	doc   document
+	label string
 }
 
 // call runs the handler on payload: it decodes a fresh message of the handler's type, runs the

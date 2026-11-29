@@ -24,6 +24,10 @@ type sagaEventHandler struct {
 	decode    func(PayloadCodec, []byte) (any, error)
 	invoke    func(context.Context, *SagaContext, any, any) error
 	err       error
+	// doc is the document of the event type the handler decodes to, and label names the handler
+	// in the errors about its contract (see contracts.go).
+	doc   document
+	label string
 }
 
 // sagaTypeRuntime is one registered saga type, specialized to its state type.

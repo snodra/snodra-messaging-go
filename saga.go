@@ -207,14 +207,19 @@ func HandledOn[S any, E Message](association SagaRoute[E], handler func(context.
 
 func sagaEvent[S any, E Message](association SagaRoute[E], handler func(context.Context, *SagaContext, *S, E) error, start bool) SagaEvent[S] {
 	typ, err := messageTypeOf[E]()
-	h := &sagaEventHandler{eventType: typ, keyName: association.Key, start: start, err: err}
-	if handler == nil {
+	h := &sagaEventHandler{eventType: typ, keyName: association.Key, start: start, err: err, label: funcName(handler)}
+	if err == nil {
+		h.doc, h.err = eventDocument[E](typ)
+	}
+	switch {
+	case h.err != nil:
+	case handler == nil:
 		h.err = fmt.Errorf("snodra: a nil saga handler for %s", typ)
-	} else if association.Value == nil {
+	case association.Value == nil:
 		h.err = fmt.Errorf("snodra: the saga handler for %s needs an association value", typ)
-	} else if strings.TrimSpace(association.Key) == "" {
+	case strings.TrimSpace(association.Key) == "":
 		h.err = fmt.Errorf("snodra: the saga handler for %s needs an association key", typ)
-	} else {
+	default:
 		h.value = func(event any) (string, bool) {
 			value := association.Value(event.(E))
 			return value, value != ""
@@ -271,10 +276,13 @@ type SagaCommandFailedHandler[S any] struct {
 // CommandFailed registers a handler of the local SagaCommandFailed event. The runtime also
 // routes the event to the instance that sent the command, by its id; no association is needed.
 func CommandFailed[S any](handler func(context.Context, *SagaContext, *S, SagaCommandFailed) error) SagaCommandFailedHandler[S] {
-	h := &sagaEventHandler{eventType: commandFailedTypeName, byID: true}
-	if handler == nil {
+	h := &sagaEventHandler{eventType: commandFailedTypeName, byID: true, label: funcName(handler)}
+	h.doc, h.err = eventDocument[SagaCommandFailed](commandFailedTypeName)
+	switch {
+	case h.err != nil:
+	case handler == nil:
 		h.err = errors.New("snodra: a nil SagaCommandFailed handler")
-	} else {
+	default:
 		h.decode = func(codec PayloadCodec, payload []byte) (any, error) {
 			return decodeMessage[SagaCommandFailed](codec, payload)
 		}

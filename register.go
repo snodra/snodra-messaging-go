@@ -86,6 +86,9 @@ type handler struct {
 	stream     streamInvoker // a streaming query
 	decode     queryDecoder  // a subscription query
 	cfg        handlerConfig
+	// payload and response are the documents of the handler's contract, built when it is
+	// registered (see contracts.go).
+	payload, response document
 }
 
 // decodeError is a payload the codec could not decode into the handler's message type.
@@ -122,7 +125,11 @@ func register[M Message, R any](app *App, kind handlerKind, h func(context.Conte
 	if err == nil && cfg.externalIdempotent {
 		err = fmt.Errorf("snodra: ExternalIdempotent applies to HandleIdempotentCommand (%s)", name)
 	}
-	return app.addHandler(&handler{kind: kind, name: name, invoke: invokerOf(h), cfg: cfg}, err)
+	registered := &handler{kind: kind, name: name, invoke: invokerOf(h), cfg: cfg}
+	if err == nil {
+		registered.payload, registered.response, err = handlerDocuments[M, R](kind, name)
+	}
+	return app.addHandler(registered, err)
 }
 
 // handlerSetup is the type name and the configuration of a handler of M of kind, or why it
@@ -268,7 +275,8 @@ func (a *App) firstIdempotentCommand() string {
 // registrationError is every registration error so far, joined; nil when none. Called with
 // a.mu held.
 func (a *App) registrationError() error {
-	return errors.Join(a.regErrs...)
+	_, conflicts := a.buildEventContracts()
+	return errors.Join(append(slices.Clone(a.regErrs), conflicts)...)
 }
 
 // freezeTypes lists the registered types for the Register, sorted, and builds the event
@@ -293,6 +301,8 @@ func (a *App) freezeTypes() {
 	slices.Sort(a.queryTypes)
 	slices.Sort(a.sharedQueryTypes)
 	slices.Sort(a.subscriptionTypes)
+	a.contracts = a.messageContracts()
+	a.eventContracts, _ = a.buildEventContracts() // the conflicts were reported by registrationError
 	a.freezeProcessors()
 }
 

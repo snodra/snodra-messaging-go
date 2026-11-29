@@ -53,6 +53,10 @@ type App struct {
 	handlers                                   map[string]*handler
 	commandTypes, queryTypes, sharedQueryTypes []string
 	subscriptionTypes                          []string // of query_types or shared_query_types
+	// contracts and eventContracts are the contract of each handled type and of each consumed
+	// event type, sorted by type, fixed by Start (see contracts.go).
+	contracts      []*hubpb.MessageContract
+	eventContracts []*hubpb.EventContract
 	// eventHandlers are the event handlers by processor and event type, processors are their
 	// processors with their subscriptions, and resetHandlers are the reset handlers by
 	// processor, all fixed by Start.
@@ -101,9 +105,9 @@ type App struct {
 }
 
 // Rejection is a hub's refusal of the instance's Register: the hub closed the stream with
-// ALREADY_EXISTS (a type another service owns), INVALID_ARGUMENT, UNAUTHENTICATED or
-// PERMISSION_DENIED instead of acknowledging it. The instance keeps running and retries at
-// its backoff cap. With [JWT], a failure to get an access token, when no stream could be
+// ALREADY_EXISTS (a type another service owns), INVALID_ARGUMENT, FAILED_PRECONDITION (a
+// contract that is live with a different schema), UNAUTHENTICATED or PERMISSION_DENIED instead
+// of acknowledging it. The instance keeps running and retries at its backoff cap. With [JWT], a failure to get an access token, when no stream could be
 // opened, is kept too (Code UNAUTHENTICATED, a Message that names the access token); it is
 // retried at the ordinary backoff. Like any kept refusal it is not cleared when a hub accepts
 // the Register later: a token endpoint that failed once at startup leaves it here while the
@@ -112,7 +116,7 @@ type Rejection struct {
 	// Hub is the hub's address (host:port); a refused Register carries no hub id.
 	Hub string
 	// Code is the gRPC status in upper snake case: "ALREADY_EXISTS", "INVALID_ARGUMENT",
-	// "UNAUTHENTICATED" or "PERMISSION_DENIED".
+	// "FAILED_PRECONDITION", "UNAUTHENTICATED" or "PERMISSION_DENIED".
 	Code string
 	// Message is the hub's reason, for example "type orders.PlaceOrder is owned by billing-service".
 	Message string
@@ -772,6 +776,8 @@ func (a *App) registerMsg() *hubpb.Register {
 		// The types served by subscription handlers, also in one of the query lists: the hub
 		// serves them in mode SUBSCRIPTION only.
 		SubscriptionQueryTypes: slices.Clone(a.subscriptionTypes),
+		Contracts:              slices.Clone(a.contracts),
+		EventContracts:         slices.Clone(a.eventContracts),
 		InitialPermits:         uint32(a.cfg.maxConcurrent),
 		LoadFactor:             a.cfg.loadFactor,
 		Tags:                   maps.Clone(a.cfg.tags),
@@ -780,9 +786,10 @@ func (a *App) registerMsg() *hubpb.Register {
 }
 
 // emptyRegisterMsg is the Register with no types of a shutdown: the hub takes the instance out
-// of its routing.
+// of its routing. It carries no contracts and no event contracts either.
 func (a *App) emptyRegisterMsg() *hubpb.Register {
 	r := a.registerMsg()
 	r.CommandTypes, r.QueryTypes, r.SharedQueryTypes, r.SubscriptionQueryTypes = nil, nil, nil, nil
+	r.Contracts, r.EventContracts = nil, nil
 	return r
 }
