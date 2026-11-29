@@ -42,6 +42,11 @@ type SchemaOverride interface{ JSONSchema() []byte }
 // [SchemaOverride], and a request that has this method with such a reply type is a registration
 // error. ResponseJSONSchema returns the whole document, validated and sent as written like any
 // override.
+//
+// It belongs on a handled command or query type only. On an event type, a reply or stream item
+// type, or the initial or update type of a subscription it would never be read, so registering
+// a handler with such a type is an error. A type the instance only sends is not checked: its
+// method is ignored.
 // See https://snodra.damoreira.com/docs/library-authors/contracts/.
 type ResponseSchemaOverride interface{ ResponseJSONSchema() []byte }
 
@@ -125,6 +130,9 @@ func messageDocument(t reflect.Type, name string) (document, error) {
 // titled "<request>.Response" at version 1 and is overridden by the request type's
 // ResponseJSONSchema or by a JSONSchema of its own. Two overrides for one document are an error.
 func replyDocument(request string, requestType, t reflect.Type) (document, error) {
+	if err := refuseResponseOverride(t, "the reply or stream item type of "+request); err != nil {
+		return document{}, err
+	}
 	name, version, named, err := replyIdentity(request, t)
 	if err != nil {
 		return document{}, err
@@ -176,6 +184,12 @@ func replyIdentity(request string, t reflect.Type) (name string, version uint32,
 // whole response instead.
 func subscriptionDocumentOf(request string, requestType, initial, update reflect.Type) (document, error) {
 	title := request + ".Response"
+	if err := refuseResponseOverride(initial, "the initial type of "+request); err != nil {
+		return document{}, err
+	}
+	if err := refuseResponseOverride(update, "the update type of "+request); err != nil {
+		return document{}, err
+	}
 	_, version, _, err := replyIdentity(request, initial)
 	if err != nil {
 		return document{}, err
@@ -293,10 +307,23 @@ func hasOverride(t reflect.Type) bool {
 	return has
 }
 
-// hasResponseOverride tells whether the request type t has a ResponseJSONSchema method.
+// hasResponseOverride tells whether the type t has a ResponseJSONSchema method.
 func hasResponseOverride(t reflect.Type) bool {
+	if t.Kind() == reflect.Interface {
+		return false
+	}
 	_, has := newInstance(t).(ResponseSchemaOverride)
 	return has
+}
+
+// refuseResponseOverride is an error when t, which is not a request type (an event, a reply, a
+// stream item, the initial or update type of a subscription), has a ResponseJSONSchema method: it
+// would never be read.
+func refuseResponseOverride(t reflect.Type, role string) error {
+	if !hasResponseOverride(t) {
+		return nil
+	}
+	return fmt.Errorf("snodra: %v has ResponseJSONSchema(), but it is %s, not a request type: only a command or query type describes its response with it (remove it, or use JSONSchema() for the type's own document)", t, role)
 }
 
 // responseOverrideOf is the checked-in schema the request type requestType returns from

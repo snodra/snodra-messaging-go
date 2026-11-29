@@ -39,6 +39,9 @@ func subscriptionHandlerDocuments[M Message, I, U any](name string) (payload, re
 
 // eventDocument is the document of the event type E named name: its version and schema.
 func eventDocument[E Message](name string) (document, error) {
+	if err := refuseResponseOverride(reflect.TypeFor[E](), "an event type"); err != nil {
+		return document{}, fmt.Errorf("snodra: the contract of event %s: %w", name, err)
+	}
 	doc, err := payloadDocument[E]()
 	if err != nil {
 		return document{}, fmt.Errorf("snodra: the contract of event %s: %w", name, err)

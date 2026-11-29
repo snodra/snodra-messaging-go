@@ -598,3 +598,80 @@ func TestACodeOfFailedPreconditionIsARefusal(t *testing.T) {
 	is(t, isRefusal(codes.FailedPrecondition), true)
 	is(t, isRefusal(codes.Unavailable), false)
 }
+
+// ctResponsive has ResponseJSONSchema, which only a request type may have.
+type ctResponsive struct {
+	N int `json:"n"`
+}
+
+func (ctResponsive) MessageType() string        { return "ct.Responsive" }
+func (ctResponsive) ResponseJSONSchema() []byte { return []byte(`{"type":"object"}`) }
+
+// ctResponsivePlain is ctResponsive without a message type.
+type ctResponsivePlain struct {
+	N int `json:"n"`
+}
+
+func (ctResponsivePlain) ResponseJSONSchema() []byte { return []byte(`{"type":"object"}`) }
+
+func TestAResponseOverrideOnATypeThatIsNotARequestFailsStartNamingTheType(t *testing.T) {
+	for name, register := range map[string]func(*App) error{
+		"an event type": func(app *App) error {
+			return HandleEvent(app, func(context.Context, ctResponsive) error { return nil })
+		},
+		"a saga start event": func(app *App) error {
+			return HandleSaga[sagaState](app, "s", func(d *SagaDefinition[sagaState]) {
+				d.StartOn(StartedOn(Associate("n", func(ctResponsive) string { return "x" }),
+					func(context.Context, *SagaContext, *sagaState, ctResponsive) error { return nil }))
+			})
+		},
+		"a saga event": func(app *App) error {
+			return HandleSaga[sagaState](app, "s", func(d *SagaDefinition[sagaState]) {
+				d.StartOn(StartedOn(Associate("orderId", func(e ctSagaStarted) string { return e.OrderID }),
+					func(context.Context, *SagaContext, *sagaState, ctSagaStarted) error { return nil }))
+				d.On(HandledOn(Associate("n", func(ctResponsive) string { return "x" }),
+					func(context.Context, *SagaContext, *sagaState, ctResponsive) error { return nil }))
+			})
+		},
+		"a named reply type": func(app *App) error {
+			return HandleCommand(app, func(context.Context, ctPlace) (ctResponsive, error) { return ctResponsive{}, nil })
+		},
+		"an unnamed reply type": func(app *App) error {
+			return HandleQuery(app, func(context.Context, ctGet) (*ctResponsivePlain, error) { return nil, nil })
+		},
+		"a stream item type": func(app *App) error {
+			return HandleStream(app, func(context.Context, ctList, *StreamWriter[ctResponsivePlain]) error { return nil })
+		},
+		"a subscription initial type": func(app *App) error {
+			_, err := HandleSubscription[ctWatch, ctResponsive, ctUpdate](app, func(context.Context, ctWatch) (ctResponsive, error) {
+				return ctResponsive{}, nil
+			})
+			return err
+		},
+		"a subscription update type": func(app *App) error {
+			_, err := HandleSubscription[ctWatch, ctInitial, ctResponsivePlain](app, ctWatchHandler)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := fakehub.Start(t)
+			app := ctApp(t, hub)
+			err := register(app)
+			if err == nil || !strings.Contains(err.Error(), "ResponseJSONSchema()") || !strings.Contains(err.Error(), "ctResponsive") {
+				t.Fatalf("the registration: %v", err)
+			}
+			if err := app.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "ctResponsive") {
+				t.Fatalf("Start: %v", err)
+			}
+			hub.NoStreamWithin(t, 100*ms)
+		})
+	}
+}
+
+func TestAResponseOverrideOnARequestTypeIsAccepted(t *testing.T) {
+	hub := fakehub.Start(t)
+	app := ctApp(t, hub)
+	is(t, HandleQuery(app, func(context.Context, ctResponsive) ([]string, error) { return nil, nil }), nil)
+	is(t, app.Start(context.Background()), nil)
+	is(t, contractOf(t, hub.Next(t).RecvRegister(t), "ct.Responsive").GetSchemaOverride(), true)
+}
