@@ -6,7 +6,7 @@
 # Builds bin/conformance-service, fetches the runner (snodra-conformance v0.4.1) into bin/
 # unless SNODRA_CONFORMANCE_BIN names one (the download is checked against the sha256 pinned in
 # scripts/conformance-runner.sha256, as in CI), starts snodra/snodra-server:${SNODRA_SERVER_VERSION}
-# (default 0.6.0) on 127.0.0.1:7000 (and 127.0.0.1:7100 with --hubs 2), runs the runner with the
+# (default 0.8.0) on 127.0.0.1:7000 (and 127.0.0.1:7100 with --hubs 2), runs the runner with the
 # remaining arguments (for example --only L1-REGISTER-FIRST) and removes the hubs on exit.
 #
 # --report json prints the runner's JSON report instead of the text one (CI uses it). With
@@ -18,7 +18,12 @@
 set -euo pipefail
 
 runner_version=v0.4.1
-server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.6.0}"
+server_image="snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.8.0}"
+# The conformance hubs run with the schema catalogue off until the runner declares contracts: its own
+# peer (the probe, shared and scatter types of L1-UNARY, L1-SHARED and L1-SCATTER) registers without
+# any, which a catalogue-on hub refuses. The service under test declares its contracts either way, and
+# the catalogue end-to-end test (catalogue_e2e_test.go) runs against a catalogue-on hub.
+catalog="${SNODRA_SERVER_CATALOG:-off}"
 base_port="${SNODRA_HUB_PORT:-7000}"
 port_error="SNODRA_HUB_PORT must be a port number from 1 to 65435, got '$base_port'"
 if ! [[ "$base_port" =~ ^0*[0-9]{1,5}$ ]]; then
@@ -134,7 +139,7 @@ hub_args=()
 for i in $(seq 1 "$hubs"); do
   port=$((base_port + (i - 1) * 100))
   name="snodra-conformance-hub-$port-$$"
-  docker run -d --rm --name "$name" -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
+  docker run -d --rm --name "$name" -e "SNODRA_SERVER_CATALOG=$catalog" -p "127.0.0.1:$port:7000" "$server_image" >/dev/null
   containers+=("$name")
   hub_args+=(--hub "127.0.0.1:$port")
 done

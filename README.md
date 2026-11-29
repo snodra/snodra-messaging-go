@@ -30,10 +30,15 @@ retries and timeouts.
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `snodra.AlwaysRouteThroughHub(true)` sends it through the hub like any other request.
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are `iter.Seq2`.
-- **Message versions**: an optional `MessageVersion()` (default 1) names the version of a message type. Every request
-  carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode, in-process answers and the saga
-  relay included; every published event carries `snodra-schema-version`, and a consumer skips and acknowledges a record
-  of another version of a type it handles.
+- **Message contracts**: an optional `MessageVersion()` (default 1) names the version of a message type, and the
+  library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
+  from the Go types with `reflect` alone (`JSONSchema()` and `ResponseJSONSchema()` replace a generated document).
+  `Register` declares one contract per handled type and one per consumed event type, so Snodra Server 0.8's schema
+  catalogue lists them, and a changed schema at the same version is refused by the hub with `FAILED_PRECONDITION`
+  (`App.Rejection`). Every request carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode,
+  in-process answers and the saga relay included, and the hub routes it only to an instance serving exactly that
+  contract. Every published event carries `snodra-schema-version`, and a consumer skips and acknowledges a record of
+  another version of a type it handles.
 - **Events** through an outbox: `Publish` appends the event in the transaction the context carries, and a relay in
   every instance publishes it to the event store, at least once. `Key` is the order key.
 - **Event handlers** with processed-event markers: `HandleEvent` runs in the `default` processor or in a named one
@@ -123,7 +128,8 @@ Settings are options, and `snodra.FromEnv()` reads the `SNODRA_*` variables; opt
 
 ## Documentation
 
-Quick start, the settings map, the API, events and testing: **<https://snodra.damoreira.com/docs/messaging/go/>**, and
+The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
+contracts (this library declares them). Quick start, the settings map, the API, events and testing: **<https://snodra.damoreira.com/docs/messaging/go/>**, and
 `go doc -all` for the package. A complete service is [`examples/quickstart`](examples/quickstart/main.go). The
 library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent, [SPEC-GAPS.md](SPEC-GAPS.md)
 records what this library does. Other languages: <https://snodra.damoreira.com/>.
@@ -144,13 +150,13 @@ Versions are cut by CI from the commit types. Never push a tag. When the checks 
 or `perf` is the next patch. Anything else (`docs`, `test`, `chore`, `ci`, `refactor`, `build`,
 `style`) releases nothing.
 
-The two modules share one version, and each has its own tag: `vX.Y.Z` for
-`github.com/snodra/snodra-messaging-go` and `observability/vX.Y.Z` for
-`github.com/snodra/snodra-messaging-go/observability`. CI commits `release: X.Y.Z` (`Version` in `version.go`,
-the requirement of `observability/go.mod` on the root module with its hashes in `observability/go.sum`, and the
-`go.work` replacement) and tags that commit twice. Before anything is pushed, both modules are built and tested as a
-consumer gets them, from the new tag. A last job, which builds nothing, pushes the commit and both tags together or
-not at all. The release workflow then has the Go proxy fetch both versions and creates the GitHub release. Pull
+The six modules share one version, and each has its own tag: `vX.Y.Z` for
+`github.com/snodra/snodra-messaging-go` and `observability/vX.Y.Z`, `kafka/vX.Y.Z`, `rabbitmq/vX.Y.Z`, `mongo/vX.Y.Z`
+and `sql/vX.Y.Z` for the add-on modules under it. CI commits `release: X.Y.Z` (`Version` in `version.go`, the
+requirement of each add-on's `go.mod` on the root module with its hashes in `go.sum`, and the `go.work` replacement)
+and tags that commit six times. Before anything is pushed, every module is built and tested as a consumer gets them,
+from the new tags. A last job, which builds nothing, pushes the commit and all six tags together or not at all. The
+release workflow then has the Go proxy fetch every version and creates the GitHub release. Pull
 before you push: `main` then carries that commit.
 
 - Below 1.0.0, any `type!:` subject and any line starting `BREAKING CHANGE:` in a message count as a
