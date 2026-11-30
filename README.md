@@ -129,7 +129,7 @@ Settings are options, and `snodra.FromEnv()` reads the `SNODRA_*` variables; opt
 ## Documentation
 
 The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
-contracts (this library declares them). Quick start, the settings map, the API, events and testing: **<https://snodra.damoreira.com/docs/messaging/go/>**, and
+contracts (this library declares them). Go generates its own schemas and the generators of the libraries differ, so a service in another language that serves the same type must declare the same checked-in schema as this one ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)). Quick start, the settings map, the API, events and testing: **<https://snodra.damoreira.com/docs/messaging/go/>**, and
 `go doc -all` for the package. A complete service is [`examples/quickstart`](examples/quickstart/main.go). The
 library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent, [SPEC-GAPS.md](SPEC-GAPS.md)
 records what this library does. Other languages: <https://snodra.damoreira.com/>.
