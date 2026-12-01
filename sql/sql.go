@@ -209,8 +209,8 @@ func FromEnv() Config {
 	return config
 }
 
-// Format prints the configuration for every verb that reaches a Formatter, the URL's password
-// hidden.
+// Format prints the configuration for every verb that reaches a Formatter: of the URL, only its
+// scheme (redactedURL).
 func (c Config) Format(f fmt.State, _ rune) {
 	_, _ = fmt.Fprintf(f, "sql.Config{URL: %s, Driver: %s, MaxOpenConns: %d, MaxIdleConns: %d, ConnMaxLifetime: %v, "+
 		"DisableNotify: %t, PurgeInterval: %v}", redactedURL(c.URL), c.Driver, c.MaxOpenConns, c.MaxIdleConns,
@@ -220,24 +220,24 @@ func (c Config) Format(f fmt.State, _ rune) {
 // LogValue is what log/slog writes for the configuration: its Format text, never a password.
 func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
 
-// redactedURL is raw with the password of its credentials hidden: the whole user part of a
-// scheme://user:password@host URL, or of a native user:password@tcp(...) DSN.
+// redactedURL is what a printed Config shows of a connection string: "scheme://<hidden>" when it
+// starts with a plain scheme (letters, digits, '+', '-' and '.' before the first "://"),
+// "<hidden>" for anything else, and "" for an empty one. No other part is shown, since any of
+// them may carry a secret: credentials, a password parameter, a key/value DSN.
 func redactedURL(raw string) string {
-	rest, scheme := raw, ""
-	if i := strings.Index(raw, "://"); i >= 0 {
-		scheme, rest = raw[:i+3], raw[i+3:]
+	if raw == "" {
+		return ""
 	}
-	authority := rest
-	if scheme != "" {
-		if i := strings.Index(rest, "/"); i >= 0 {
-			authority = rest[:i]
-		}
+	scheme, _, found := strings.Cut(raw, "://")
+	if !found || scheme == "" || strings.TrimFunc(scheme, isSchemeRune) != "" {
+		return "<hidden>"
 	}
-	at := strings.LastIndex(authority, "@")
-	if at < 0 {
-		return raw
-	}
-	return scheme + "<hidden>" + rest[at:]
+	return scheme + "://<hidden>"
+}
+
+// isSchemeRune reports whether r may appear in a URL scheme.
+func isSchemeRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'
 }
 
 // retention is one retention setting: its Config field, the variable FromEnv reads it from (the

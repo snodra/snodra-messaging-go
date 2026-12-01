@@ -823,14 +823,43 @@ func TestTheRetentionVariablesAreRead(t *testing.T) {
 	}
 }
 
-// A printed or logged Config hides the URI's password.
-func TestAConfigHidesTheURIsPassword(t *testing.T) {
-	config := Config{URI: "mongodb://orders:s3cret@db-1:27017,db-2:27017/?replicaSet=rs0", Database: "orders"}
-	var logged bytes.Buffer
-	slog.New(slog.NewJSONHandler(&logged, nil)).Info("store", "config", config)
-	for _, out := range []string{fmt.Sprintf("%v %+v %s", config, config, config), logged.String()} {
-		if strings.Contains(out, "s3cret") || !strings.Contains(out, "db-1:27017") {
-			t.Fatalf("the password is shown, or the host is not: %s", out)
+// A printed or logged Config shows at most the URL's scheme: any other part may carry a secret
+// (credentials, a password parameter, a key/value DSN), so none is printed.
+func TestAConfigNeverShowsWhatTheURLCouldHide(t *testing.T) {
+	for _, c := range []struct {
+		url, secret, want string
+	}{
+		{"postgres://orders:zz-secret@db:5432/orders", "zz-secret", "postgres://<hidden>"},
+		{"postgres://db/orders?password=zz-secret", "zz-secret", "postgres://<hidden>"},
+		{"postgres:///orders?host=/run/postgresql&password=zz-secret", "zz-secret", "postgres://<hidden>"},
+		{"mongodb://db/?tlsCertificateKeyFilePassword=zz-secret", "zz-secret", "mongodb://<hidden>"},
+		{"postgres://orders:zz/secret@db/orders", "secret@db", "postgres://<hidden>"},
+		{"orders:zz-secret@tcp(db:3306)/orders?p=http://a", "zz-secret", "<hidden>"},
+		{"host=db user=orders password=zz-secret", "zz-secret", "<hidden>"},
+		{"mysql://orders:p@ss-zz@db:3306/orders", "ss-zz", "mysql://<hidden>"},
+		{"postgres://orders:p%40ss-zz@db/orders", "ss-zz", "postgres://<hidden>"},
+		{"postgres://db:5432/orders", "db:5432", "postgres://<hidden>"},
+		{"orders@unix(/run/mysqld/mysqld.sock)/orders", "mysqld.sock", "<hidden>"},
+		{"orders:zz-secret@unix(/run/mysqld/mysqld.sock)/orders", "zz-secret", "<hidden>"},
+		{"", "", ""},
+		{"://zz-secret", "zz-secret", "<hidden>"},
+		{"user@host://zz-secret", "zz-secret", "<hidden>"},
+	} {
+		if got := redactedURL(c.url); got != c.want {
+			t.Errorf("redactedURL(%q) = %q, want %q", c.url, got, c.want)
+		}
+		if c.secret == "" {
+			continue
+		}
+		config := Config{URI: c.url, Database: "orders"}
+		var jsonLog, textLog bytes.Buffer
+		slog.New(slog.NewJSONHandler(&jsonLog, nil)).Info("store", "config", config)
+		slog.New(slog.NewTextHandler(&textLog, nil)).Info("store", "config", config)
+		for _, out := range []string{fmt.Sprintf("%v", config), fmt.Sprintf("%+v", config), fmt.Sprintf("%#v", config),
+			fmt.Sprintf("%s", config), jsonLog.String(), textLog.String()} {
+			if strings.Contains(out, c.secret) {
+				t.Errorf("%q: the output shows %q: %s", c.url, c.secret, out)
+			}
 		}
 	}
 }
