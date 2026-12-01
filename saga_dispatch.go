@@ -25,7 +25,14 @@ type sagaRelay struct {
 	mu       sync.Mutex
 	inFlight map[string]bool
 	tasks    sync.WaitGroup
+	// stopJoin is how long after the relay's stop the lease of a send still running is renewed
+	// (sagaRelayStopJoin; a test shortens it).
+	stopJoin time.Duration
 }
+
+// sagaRelayStopJoin is how long a send that outlives the relay's stop keeps its saga's lease:
+// after it the relay abandons the send's lease, which expires one lease later.
+const sagaRelayStopJoin = 15 * time.Second
 
 func newSagaRelay(app *App) *sagaRelay {
 	parallelism := app.cfg.events.sagaParallelism
@@ -33,7 +40,7 @@ func newSagaRelay(app *App) *sagaRelay {
 		parallelism = 1
 	}
 	return &sagaRelay{app: app, owner: uuid.New(), slots: make(chan struct{}, parallelism),
-		inFlight: map[string]bool{}}
+		inFlight: map[string]bool{}, stopJoin: sagaRelayStopJoin}
 }
 
 // run polls until ctx ends, handing the due work to the pool without waiting for the sends: one
@@ -340,10 +347,11 @@ const minLeaseRenewal = 10 * time.Millisecond
 
 // keepLease renews the dispatch lease of sagaID every third of the lease (every 10 ms at the
 // least) until the returned stop is called, so the lease never runs out under a command's send
-// that is still running. It goes on after ctx ended (the relay stopping): a handler that ignores
-// its context may still be running, and the relay waits for it. stop waits for the renewals to
-// end and may be called more than once. A lost lease is logged once; a failed renewal is tried
-// again at the next beat.
+// that is still running. It goes on after ctx ended (the relay stopping), for the relay's stop
+// wait (stopJoin) at most: a handler that ignores its context may still be running, and the relay
+// waits for it that long; then the send is abandoned and its lease expires. stop waits for the
+// renewals to end and may be called more than once. A lost lease is logged once; a failed renewal
+// is tried again at the next beat.
 func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) {
 	lease := r.app.cfg.events.sagaLease
 	period := max(lease/3, minLeaseRenewal)
@@ -354,9 +362,21 @@ func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) 
 		ticker := time.NewTicker(period)
 		defer ticker.Stop()
 		lost := false
+		stopping := ctx.Done()
+		var abandon <-chan time.Time
 		for {
 			select {
 			case <-done:
+				return
+			case <-stopping:
+				stopping = nil
+				wait := time.NewTimer(r.stopJoin)
+				defer wait.Stop()
+				abandon = wait.C
+				continue
+			case <-abandon:
+				r.app.log.Warn("a saga command's send is still running after the relay's stop wait; abandoning its lease, which expires",
+					"saga", sagaID, "wait", r.stopJoin)
 				return
 			case <-ticker.C:
 			}

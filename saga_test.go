@@ -2615,3 +2615,86 @@ func TestTheLeaseIsRenewedWhileASendOutlivesTheStop(t *testing.T) {
 		t.Fatalf("the stopped relay: %v", err)
 	}
 }
+
+// The renewals of a send that outlives the relay's stop end after the relay's stop wait
+// (sagaRelayStopJoin), as the relay then abandons the send: the lease is no longer renewed and
+// expires, so it is not held long after Shutdown by a handler that never returns.
+func TestTheLeaseRenewalsEndAfterTheRelaysStopWait(t *testing.T) {
+	base := NewMemoryMessageStore()
+	store := &countingSagaStore{MemoryMessageStore: base}
+	store.sagas = base.Sagas()
+	leases := &leaseRecorder{SagaDispatchStore: store.sagas.Dispatch}
+	store.sagas.Dispatch = leases
+	settings := consumerSettings()
+	settings.sagaLease = 300 * time.Millisecond
+	settings.sagaSendTimeout = 10 * time.Second
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(settings), OutboxEnabled(false))
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release // ignores its context
+		return Empty{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
+				return saga.Send(resolveOrder{OrderID: event.OrderID}, "")
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced"},
+		[]byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	live, err := base.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live: %+v, %v", live, err)
+	}
+	first := newSagaRelay(app)
+	if first.stopJoin != sagaRelayStopJoin || sagaRelayStopJoin != 15*time.Second {
+		t.Fatalf("the relay's stop wait is %v (default %v), want 15s", first.stopJoin, sagaRelayStopJoin)
+	}
+	first.stopJoin = 500 * time.Millisecond
+	stopping, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- first.poll(stopping) }()
+	<-started
+	stop()
+	stoppedAt := time.Now()
+	// The stop wait, then one lease: the last renewal has run out.
+	time.Sleep(first.stopJoin + settings.sagaLease + 100*time.Millisecond)
+	_, renews := leases.calls()
+	after := 0
+	for _, renew := range renews {
+		if renew.owner != first.owner || !renew.at.After(stoppedAt) {
+			continue
+		}
+		after++
+		if renew.at.After(stoppedAt.Add(first.stopJoin + 50*time.Millisecond)) {
+			t.Fatalf("a renewal %v after the stop, past the stop wait %v", renew.at.Sub(stoppedAt), first.stopJoin)
+		}
+	}
+	if after == 0 {
+		t.Fatal("the lease was not renewed during the stop wait")
+	}
+	now := time.Now()
+	claimed, err := base.Sagas().Dispatch.ClaimLease(context.Background(), live[0].ID, "another-instance", now, now.Add(settings.sagaLease))
+	if err != nil || !claimed {
+		t.Fatalf("the lease did not expire after the stop wait: %t, %v", claimed, err)
+	}
+	releaseAll()
+	if err := receive(t, done); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped relay: %v", err)
+	}
+}
