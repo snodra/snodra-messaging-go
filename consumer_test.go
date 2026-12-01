@@ -882,3 +882,27 @@ func TestAFailingSagaStageIsGivenUpAfterTheConsumersAttempts(t *testing.T) {
 		})
 	}
 }
+
+// A record only the sagas handle counts in the processor's processed total once its saga stage
+// committed, as a record its handlers handled does.
+func TestASagasOnlyRecordCountsAsProcessed(t *testing.T) {
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()),
+		OutboxEnabled(false))
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishTestEvent(t, events, "e-1", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "the acknowledgement", func() bool { return observer.count() >= 1 })
+	status := app.processorStatus(app.processors[0], time.Now())
+	is(t, status.GetProcessedTotal(), uint64(1))
+	is(t, status.GetFailedTotal(), uint64(0))
+}

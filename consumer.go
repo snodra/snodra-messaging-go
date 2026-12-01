@@ -270,6 +270,8 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			if failure != nil {
 				a.sagaStageGivenUp(s.p, failure)
 				outcome = consumedFailed
+			} else {
+				s.p.processedTotal.Add(1)
 			}
 			a.acknowledge(s.p, s.sub, d)
 			a.tel.eventConsumed(s.p.name, typeName, outcome)
