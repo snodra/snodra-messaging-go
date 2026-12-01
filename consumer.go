@@ -276,22 +276,6 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			"segment", d.Segment, "position", d.Position)
 		return a.parkInvalid(ctx, s, d, typeName, "payload is not a JSON object")
 	}
-	if sagasOnly {
-		failure, err := a.runSagaStage(ctx, s, d, id, typeName)
-		if err != nil {
-			return err
-		}
-		outcome := consumedHandled
-		if failure != nil {
-			a.sagaStageGivenUp(s.p, failure)
-			outcome = consumedFailed
-		} else {
-			s.p.processedTotal.Add(1)
-		}
-		a.acknowledge(s.p, s.sub, d)
-		a.tel.eventConsumed(s.p.name, typeName, outcome)
-		return nil
-	}
 	scope := eventHandling(id, typeName, d.Headers)
 	replay := a.inReplay(s.p, d)
 	handled, work, err := a.sequence(ctx, s, d, typeName, replay)
@@ -388,86 +372,97 @@ func (a *App) sequence(ctx context.Context, s *processorSession, d Delivery, typ
 	return true, a.parkWork(s, d, sequenced), nil
 }
 
-// attemptRecord runs the record's stage 1 until it succeeds, a duplicate marker skips it, or its
-// attempts are exhausted (or the payload cannot be decoded) and it is parked.
+// attemptRecord runs the record's attempts until they succeed, or they are exhausted (or the
+// payload cannot be decoded). Each attempt runs stage 1 (the processor's handlers under the
+// stage-1 marker, when it has handlers for the type) and then the saga stage of the default
+// processor, also after a failed stage 1; their markers make a repeat harmless, so a stage that
+// committed once is a duplicate on the later attempts. The attempts are the record's: a saga stage
+// failing after stage 1 needed some gets only those left. When the last attempt failed, stage 1's
+// failure decides: the record is parked (HANDLER_FAILED, in the configured mode); a failure of
+// the saga stage alone is logged and the record acknowledged and counted failed, never parked
+// (stage 1 has nothing to retry).
 func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery, id, typeName string, scope *handling, replay bool) error {
 	markerID := ProcessorMarker(s.p.name, id)
 	settings := a.cfg.events
+	stageOne := len(s.p.handlers[typeName]) > 0
+	sagas := a.sagasRun(s.p, d, typeName)
 	for attempt := 1; ; attempt++ {
-		started := a.tel.now()
-		done, duplicate, failure := a.handleOnce(ctx, s.p, markerID, typeName, d, scope, replay)
-		a.tel.eventHandled(s.p.name, typeName, started)
-		a.log.Debug("an event attempt ended", "processor", s.p.name, "type", typeName, "id", id,
-			"attempt", attempt, "done", done, "duplicate", duplicate, "error", failure)
-		if duplicate {
-			a.log.Debug("a redelivered event was handled before; skipping it",
-				"processor", s.p.name, "type", typeName, "id", id)
-			// Nothing ran: a duplicate, unless the sagas of the default processor did.
-			outcome := consumedDuplicate
-			if a.sagasRun(s.p, d, typeName) {
-				outcome = consumedHandled
+		duplicate := false
+		var failure error
+		if stageOne {
+			started := a.tel.now()
+			var done bool
+			done, duplicate, failure = a.handleOnce(ctx, s.p, markerID, typeName, d, scope, replay)
+			a.tel.eventHandled(s.p.name, typeName, started)
+			a.log.Debug("an event attempt ended", "processor", s.p.name, "type", typeName, "id", id,
+				"attempt", attempt, "done", done, "duplicate", duplicate, "error", failure)
+			if !done && !duplicate && failure == nil {
+				failure = errors.New("the event could not be handled")
 			}
-			return a.finishRecord(ctx, s, d, id, typeName, outcome)
+			if duplicate {
+				a.log.Debug("a redelivered event was handled before; skipping it",
+					"processor", s.p.name, "type", typeName, "id", id)
+			}
 		}
-		if done {
-			return a.finishRecord(ctx, s, d, id, typeName, consumedHandled)
+		var sagaFailure error
+		if sagas {
+			sagaFailure = a.processSagas(d, id, typeName)
+		}
+		if failure == nil && sagaFailure == nil {
+			// Nothing ran: a duplicate, unless the sagas of the default processor did.
+			outcome := consumedHandled
+			if duplicate && !sagas {
+				outcome = consumedDuplicate
+			}
+			s.p.processedTotal.Add(1)
+			a.acknowledge(s.p, s.sub, d)
+			a.tel.eventConsumed(s.p.name, typeName, outcome)
+			return nil
 		}
 		if ctx.Err() != nil {
 			// The app is stopping: the record stays unacknowledged for the next subscription.
 			return nil
 		}
-		if failure == nil {
-			failure = errors.New("the event could not be handled")
+		if a.handlerCtx.Err() != nil {
+			// The hard stop ended the attempt: not acknowledged, handed out again.
+			return errors.Join(failure, sagaFailure)
 		}
 		var undecodable *decodeError
-		if errors.As(failure, &undecodable) {
+		if failure != nil && errors.As(failure, &undecodable) {
 			// The payload cannot be read as the handler's message type: no retry can change it.
-			// Stage 1's failure decides the record; a saga stage given up is only logged.
-			if _, err := a.runSagaStage(ctx, s, d, id, typeName); err != nil {
-				return err
-			}
 			return a.parkFailed(ctx, s, d, typeName, failure, attempt, true, replay)
 		}
 		if attempt >= settings.consumerTries {
-			if _, err := a.runSagaStage(ctx, s, d, id, typeName); err != nil {
-				return err
+			if failure != nil {
+				return a.parkFailed(ctx, s, d, typeName, failure, attempt, false, replay)
 			}
-			return a.parkFailed(ctx, s, d, typeName, failure, attempt, false, replay)
+			a.log.Error("an event's saga stage failed on every attempt; skipping the event",
+				"processor", s.p.name, "type", typeName, "id", id, "attempts", attempt, "error", sagaFailure)
+			a.sagaStageGivenUp(s.p, sagaFailure)
+			a.acknowledge(s.p, s.sub, d)
+			a.tel.eventConsumed(s.p.name, typeName, consumedFailed)
+			return nil
 		}
-		a.log.Warn("an event handler failed; trying again",
-			"processor", s.p.name, "type", typeName, "id", id, "attempt", attempt,
-			"in", settings.consumerBackoff, "error", failure)
+		if failure != nil {
+			a.log.Warn("an event handler failed; trying again",
+				"processor", s.p.name, "type", typeName, "id", id, "attempt", attempt,
+				"in", settings.consumerBackoff, "error", failure)
+		} else {
+			a.log.Warn("an event's saga stage failed; trying again",
+				"processor", s.p.name, "type", typeName, "id", id, "attempt", attempt,
+				"in", settings.consumerBackoff, "error", sagaFailure)
+		}
 		if !sleepCtx(ctx, settings.consumerBackoff) {
 			return nil
 		}
 	}
 }
 
-// finishRecord runs the saga stage of a record whose stage 1 is done (handled, or a duplicate
-// marker) and acknowledges it, counted as outcome; failed instead when the saga stage was given
-// up after its attempts. The error is ctx ending between two attempts of the stage: the record
-// is not acknowledged.
-func (a *App) finishRecord(ctx context.Context, s *processorSession, d Delivery, id, typeName, outcome string) error {
-	failure, err := a.runSagaStage(ctx, s, d, id, typeName)
-	if err != nil {
-		return err
-	}
-	if failure != nil {
-		a.sagaStageGivenUp(s.p, failure)
-		outcome = consumedFailed
-	} else {
-		s.p.processedTotal.Add(1)
-	}
-	a.acknowledge(s.p, s.sub, d)
-	a.tel.eventConsumed(s.p.name, typeName, outcome)
-	return nil
-}
-
-// runSagaStage runs the saga stage of d (when runSagas would) with the consumer's attempts and
-// the wait between them. failure is the last attempt's error once every attempt failed: the
-// stage is given up for this record and logged at error, never parked as a dead letter (stage 1
-// has nothing to retry), and the caller acknowledges the record. err is the stop ending the
-// attempts: the record is not acknowledged and comes again.
+// runSagaStage runs the saga stage of d (when runSagas would) for a record parked SEQUENCED,
+// whose stage 1 waits, with the consumer's attempts and the wait between them. failure is the
+// last attempt's error once every attempt failed: the stage is given up for this record and
+// logged at error, and the record is parked all the same. err is the stop ending the attempts:
+// the record is not acknowledged and comes again.
 func (a *App) runSagaStage(ctx context.Context, s *processorSession, d Delivery, id, typeName string) (failure, err error) {
 	if !a.sagasRun(s.p, d, typeName) {
 		return nil, nil
@@ -482,7 +477,7 @@ func (a *App) runSagaStage(ctx context.Context, s *processorSession, d Delivery,
 			return nil, failure // stopping: delivered again after the restart or to the new owner
 		}
 		if attempt >= settings.consumerTries {
-			a.log.Error("an event's saga stage failed on every attempt; skipping the event",
+			a.log.Error("a sequenced event's saga stage failed on every attempt; parking the record without it",
 				"processor", s.p.name, "type", typeName, "id", id, "attempts", attempt, "error", failure)
 			return failure, nil
 		}

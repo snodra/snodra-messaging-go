@@ -793,13 +793,17 @@ func TestConsumerEnabledFalseReadsNothing(t *testing.T) {
 // message store that is down for that saga stage: the stage can neither apply nor park it.
 type downSagaMarkers struct {
 	SagaMarkerStore
-	event string
-	reads atomic.Int64
+	event  string
+	reads  atomic.Int64
+	onRead func() // when set, called on each failing read
 }
 
 func (m *downSagaMarkers) Exists(ctx context.Context, id string) (bool, error) {
 	if strings.HasSuffix(id, ":"+m.event) {
 		m.reads.Add(1)
+		if m.onRead != nil {
+			m.onRead()
+		}
 		return false, errors.New("the saga store is down")
 	}
 	return m.SagaMarkerStore.Exists(ctx, id)
@@ -992,4 +996,67 @@ func TestARecordWhoseLetterExistsSkipsTheSagaStage(t *testing.T) {
 	if len(consumed) != 1 || consumed[0].outcome != consumedDuplicate {
 		t.Fatalf("consumed: %+v", consumed)
 	}
+}
+
+// The saga stage runs within the record's attempts, on each of them and also after a failed stage
+// 1: a stage-1 handler that needs three attempts leaves the failing saga stage none of its own,
+// and the record is given up after the third.
+func TestTheSagaStageRunsWithinTheRecordsAttempts(t *testing.T) {
+	base := NewMemoryMessageStore()
+	store := &downSagaStore{MemoryMessageStore: base, sagas: base.Sagas()}
+	var mu sync.Mutex
+	var steps []string
+	step := func(what string) {
+		mu.Lock()
+		steps = append(steps, what)
+		mu.Unlock()
+	}
+	markers := &downSagaMarkers{SagaMarkerStore: store.sagas.Markers, event: "bad-1"}
+	markers.onRead = func() { step("saga") }
+	store.sagas.Markers = markers
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	settings := consumerSettings()
+	settings.consumerTries = 3
+	settings.sagaAttempts = 1
+	settings.sagaHandlerPause = time.Millisecond
+	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings),
+		OutboxEnabled(false))
+	var calls atomic.Int64
+	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if calls.Add(1) < 3 {
+			step("handler-failed")
+			return errors.New("not yet")
+		}
+		step("handler-ok")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishTestEvent(t, events, "bad-1", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "the acknowledgement", func() bool { return observer.count() >= 1 })
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	got := strings.Join(steps, ",")
+	mu.Unlock()
+	// Each saga-stage run reads its marker twice: its one attempt, then the park.
+	want := "handler-failed,saga,saga,handler-failed,saga,saga,handler-ok,saga,saga"
+	if got != want {
+		t.Fatalf("the steps:\n%s\nwant\n%s", got, want)
+	}
+	if letters, err := base.DeadLetters().List(context.Background(), DefaultProcessor, 0); err != nil || len(letters) != 0 {
+		t.Fatalf("letters: %v, %v", letters, err)
+	}
+	status := app.processorStatus(app.processors[0], time.Now())
+	is(t, status.GetFailedTotal(), uint64(1))
+	is(t, status.GetProcessedTotal(), uint64(0))
 }
