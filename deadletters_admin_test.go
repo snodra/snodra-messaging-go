@@ -796,7 +796,7 @@ func TestAHubRetryAllLockedMidwaySaysWhatItRetried(t *testing.T) {
 	refused := s.RecvControlReply(t).GetRefused()
 	if refused == nil || refused.GetCode() != hubpb.ControlRefusal_CONTROL_REFUSAL_LOCKED ||
 		!strings.Contains(refused.GetMessage(), "try again") ||
-		!strings.Contains(refused.GetMessage(), "already retried 1") {
+		!strings.Contains(refused.GetMessage(), "having retried 1, failed 0 and blocked 0 letters and skipped 0") {
 		t.Fatalf("the locked retry-all: %v", refused)
 	}
 	if letterOf(t, store, first.ID) != nil {

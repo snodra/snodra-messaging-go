@@ -318,8 +318,8 @@ func (c *controlPlane) deadLetterRetryAll(ctx context.Context, req *hubpb.Contro
 		if errors.Is(err, errAdminBusy) && outcome != (RetryAllResult{}) {
 			// Locked part-way: what it did before the held letter stays done, and says so.
 			return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_LOCKED, fmt.Sprintf(
-				"a dead letter of processor %s is being retried on this instance; this retry-all already retried %d, "+
-					"failed %d, blocked %d and skipped %d letters before it; try again",
+				"a dead letter of processor %s is being retried on this instance; this retry-all stopped there, "+
+					"having retried %d, failed %d and blocked %d letters and skipped %d; try again",
 				req.GetProcessor(), outcome.Retried, outcome.Failed, outcome.Blocked, outcome.Skipped))
 		}
 		return c.deadLetterFailure(req, err)
