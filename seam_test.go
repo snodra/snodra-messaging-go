@@ -62,7 +62,9 @@ func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 // The seam is set for the test kit, and its hooks reach the unexported parts they name.
 func TestTheSeamIsSet(t *testing.T) {
 	if seam.SetClock == nil || seam.PrepareSagas == nil || seam.DeliverSagaEvent == nil || seam.FireDeadline == nil ||
-		seam.Encode == nil || seam.EventVersion == nil || seam.Describe == nil || seam.WithoutHubs == nil {
+		seam.Encode == nil || seam.EventVersion == nil || seam.Describe == nil || seam.WithoutHubs == nil ||
+		seam.StoreMark == nil || seam.DispatchSince == nil || seam.ScheduledDeadlines == nil || seam.LiveSagas == nil ||
+		seam.ProcessedIDs == nil || seam.SagaCorrelationHeader != sagaCorrelationHeader {
 		t.Fatal("a seam hook is not set")
 	}
 	if _, ok := seam.WithoutHubs().(Option); !ok {

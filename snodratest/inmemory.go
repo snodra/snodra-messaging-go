@@ -177,12 +177,7 @@ func (m *InMemory) AwaitDeadLetters(processor string, count int, within time.Dur
 // Processed is the ids of the processed-event markers committed so far, oldest first: the
 // processors' ([snodra.ProcessorMarker]), the sagas' and the idempotent calls'.
 func (m *InMemory) Processed() []string {
-	markers := m.store.Contents().Processed
-	ids := make([]string, len(markers))
-	for i, marker := range markers {
-		ids[i] = marker.ID
-	}
-	return ids
+	return seam.ProcessedIDs(m.store)
 }
 
 // AwaitProcessed waits until processor ([snodra.DefaultProcessor] unless named by

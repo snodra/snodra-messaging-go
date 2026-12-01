@@ -38,9 +38,8 @@ const (
 //     else it is given until the process ends. It is not durable: one process, everything lost
 //     when it ends. A service builder warns at startup that it is not durable.
 //
-// Contents reads back what the store committed, for a test. Every reference to one
-// MemoryMessageStore is that store. Do not copy the struct; use the pointer the constructor
-// returns.
+// Every reference to one MemoryMessageStore is that store. Do not copy the struct; use the
+// pointer the constructor returns.
 //
 // A MemoryMessageStore is safe for concurrent use.
 type MemoryMessageStore struct {
@@ -127,51 +126,6 @@ func (s *MemoryMessageStore) Sagas() SagaStores {
 	}
 }
 
-// MemoryContents is what a [MemoryMessageStore] holds, as committed: what a test reads back.
-// Each table is in the order its records were first written (the records of one transaction in
-// the order it wrote them); an update keeps a record's place.
-type MemoryContents struct {
-	// Processed is the processed-event markers: the processors' (ProcessorMarker), the sagas'
-	// and the external calls'.
-	Processed []ProcessedMarker
-	// Sagas is every saga instance, live and ended.
-	Sagas []Saga
-	// SagaDispatch is every command and event the sagas recorded, pending, dispatched or failed.
-	SagaDispatch []SagaDispatch
-	// SagaDeadlines is every deadline, scheduled, fired or cancelled.
-	SagaDeadlines []SagaDeadline
-	// SagaFailures is the parked saga events.
-	SagaFailures []SagaFailure
-}
-
-// Contents returns a copy of what the store committed (see [MemoryContents]). It is not part of
-// the MessageStore contract.
-func (s *MemoryMessageStore) Contents() MemoryContents {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.initLocked()
-	out := MemoryContents{
-		Processed:     s.data.processed.ordered(),
-		Sagas:         s.data.sagas.ordered(),
-		SagaDispatch:  s.data.dispatch.ordered(),
-		SagaDeadlines: s.data.deadlines.ordered(),
-		SagaFailures:  s.data.failures.ordered(),
-	}
-	for i := range out.Sagas {
-		out.Sagas[i] = copySaga(out.Sagas[i])
-	}
-	for i := range out.SagaDispatch {
-		out.SagaDispatch[i] = copyDispatch(out.SagaDispatch[i])
-	}
-	for i := range out.SagaDeadlines {
-		out.SagaDeadlines[i] = copyDeadline(out.SagaDeadlines[i])
-	}
-	for i := range out.SagaFailures {
-		out.SagaFailures[i] = copyFailure(out.SagaFailures[i])
-	}
-	return out
-}
-
 // initLocked gives a zero value the maps of NewMemoryMessageStore, so a zero MemoryMessageStore
 // is usable too.
 func (s *MemoryMessageStore) initLocked() {
@@ -248,7 +202,7 @@ type memoryTable[T any] struct {
 
 type memoryTableRow[T any] struct {
 	version uint64
-	// created is the version of the record's first write: the order Contents reads it back in.
+	// created is the version of the record's first write: the order the test kit's reads use.
 	created uint64
 	value   T
 }
@@ -362,11 +316,13 @@ func (t *memoryTable[T]) apply(overlay *memoryOverlay[T], data *memoryData) {
 	}
 }
 
-// ordered is the committed records in the order they were first written.
-func (t *memoryTable[T]) ordered() []T {
-	rows := make([]*memoryTableRow[T], 0, len(t.rows))
+// orderedWhere is the committed records keep accepts, in the order they were first written.
+func (t *memoryTable[T]) orderedWhere(keep func(*memoryTableRow[T]) bool) []T {
+	rows := make([]*memoryTableRow[T], 0)
 	for _, row := range t.rows {
-		rows = append(rows, row)
+		if keep(row) {
+			rows = append(rows, row)
+		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].created < rows[j].created })
 	out := make([]T, len(rows))

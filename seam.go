@@ -62,6 +62,12 @@ func init() {
 		return info
 	}
 	seam.WithoutHubs = func() any { return withoutHubs() }
+	seam.SagaCorrelationHeader = sagaCorrelationHeader
+	seam.StoreMark = func(store any) uint64 { return store.(*MemoryMessageStore).writeMark() }
+	seam.DispatchSince = func(store any, mark uint64) any { return store.(*MemoryMessageStore).dispatchSince(mark) }
+	seam.ScheduledDeadlines = func(store any) any { return store.(*MemoryMessageStore).scheduledDeadlines() }
+	seam.LiveSagas = func(store any) (any, int) { return store.(*MemoryMessageStore).liveSagas() }
+	seam.ProcessedIDs = func(store any) []string { return store.(*MemoryMessageStore).processedIDs() }
 }
 
 // withoutHubs makes an app that connects to no hub (seam.WithoutHubs).

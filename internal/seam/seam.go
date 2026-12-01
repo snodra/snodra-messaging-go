@@ -47,6 +47,27 @@ var (
 	Describe func(app any) Info
 	// WithoutHubs is an Option for an app that connects to no hub: it needs no hub address, its
 	// event side runs on its stores, a request for a type it does not handle itself fails as
-	// never sent, and Ready never returns.
+	// never sent, and Ready never reports ready (it returns when its context ends or the app
+	// stops).
 	WithoutHubs func() any
+	// SagaCorrelationHeader is the header of a saga's dispatch entry that carries the
+	// correlation id of the message whose handling recorded it.
+	SagaCorrelationHeader string
+
+	// The in-memory message store's reads (store is a *snodra.MemoryMessageStore), each a copy of
+	// only what it names.
+
+	// StoreMark is the store's count of committed writes, for DispatchSince.
+	StoreMark func(store any) uint64
+	// DispatchSince is the saga dispatch entries first written after mark, in write order, as a
+	// []snodra.SagaDispatch (every entry for mark 0).
+	DispatchSince func(store any, mark uint64) any
+	// ScheduledDeadlines is the scheduled deadlines by due time, then in the order they were
+	// written, as a []snodra.SagaDeadline.
+	ScheduledDeadlines func(store any) any
+	// LiveSagas is the live saga instances, oldest first, as a []snodra.Saga, and how many
+	// instances there are, ended ones included.
+	LiveSagas func(store any) (live any, total int)
+	// ProcessedIDs is the ids of the committed processed-event markers, oldest first.
+	ProcessedIDs func(store any) []string
 )

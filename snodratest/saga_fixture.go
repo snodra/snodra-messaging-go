@@ -65,8 +65,9 @@ type SagaFixture[S any] struct {
 	mu     sync.Mutex
 	now    time.Time
 	failed bool
-	// observedFrom is where the observed dispatch entries start: the end of the given phase.
-	observedFrom int
+	// observedFrom is where the observed dispatch entries start: the store's write mark at the
+	// end of the given phase.
+	observedFrom uint64
 	// acted is whether a When… step ran since the last Given… step.
 	acted bool
 }
@@ -138,7 +139,7 @@ func (f *SagaFixture[S]) given() {
 	if f.failed {
 		return
 	}
-	f.observedFrom = len(f.store.Contents().SagaDispatch)
+	f.observedFrom = seam.StoreMark(f.store)
 	f.acted = false
 }
 
@@ -175,7 +176,7 @@ func (f *SagaFixture[S]) WhenCommandFailed(command snodra.Message, reason snodra
 	}
 	var sent *snodra.SagaDispatch
 	var commands []shown
-	for _, entry := range f.store.Contents().SagaDispatch {
+	for _, entry := range f.dispatchSince(0) {
 		if entry.Kind != snodra.DispatchCommand {
 			continue
 		}
@@ -191,7 +192,7 @@ func (f *SagaFixture[S]) WhenCommandFailed(command snodra.Message, reason snodra
 	}
 	failed := snodra.SagaCommandFailed{SagaID: sent.SagaID, CommandType: sent.Type, IdempotencyKey: sent.ID,
 		Reason: reason, Message: message}
-	correlation, present := sent.Headers["correlation-id"]
+	correlation, present := sent.Headers[seam.SagaCorrelationHeader]
 	if !present {
 		correlation = sent.ID
 	}
@@ -219,18 +220,11 @@ func (f *SagaFixture[S]) WhenTimeElapses(d time.Duration) *SagaFixture[S] {
 	}
 	target := f.clock().Add(d)
 	for fired := 0; ; {
-		var next *snodra.SagaDeadline
-		for _, deadline := range f.store.Contents().SagaDeadlines {
-			if deadline.Status != snodra.DeadlineScheduled || deadline.DueAt.After(target) {
-				continue
-			}
-			if next == nil || deadline.DueAt.Before(next.DueAt) {
-				next = &deadline
-			}
-		}
-		if next == nil {
+		scheduled := f.scheduled() // by due time, then in scheduling order
+		if len(scheduled) == 0 || scheduled[0].DueAt.After(target) {
 			break
 		}
+		next := scheduled[0]
 		if fired++; fired > maxDeadlinesPerStep {
 			f.fatalf("more than %d deadlines fell due in one step: a deadline keeps rescheduling itself", maxDeadlinesPerStep)
 			return f
@@ -238,7 +232,7 @@ func (f *SagaFixture[S]) WhenTimeElapses(d time.Duration) *SagaFixture[S] {
 		if next.DueAt.After(f.clock()) {
 			f.setClock(next.DueAt)
 		}
-		if err := seam.FireDeadline(context.Background(), f.app, *next); err != nil {
+		if err := seam.FireDeadline(context.Background(), f.app, next); err != nil {
 			f.fatalf("the saga failed firing its deadline '%s': %v", next.Name, err)
 			return f
 		}
@@ -340,13 +334,13 @@ func (f *SagaFixture[S]) ExpectSagaEnded() *SagaFixture[S] {
 	if !f.expecting("ExpectSagaEnded") {
 		return f
 	}
-	all := f.store.Contents().Sagas
-	if len(all) == 0 {
+	live, total := seam.LiveSagas(f.store)
+	if total == 0 {
 		f.fatalf("expected the saga to have ended but no instance was ever started")
 		return f
 	}
-	if live := len(f.live()); live > 0 {
-		f.fatalf("expected the saga to have ended but %d of %d instances are not ended", live, len(all))
+	if n := len(live.([]snodra.Saga)); n > 0 {
+		f.fatalf("expected the saga to have ended but %d of %d instances are not ended", n, total)
 	}
 	return f
 }
@@ -396,7 +390,11 @@ func (f *SagaFixture[S]) deliverAs(id string, event snodra.Message, headers map[
 		f.fatalf("the saga failed handling %s: %v", typ, err)
 		return false
 	}
-	failures := f.store.Contents().SagaFailures
+	failures, err := f.store.Sagas().Failures.List(context.Background(), "")
+	if err != nil {
+		f.fatalf("reading the saga's failures: %v", err)
+		return false
+	}
 	if len(failures) == 0 {
 		return true
 	}
@@ -408,31 +406,26 @@ func (f *SagaFixture[S]) deliverAs(id string, event snodra.Message, headers map[
 	return false
 }
 
+// The fixture reads only what it needs of the store: the live instances, the scheduled deadlines
+// and the dispatch entries written since a mark.
+
 func (f *SagaFixture[S]) live() []snodra.Saga {
-	var live []snodra.Saga
-	for _, saga := range f.store.Contents().Sagas {
-		if !saga.Ended {
-			live = append(live, saga)
-		}
-	}
-	return live
+	live, _ := seam.LiveSagas(f.store)
+	return live.([]snodra.Saga)
 }
 
 func (f *SagaFixture[S]) scheduled() []snodra.SagaDeadline {
-	var scheduled []snodra.SagaDeadline
-	for _, deadline := range f.store.Contents().SagaDeadlines {
-		if deadline.Status == snodra.DeadlineScheduled {
-			scheduled = append(scheduled, deadline)
-		}
-	}
-	return scheduled
+	return seam.ScheduledDeadlines(f.store).([]snodra.SagaDeadline)
+}
+
+func (f *SagaFixture[S]) dispatchSince(mark uint64) []snodra.SagaDispatch {
+	return seam.DispatchSince(f.store, mark).([]snodra.SagaDispatch)
 }
 
 func (f *SagaFixture[S]) expectDispatched(kind snodra.DispatchKind, label string, expected []snodra.Message) {
 	f.tb.Helper()
-	entries := f.store.Contents().SagaDispatch
 	var found []shown
-	for _, entry := range entries[min(f.observedFrom, len(entries)):] {
+	for _, entry := range f.dispatchSince(f.observedFrom) {
 		if entry.Kind == kind {
 			found = append(found, f.shownEntry(entry))
 		}
