@@ -22,8 +22,8 @@ import (
 var DefaultTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // maxDeadlinesPerStep bounds the deadlines one WhenTimeElapses fires: more means a deadline keeps
-// rescheduling itself.
-const maxDeadlinesPerStep = 10_000
+// rescheduling itself. A variable so that a test of the package can lower it.
+var maxDeadlinesPerStep = 10_000
 
 // SagaFixture drives one saga with events and time, in memory: no event store, no database, no
 // hub.

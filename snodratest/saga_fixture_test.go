@@ -415,3 +415,66 @@ func TestExpectationsReadTheStateAfterAGivenStep(t *testing.T) {
 		WhenEvent(orderShipped{OrderID: "o-1"}).
 		ExpectSagaEnded()
 }
+
+type tick struct {
+	Name string `json:"name"`
+	N    int    `json:"n"`
+}
+
+func (tick) MessageType() string { return "orders.Tick" }
+
+type tickState struct {
+	Ticks int `json:"ticks"`
+}
+
+// A deadline that keeps rescheduling itself within one step fails the test once the step fired
+// more deadlines than the cap (lowered to 3 here; 10 000 by default).
+func TestADeadlineThatKeepsReschedulingItselfFailsTheStep(t *testing.T) {
+	defer snodratest.SetMaxDeadlinesPerStep(3)()
+	failures, completed := run(t, func(tb testing.TB) {
+		snodratest.NewSagaFixture(tb, "ticker", func(d *snodra.SagaDefinition[tickState]) {
+			d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e orderPlaced) string { return e.OrderID }),
+				func(_ context.Context, saga *snodra.SagaContext, _ *tickState, _ orderPlaced) error {
+					_, err := saga.Schedule(time.Second, "tick", nil)
+					return err
+				}))
+			d.OnDeadline(snodra.Deadline("tick", func(_ context.Context, saga *snodra.SagaContext, state *tickState, _ struct{}) error {
+				state.Ticks++
+				_, err := saga.Schedule(0, "tick", nil) // due again at once
+				return err
+			}))
+		}).GivenEvents(orderPlaced{OrderID: "o-1"}).WhenTimeElapses(time.Minute)
+	})
+	if completed || len(failures) != 1 ||
+		failures[0] != "ticker: more than 3 deadlines fell due in one step: a deadline keeps rescheduling itself" {
+		t.Fatalf("completed %t, failures %q", completed, failures)
+	}
+}
+
+// Two deadlines due at the same instant fire in the order they were scheduled, whatever their
+// names.
+func TestDeadlinesDueAtTheSameInstantFireInSchedulingOrder(t *testing.T) {
+	ticked := func(name string) snodra.SagaDeadlineHandler[tickState] {
+		return snodra.Deadline(name, func(_ context.Context, saga *snodra.SagaContext, state *tickState, _ struct{}) error {
+			state.Ticks++
+			return saga.Publish(tick{Name: name, N: state.Ticks}, "")
+		})
+	}
+	snodratest.NewSagaFixture(t, "ticker", func(d *snodra.SagaDefinition[tickState]) {
+		d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e orderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *snodra.SagaContext, _ *tickState, _ orderPlaced) error {
+				for _, name := range []string{"zulu", "alpha", "mike"} {
+					if _, err := saga.Schedule(time.Minute, name, nil); err != nil {
+						return err
+					}
+				}
+				return nil
+			}))
+		d.OnDeadline(ticked("zulu"))
+		d.OnDeadline(ticked("alpha"))
+		d.OnDeadline(ticked("mike"))
+	}).
+		GivenEvents(orderPlaced{OrderID: "o-1"}).
+		WhenTimeElapses(time.Minute).
+		ExpectPublishedEvents(tick{Name: "zulu", N: 1}, tick{Name: "alpha", N: 2}, tick{Name: "mike", N: 3})
+}
