@@ -58,6 +58,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -116,7 +118,8 @@ type Config struct {
 	// connects to a node it cannot verify against a CA the service names.
 	TLS *tls.Config
 	// TLSCAFile is a PEM file of the CA certificates the nodes' certificates are verified
-	// against, read once by New; it needs TLS.
+	// against, read once by New. Without TLS it is not read. Set it or Config.TLS.RootCAs, not
+	// both.
 	TLSCAFile string
 	// LoadBalancer says the hosts are a load balancer in front of the nodes: a connection to a
 	// stream's leader is opened through the hosts until it lands on that node, as the broker
@@ -130,7 +133,7 @@ type Config struct {
 	ManagementUsername string
 	ManagementPassword string
 	// ManagementPasswordFile is a file holding the management password, read once by New and
-	// trimmed; it wins over ManagementPassword.
+	// trimmed; it wins over ManagementPassword. Without ManagementURL it is not read.
 	ManagementPasswordFile string
 	// ManagementCAFile is a PEM file of the CA certificates an https management API is verified
 	// against, read once by New.
@@ -161,6 +164,9 @@ func (c Config) Format(f fmt.State, _ rune) {
 		c.ManagementURL, c.ManagementUsername, c.ManagementPasswordFile, c.ManagementCAFile)
 }
 
+// LogValue is what log/slog writes for the configuration: its Format text, never a password.
+func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
+
 // FromEnv returns a Config from the environment:
 //
 //   - SNODRA_RABBITMQ_HOSTS: Hosts, `host[:port]` entries, comma separated (default `rabbitmq`)
@@ -173,6 +179,8 @@ func (c Config) Format(f fmt.State, _ rune) {
 //   - SNODRA_RABBITMQ_MANAGEMENT_URL, SNODRA_RABBITMQ_MANAGEMENT_USERNAME,
 //     SNODRA_RABBITMQ_MANAGEMENT_PASSWORD, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE,
 //     SNODRA_RABBITMQ_MANAGEMENT_CA_FILE: the management API's fields
+//   - SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES: OffsetStoreMessages, at least 1;
+//     SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS: OffsetStoreInterval in milliseconds, at least 1
 //
 // A flag is true, 1, yes, false, 0 or no, in any letter case. A value that does not parse makes
 // New fail with snodra.ErrInvalid, naming the variable. The other fields keep their defaults;
@@ -220,6 +228,21 @@ func FromEnv() Config {
 		fail(err)
 	} else {
 		config.LoadBalancer = on
+	}
+	if value := get("SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES"); value != "" {
+		messages, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || messages < 1 {
+			fail(fmt.Errorf("%w: SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES must be a number of at least 1, got %q", snodra.ErrInvalid, value))
+		}
+		config.OffsetStoreMessages = messages
+	}
+	if value := get("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS"); value != "" {
+		milliseconds, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+			fail(fmt.Errorf("%w: SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS must be a number of milliseconds of at least 1, got %q",
+				snodra.ErrInvalid, value))
+		}
+		config.OffsetStoreInterval = time.Duration(milliseconds) * time.Millisecond
 	}
 	return config
 }
@@ -396,7 +419,7 @@ func validateConfig(config *Config) error {
 	if config.ManagementUsername == "" {
 		config.ManagementUsername = config.Username
 	}
-	if config.ManagementPasswordFile != "" {
+	if config.ManagementURL != "" && config.ManagementPasswordFile != "" {
 		password, err := readSecret(config.ManagementPasswordFile,
 			"the RabbitMQ management password file (Config.ManagementPasswordFile, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE)")
 		if err != nil {
@@ -422,15 +445,16 @@ func validateConfig(config *Config) error {
 	return nil
 }
 
-// validateTLS refuses TLS that verifies against no CA the service names, and a CA file without
-// TLS; it reads the CA file into a copy of the TLS configuration.
+// validateTLS refuses TLS that verifies against no CA the service names, and a CA file next to
+// roots set in code; it reads the CA file into a copy of the TLS configuration. Without TLS the CA
+// file is not read.
 func validateTLS(config *Config) error {
 	if config.TLS == nil {
-		if config.TLSCAFile != "" {
-			return fmt.Errorf("%w: the RabbitMQ CA file (Config.TLSCAFile, SNODRA_RABBITMQ_TLS_CA_FILE) needs TLS (Config.TLS, SNODRA_RABBITMQ_TLS=true)",
-				snodra.ErrInvalid)
-		}
 		return nil
+	}
+	if config.TLSCAFile != "" && config.TLS.RootCAs != nil {
+		return fmt.Errorf("%w: RabbitMQ TLS has both a CA file (Config.TLSCAFile, SNODRA_RABBITMQ_TLS_CA_FILE) and Config.TLS.RootCAs: set one",
+			snodra.ErrInvalid)
 	}
 	if config.TLSCAFile == "" {
 		if config.TLS.RootCAs == nil {

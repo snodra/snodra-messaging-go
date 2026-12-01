@@ -1,6 +1,7 @@
 package rabbitmq
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -165,6 +167,10 @@ func TestAPasswordFileWinsOverThePassword(t *testing.T) {
 	wantInvalid(t, Config{PasswordFile: empty + ".missing"}, "SNODRA_RABBITMQ_PASSWORD_FILE")
 	wantInvalid(t, Config{ManagementURL: "http://rabbitmq:15672", ManagementPasswordFile: empty},
 		"SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE")
+	// Without a management API its password file is not read.
+	if _, err := New(Config{ManagementPasswordFile: empty + ".missing"}); err != nil {
+		t.Fatalf("a management password file without a management URL: %v", err)
+	}
 
 	// From the environment.
 	t.Setenv("SNODRA_RABBITMQ_PASSWORD", "ignored")
@@ -181,8 +187,23 @@ func TestAPasswordFileWinsOverThePassword(t *testing.T) {
 		t.Fatalf("the credentials from the environment: %q %q %q",
 			store.config.Password, store.config.ManagementUsername, store.config.ManagementPassword)
 	}
-	if strings.Contains(fmt.Sprintf("%v %+v", store.config, store.config), "s3cret") {
-		t.Fatal("a printed Config shows the password")
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("store", "config", store.config)
+	for _, out := range []string{fmt.Sprintf("%v %+v", store.config, store.config), logged.String()} {
+		if strings.Contains(out, "s3cret") || strings.Contains(out, "m4nage") || !strings.Contains(out, "rabbitmq") {
+			t.Fatalf("a printed or logged Config shows a password, or not its hosts: %s", out)
+		}
+	}
+
+	// The management password alone, from the environment.
+	t.Setenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE", "")
+	t.Setenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD", "only-this")
+	store, err = New(FromEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.config.ManagementPassword != "only-this" || store.config.Password != "s3cret" {
+		t.Fatalf("the management password alone: %q (stream %q)", store.config.ManagementPassword, store.config.Password)
 	}
 }
 
@@ -201,10 +222,19 @@ func TestTLSWithoutACAFileIsRefused(t *testing.T) {
 	if _, err := New(Config{TLS: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: x509.NewCertPool()}}); err != nil {
 		t.Fatal(err)
 	}
-	// A CA file that holds no certificate, and a CA file without TLS, are refused.
+	// A CA file that holds no certificate is refused, and so are a CA file and roots set together.
 	notPEM := writeFile(t, "not.pem", "no certificate here")
 	wantInvalid(t, Config{TLS: &tls.Config{MinVersion: tls.VersionTLS12}, TLSCAFile: notPEM}, "SNODRA_RABBITMQ_TLS_CA_FILE")
-	wantInvalid(t, Config{TLSCAFile: ca}, "SNODRA_RABBITMQ_TLS")
+	wantInvalid(t, Config{TLS: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: x509.NewCertPool()}, TLSCAFile: ca},
+		"TLSCAFile", "RootCAs")
+	// A CA file without TLS is not read: the connection stays in the clear.
+	store, err = New(Config{TLSCAFile: notPEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.config.TLS != nil || store.config.Port != DefaultPort {
+		t.Fatalf("a CA file without TLS changed the connection: %+v", store.config)
+	}
 
 	// From the environment.
 	t.Setenv("SNODRA_RABBITMQ_TLS", "true")
@@ -220,6 +250,9 @@ func TestTLSWithoutACAFileIsRefused(t *testing.T) {
 }
 
 func TestTheLoadBalancerAndManagementVariablesAreRead(t *testing.T) {
+	if config := FromEnv(); config.LoadBalancer {
+		t.Fatal("the load balancer is off by default")
+	}
 	ca := writeFile(t, "ca.pem", caPEM(t))
 	t.Setenv("SNODRA_RABBITMQ_LOAD_BALANCER", "true")
 	t.Setenv("SNODRA_RABBITMQ_MANAGEMENT_URL", "https://rabbitmq:15671")
@@ -238,14 +271,20 @@ func TestTheLoadBalancerAndManagementVariablesAreRead(t *testing.T) {
 	}
 
 	// A value that does not parse fails New, naming the variable.
-	for name, value := range map[string]string{
-		"SNODRA_RABBITMQ_LOAD_BALANCER": "maybe",
-		"SNODRA_RABBITMQ_TLS":           "sometimes",
-		"SNODRA_RABBITMQ_PORT":          "port",
+	for _, c := range []struct{ name, value string }{
+		{"SNODRA_RABBITMQ_LOAD_BALANCER", "maybe"},
+		{"SNODRA_RABBITMQ_TLS", "sometimes"},
+		{"SNODRA_RABBITMQ_PORT", "port"},
+		{"SNODRA_RABBITMQ_PORT", "0"},
+		{"SNODRA_RABBITMQ_PORT", "70000"},
+		{"SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES", "0"},
+		{"SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES", "many"},
+		{"SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS", "0"},
+		{"SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS", "-5"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(name, value)
-			wantInvalid(t, FromEnv(), name)
+		t.Run(c.name+"="+c.value, func(t *testing.T) {
+			t.Setenv(c.name, c.value)
+			wantInvalid(t, FromEnv(), c.name)
 		})
 	}
 	notPEM := writeFile(t, "not.pem", "no certificate here")
@@ -272,5 +311,24 @@ func TestTheManagementAPIIsVerifiedAgainstItsCAFile(t *testing.T) {
 	// Without it the server's certificate is unknown.
 	if _, err := Open(context.Background(), Config{ManagementURL: server.URL}); !errors.Is(err, snodra.ErrFailed) {
 		t.Fatalf("Open without the management CA: got %v, want ErrFailed", err)
+	}
+}
+
+func TestTheOffsetStoreVariablesAreRead(t *testing.T) {
+	store, err := New(FromEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.config.OffsetStoreMessages != DefaultOffsetStoreMessages || store.config.OffsetStoreInterval != DefaultOffsetStoreInterval {
+		t.Fatalf("the defaults: %d, %v", store.config.OffsetStoreMessages, store.config.OffsetStoreInterval)
+	}
+	t.Setenv("SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES", "500")
+	t.Setenv("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS", "1500")
+	store, err = New(FromEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.config.OffsetStoreMessages != 500 || store.config.OffsetStoreInterval != 1500*time.Millisecond {
+		t.Fatalf("from the environment: %d, %v", store.config.OffsetStoreMessages, store.config.OffsetStoreInterval)
 	}
 }
