@@ -483,17 +483,14 @@ settled; where an entry is settled its behaviour is the specification. The code 
   level 3 the same five attempts end in the configured dead-letter mode: `collection` parks a `HANDLER_FAILED` letter,
   `event-store` publishes it to `<source>.dlt`, and `log` logs and acknowledges it. A payload its handler cannot decode
   is not retried and becomes a `HANDLER_FAILED` letter with error type `InvalidMessage`. No further decision is needed.
-- **This library:** five invocations, one second apart (`SNODRA_CONSUMER_MAX_ATTEMPTS`); the exhaustion check is
-  `consumer.go:356` and `parkFailed` (`consumer.go:369-394`) switches on `SNODRA_EVENTS_DEAD_LETTER_MODE` (`env.go`); the
-  undecodable payload path is `consumer.go:351-354`. The references use the same count and wait (Kotlin
-  `EventConsumer.kt`: `maxAttempts` 5 from
-  `snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/config/SnodraMessagingProperties.kt:314`
-  and `backOffMs = 1000` at
-  `snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/events/EventConsumer.kt:98`;
-  Rust `consumer_max_attempts: 5` at `snodra-messaging-rs/src/config.rs:259` and a 1 s backoff at
-  `snodra-messaging-rs/src/app.rs:1026`). The saga stage of the `default` processor gets the same attempts and wait
-  (`runSagaStage` in `consumer.go`); a stage that fails all of them (its store can neither apply nor park the event) is
-  logged at error and the record acknowledged and counted `failed`, never parked: stage 1 has nothing to retry.
+- **This library:** five invocations, one second apart (`SNODRA_CONSUMER_MAX_ATTEMPTS`), in `attemptRecord`
+  (`consumer.go`); `parkFailed` switches on `SNODRA_EVENTS_DEAD_LETTER_MODE` (`env.go`), and an undecodable payload is
+  parked at its first failure. Each attempt runs stage 1 and then the saga stage of the `default` processor, also after
+  a failed stage 1 (the markers make a repeat harmless), so the saga stage gets the attempts stage 1 left it. When the
+  last attempt failed, stage 1's failure decides: the record is parked as above. A failure of the saga stage alone
+  (its store can neither apply nor park the event) is logged at error and the record acknowledged and counted
+  `failed`, without a letter: stage 1 has nothing to retry. A record parked `SEQUENCED` (stage 1 waits) runs the saga
+  stage with the same attempts and wait (`runSagaStage`) and is still parked when the stage was given up.
 - **Question:** settled by the level-2 gate: the specification should name the five attempts, the one-second wait and
   the mode-specific outcome above, and what a saga stage that fails every attempt does.
 
