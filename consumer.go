@@ -295,7 +295,8 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			}
 			return a.toSink(ctx, s, d, typeName, work)
 		}
-		// Its own letter exists (parked before a crash): the saga stage ran when it was parked.
+		// Its own letter exists (parked before a crash): the saga stage had its attempts before
+		// the record was parked, whether they applied the event or were all given up.
 		a.acknowledge(s.p, s.sub, d)
 		a.tel.eventConsumed(s.p.name, typeName, consumedDuplicate) // its own letter exists
 		return nil
