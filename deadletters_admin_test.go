@@ -754,3 +754,54 @@ func TestTwoInstancesRetryingOneLetterApplyItOnce(t *testing.T) {
 	}
 	is(t, published(), 1)
 }
+
+// A hub's retry-all that meets a letter a local retry holds, after it retried earlier letters,
+// is refused LOCKED with what it already did: the earlier letters stay retried.
+func TestAHubRetryAllLockedMidwaySaysWhatItRetried(t *testing.T) {
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	app, s := l3Serving(t, hub, func(app *App) {
+		app.hubLockWait = 50 * ms
+		if err := HandleEvent(app, func(_ context.Context, e OrderPlaced) error {
+			if e.OrderID == "o-2" {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-release
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}, WithStore(store), WithEventStore(NewMemoryEventStore()))
+	t.Cleanup(releaseAll)
+	first := adminLetter(DefaultProcessor, "1", "", DeadLetterHandlerFailed, adminT0)
+	held := adminLetter(DefaultProcessor, "2", "", DeadLetterHandlerFailed, adminT0.Add(time.Second))
+	park(t, store, first, held)
+
+	local := make(chan RetryResult, 1)
+	go func() {
+		result, err := app.DeadLetters().Retry(context.Background(), held.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		local <- result
+	}()
+	<-entered
+	s.Send(t, deadLetterRetryAllControl("retry-all-1", DefaultProcessor))
+	refused := s.RecvControlReply(t).GetRefused()
+	if refused == nil || refused.GetCode() != hubpb.ControlRefusal_CONTROL_REFUSAL_LOCKED ||
+		!strings.Contains(refused.GetMessage(), "try again") ||
+		!strings.Contains(refused.GetMessage(), "already retried 1") {
+		t.Fatalf("the locked retry-all: %v", refused)
+	}
+	if letterOf(t, store, first.ID) != nil {
+		t.Fatal("the letter retried before the lock is still parked")
+	}
+	releaseAll()
+	is(t, (<-local).Outcome, RetryRetried)
+}
