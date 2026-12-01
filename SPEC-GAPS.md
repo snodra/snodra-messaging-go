@@ -788,22 +788,6 @@ settled; where an entry is settled its behaviour is the specification. The code 
   library support the hubless service of the design at all?
 - **Wire change:** no.
 
-### SG-53: a custom idempotency key for an external-call adapter
-
-- **Specification:** [messages.md, Request headers](https://snodra.damoreira.com/docs/library-authors/messages/#request-headers)
-  says an idempotent adapter uses the `idempotency-key` header to act once and does not say whether the key may be
-  derived from the message. Kotlin's public `@IdempotentHandler` takes a SpEL key over the decoded message and the
-  headers and compiles it at registration
-  (`snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/external/IdempotentHandler.kt:23-25,34,48`);
-  its default is the same header, and an adapter that polls can put the attempt in the key.
-- **This library:** `HandleIdempotentCommand` reads only the `idempotency-key` header. An adapter whose key is
-  derived from the message must set the header at the caller.
-- **Other Snodra libraries:** Python reads the same header only and records the choice as its SG-47
-  (`snodra/_external.py`).
-- **Question:** should Go add a typed key expression/option (recognising message and headers), or keep the
-  header-only contract?
-- **Wire change:** no.
-
 ### SG-54: a panic in an external-call adapter body
 
 - **Specification:** [writing-a-library.md, The failure notice](https://snodra.damoreira.com/docs/library-authors/writing-a-library/#the-failure-notice)

@@ -109,15 +109,19 @@ func defaultEventSettings() eventSettings {
 	}
 }
 
-// An EventOption configures one event handler in [HandleEvent]: the processor it runs in
-// ([InProcessor]).
+// An EventOption configures one event handler in [HandleEvent] or [HandleIdempotentEvent]: the
+// processor it runs in ([InProcessor]), [DisallowReplay] and, for an idempotent event handler,
+// [ExternalIdempotentEvent].
 type EventOption func(*eventConfig)
 
 // eventConfig is what the [EventOption]s of one event handler set.
 type eventConfig struct {
 	processor      string
 	disallowReplay bool
-	err            error
+	// externalIdempotent says the partner of an idempotent event handler de-duplicates by the key
+	// ([ExternalIdempotentEvent]); it applies to HandleIdempotentEvent only.
+	externalIdempotent bool
+	err                error
 }
 
 // InProcessor runs the event handler in the named processor: its own subscription
@@ -165,6 +169,24 @@ func InProcessor(name string) EventOption {
 // https://snodra.damoreira.com/docs/library-authors/messages/ (Events) and
 // https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/ (The rule).
 func HandleEvent[E Message](app *App, h func(context.Context, E) error, opts ...EventOption) error {
+	return registerEvent[E](app, h == nil, false, opts, func(string, eventConfig) eventInvoker {
+		return func(ctx context.Context, codec PayloadCodec, payload []byte) error {
+			event, err := decodeMessage[E](codec, payload)
+			if err != nil {
+				return err
+			}
+			return h(ctx, event)
+		}
+	}, funcName(h))
+}
+
+// eventInvoker decodes one event and runs its handler.
+type eventInvoker = func(ctx context.Context, codec PayloadCodec, payload []byte) error
+
+// registerEvent registers an event handler of E, plain or idempotent: invoke builds its invoker
+// from the type name and the options, and label names the handler in contract errors.
+func registerEvent[E Message](app *App, nilHandler, idempotent bool, opts []EventOption,
+	invoke func(name string, cfg eventConfig) eventInvoker, label string) error {
 	if app == nil {
 		return errors.New("snodra: registration on a nil App")
 	}
@@ -178,11 +200,15 @@ func HandleEvent[E Message](app *App, h func(context.Context, E) error, opts ...
 	if err != nil {
 		return app.addEventHandler(&eventHandler{}, err)
 	}
-	if h == nil {
+	if nilHandler {
 		return app.addEventHandler(&eventHandler{name: name}, fmt.Errorf("snodra: nil event handler for %s", name))
 	}
 	if cfg.err != nil {
 		return app.addEventHandler(&eventHandler{name: name}, fmt.Errorf("%w (%s)", cfg.err, name))
+	}
+	if cfg.externalIdempotent && !idempotent {
+		return app.addEventHandler(&eventHandler{name: name},
+			fmt.Errorf("snodra: ExternalIdempotentEvent applies to HandleIdempotentEvent (%s)", name))
 	}
 	processor := cfg.processor
 	if processor == "" {
@@ -196,15 +222,10 @@ func HandleEvent[E Message](app *App, h func(context.Context, E) error, opts ...
 		processor:      processor,
 		name:           name,
 		doc:            doc,
-		label:          funcName(h),
+		label:          label,
 		disallowReplay: cfg.disallowReplay,
-		invoke: func(ctx context.Context, codec PayloadCodec, payload []byte) error {
-			event, err := decodeMessage[E](codec, payload)
-			if err != nil {
-				return err
-			}
-			return h(ctx, event)
-		},
+		idempotent:     idempotent,
+		invoke:         invoke(name, cfg),
 	}
 	return app.addEventHandler(handler, nil)
 }

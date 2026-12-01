@@ -18,14 +18,18 @@ type handlerConfig struct {
 	// externalIdempotent says the partner of an idempotent command de-duplicates by the key
 	// ([ExternalIdempotent]); it applies to HandleIdempotentCommand only.
 	externalIdempotent bool
+	// idempotencyKey derives an idempotent command's key from the message ([IdempotencyKey]),
+	// and keyType is the message type it was written for; HandleIdempotentCommand only.
+	idempotencyKey func(any, MessageInfo) string
+	keyType        reflect.Type
 	// err is an option's error, returned by the registration.
 	err error
 }
 
 // A HandlerOption configures one handler in [HandleCommand], [HandleQuery], [HandleStream] or
 // [HandleSubscription]: its guards ([RequireAuthenticated], [RequireRole], [RequireCaller]) and,
-// for a query, a streaming query or a subscription query, [Shared]; [ExternalIdempotent] applies
-// to an idempotent command.
+// for a query, a streaming query or a subscription query, [Shared]; [ExternalIdempotent] and
+// [IdempotencyKey] apply to an idempotent command.
 type HandlerOption func(*handlerConfig)
 
 // Shared registers a query type as shared (Register.shared_query_types): many services may own
@@ -122,8 +126,8 @@ func register[M Message, R any](app *App, kind handlerKind, h func(context.Conte
 		return errors.New("snodra: registration on a nil App")
 	}
 	name, cfg, err := handlerSetup[M](kind, h == nil, opts)
-	if err == nil && cfg.externalIdempotent {
-		err = fmt.Errorf("snodra: ExternalIdempotent applies to HandleIdempotentCommand (%s)", name)
+	if err == nil {
+		err = idempotentOnly(cfg, name)
 	}
 	registered := &handler{kind: kind, name: name, invoke: invokerOf(h), cfg: cfg}
 	if err == nil {
@@ -256,20 +260,35 @@ func (a *App) checkHandler(h *handler) error {
 	return nil
 }
 
-// firstIdempotentCommand is the first idempotent command type in sorted order, or empty. It names
-// the handler in the startup store checks. Called with a.mu held.
-func (a *App) firstIdempotentCommand() string {
+// firstIdempotentHandler names the first idempotent handler, "command handler for <type>" (the
+// first command type in sorted order) or else "event handler for <type>" (the first event type in
+// sorted order), or is empty. It names the handler in the startup store checks. Called with a.mu
+// held.
+func (a *App) firstIdempotentHandler() string {
 	names := make([]string, 0)
 	for name, h := range a.handlers {
 		if h.kind == kindCommand && h.idempotent {
 			names = append(names, name)
 		}
 	}
+	if len(names) > 0 {
+		slices.Sort(names)
+		return "command handler for " + names[0]
+	}
+	for _, byType := range a.eventHandlers {
+		for typ, handlers := range byType {
+			for _, h := range handlers {
+				if h.idempotent {
+					names = append(names, typ)
+				}
+			}
+		}
+	}
 	if len(names) == 0 {
 		return ""
 	}
 	slices.Sort(names)
-	return names[0]
+	return "event handler for " + names[0]
 }
 
 // registrationError is every registration error so far, joined; nil when none. Called with

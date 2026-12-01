@@ -1057,3 +1057,457 @@ func TestIdempotentCommandRegistration(t *testing.T) {
 		}
 	})
 }
+
+// chargeKey is a key derived from the message: one charge id is one external call, whatever
+// header the caller sends.
+func chargeKey(c ExternalCharge, _ MessageInfo) string { return "charge:" + c.ID }
+
+// A key derived from the message replaces the header: two commands with one derived key run the
+// body once, and the second gets the first reply.
+func TestAKeyFromTheMessageIsUsed(t *testing.T) {
+	app, store := externalTestApp(t)
+	var bodies atomic.Int64
+	var seen sync.Map
+	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
+	}, IdempotencyKey(func(c ExternalCharge, info MessageInfo) string {
+		seen.Store(info.Headers["idempotency-key"], info.Type)
+		return chargeKey(c, info)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Amount: 10}, externalKey("job-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Amount: 20}, externalKey("job-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second || first.Ticket != 1 || bodies.Load() != 1 {
+		t.Fatalf("the first (%+v) and second (%+v) replies, bodies %d", first, second, bodies.Load())
+	}
+	if typ, ok := seen.Load("job-2"); !ok || typ != "orders.Charge" {
+		t.Fatalf("the key function did not see the message's headers and type: %v, %v", typ, ok)
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "charge:c-1")
+	if err != nil || record == nil || record.Status != ExternalCallSucceeded || record.Attempts != 1 {
+		t.Fatalf("the record of the derived key: %+v, %v", record, err)
+	}
+	for _, header := range []string{"job-1", "job-2"} {
+		if record, err := store.ExternalCalls().Find(context.Background(), header); err != nil || record != nil {
+			t.Fatalf("a record under the header %s: %+v, %v", header, record, err)
+		}
+	}
+	// Without any header the derived key is enough.
+	third, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-2"})
+	if err != nil || third.Ticket != 2 {
+		t.Fatalf("another charge without a header: %+v, %v", third, err)
+	}
+}
+
+// A derived key that is blank, or a key function that panics, is a HANDLER_ERROR naming the
+// command, before any record or body.
+func TestABlankDerivedKeyIsAHandlerError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  func(ExternalCharge, MessageInfo) string
+		want string
+	}{
+		{"blank", func(ExternalCharge, MessageInfo) string { return "  " }, "blank"},
+		{"panic", func(ExternalCharge, MessageInfo) string { panic("no key here") }, "no key here"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, store := externalTestApp(t)
+			var bodies atomic.Int64
+			if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+				bodies.Add(1)
+				return ExternalReceipt{}, nil
+			}, IdempotencyKey(tc.key)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+			var protocol *Error
+			if !errors.As(err, &protocol) || protocol.Code != CodeHandlerError ||
+				!strings.Contains(err.Error(), "orders.Charge") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the %s key: %v", tc.name, err)
+			}
+			if IsRetryable(err) || IsUnknownOutcome(err) {
+				t.Fatalf("the %s key carries a marker: %v", tc.name, err)
+			}
+			if bodies.Load() != 0 {
+				t.Fatalf("the body ran %d times", bodies.Load())
+			}
+			for _, key := range []string{"job-1", "", "  "} {
+				if record, err := store.ExternalCalls().Find(context.Background(), key); err != nil || record != nil {
+					t.Fatalf("a record under %q: %+v, %v", key, record, err)
+				}
+			}
+		})
+	}
+}
+
+// IdempotencyKey is checked at registration: its type must be the command's, it needs a function,
+// and it applies to an idempotent command only.
+func TestIdempotencyKeyRegistration(t *testing.T) {
+	t.Run("another message type", func(t *testing.T) {
+		app := newApp(t, Hubs("127.0.0.1:1"))
+		err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+			return ExternalReceipt{}, nil
+		}, IdempotencyKey(func(PlaceOrder, MessageInfo) string { return "k" }))
+		if err == nil || !strings.Contains(err.Error(), "IdempotencyKey") || !strings.Contains(err.Error(), "orders.Charge") {
+			t.Fatalf("a key of another type: %v", err)
+		}
+	})
+	t.Run("nil function", func(t *testing.T) {
+		app := newApp(t, Hubs("127.0.0.1:1"))
+		err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+			return ExternalReceipt{}, nil
+		}, IdempotencyKey[ExternalCharge](nil))
+		if err == nil || !strings.Contains(err.Error(), "IdempotencyKey") {
+			t.Fatalf("a nil key function: %v", err)
+		}
+	})
+	t.Run("a plain command, query, stream or subscription", func(t *testing.T) {
+		key := IdempotencyKey(chargeKey)
+		command := newApp(t, Hubs("127.0.0.1:1"))
+		if err := HandleCommand(command, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+			return ExternalReceipt{}, nil
+		}, key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			t.Fatalf("the plain command: %v", err)
+		}
+		query := newApp(t, Hubs("127.0.0.1:1"))
+		if err := HandleQuery(query, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+			return ExternalReceipt{}, nil
+		}, key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			t.Fatalf("the query: %v", err)
+		}
+		stream := newApp(t, Hubs("127.0.0.1:1"))
+		if err := HandleStream[ExternalCharge, ExternalReceipt](stream,
+			func(context.Context, ExternalCharge, *StreamWriter[ExternalReceipt]) error { return nil },
+			key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			t.Fatalf("the stream: %v", err)
+		}
+		subscription := newApp(t, Hubs("127.0.0.1:1"))
+		if _, err := HandleSubscription[ExternalCharge, ExternalReceipt, ExternalReceipt](subscription,
+			func(context.Context, ExternalCharge) (ExternalReceipt, error) { return ExternalReceipt{}, nil },
+			key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			t.Fatalf("the subscription: %v", err)
+		}
+	})
+}
+
+// G-25: a body that fails because its context was cancelled may have reached the external
+// system: the record stays IN_PROGRESS (its lease settles it later), never FAILED, and a repeat
+// within the lease is asked to come back.
+func TestACancelledBodyLeavesTheCallInProgress(t *testing.T) {
+	app, store := externalTestApp(t)
+	t0 := time.Now()
+	app.now = func() time.Time { return t0 }
+	var bodies atomic.Int64
+	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		bodies.Add(1)
+		cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
+		cancel()
+		<-ctx.Done()
+		return ExternalReceipt{}, fmt.Errorf("the partner call was cut: %w", ctx.Err())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if err == nil {
+		t.Fatal("the cancelled call succeeded")
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "job-1")
+	if err != nil || record == nil || record.Status != ExternalCallInProgress || record.Owner == "" ||
+		!record.LeaseUntil.Equal(t0.Add(5*time.Minute)) || record.Error != "" {
+		t.Fatalf("the record after the cancelled body: %+v, %v", record, err)
+	}
+	_, err = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if !IsRetryable(err) {
+		t.Fatalf("a repeat within the lease: %v, want retryable", err)
+	}
+	if bodies.Load() != 1 {
+		t.Fatalf("the body ran %d times", bodies.Load())
+	}
+}
+
+// cancelKey carries the caller's cancel function to the body of the cancellation tests.
+type cancelKey struct{}
+
+// The settlement is not cut by the caller's cancellation: a body that returned while its caller
+// gave up still records SUCCEEDED, and a repeat gets the reply.
+func TestASuccessAfterTheCallerWasCancelledIsRecorded(t *testing.T) {
+	app, store := externalTestApp(t)
+	var bodies atomic.Int64
+	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		n := bodies.Add(1)
+		cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
+		cancel()
+		<-ctx.Done()
+		return ExternalReceipt{ID: c.ID, Ticket: int(n)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	record, err := store.ExternalCalls().Find(context.Background(), "job-1")
+	if err != nil || record == nil || record.Status != ExternalCallSucceeded {
+		t.Fatalf("the record after a success whose caller was cancelled: %+v, %v", record, err)
+	}
+	again, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if err != nil || again.Ticket != 1 || bodies.Load() != 1 {
+		t.Fatalf("the repeat: %+v, %v, bodies %d", again, err, bodies.Load())
+	}
+}
+
+// A Retryable that wraps the cancellation is the adapter's own word that nothing happened: the
+// record is reset, as for any retryable failure.
+func TestARetryableCancellationResetsTheRecord(t *testing.T) {
+	app, store := externalTestApp(t)
+	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
+		cancel()
+		<-ctx.Done()
+		return ExternalReceipt{}, Retryable(ctx.Err())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if record, err := store.ExternalCalls().Find(context.Background(), "job-1"); err != nil || record != nil {
+		t.Fatalf("the record after a retryable cancellation: %+v, %v", record, err)
+	}
+}
+
+// idempotentEventsApp is an app on the in-memory stores whose consumer tries a record three
+// times, quickly.
+func idempotentEventsApp(t *testing.T, store MessageStore, events EventStore, opts ...Option) *App {
+	t.Helper()
+	all := append([]Option{WithStore(store), WithEventStore(events), withEventSettings(consumerSettings()), OutboxEnabled(false)}, opts...)
+	return eventsApp(t, all...)
+}
+
+// publishOrderPlaced appends an OrderPlaced with its own event id and order id.
+func publishOrderPlaced(t *testing.T, events EventStore, id, orderID string, extra map[string]string) {
+	t.Helper()
+	headers := map[string]string{
+		HeaderType: "orders.OrderPlaced", HeaderID: id, HeaderCorrelationID: "c-" + id,
+		HeaderTimestamp: eventTimestamp(time.Now()), HeaderSource: "test-service", HeaderUserID: "user-1",
+	}
+	for name, value := range extra {
+		headers[name] = value
+	}
+	if err := events.Publish(context.Background(), OutgoingEvent{
+		Source: DefaultEventsSource, ID: id, Type: "orders.OrderPlaced", Headers: headers,
+		Payload: []byte(`{"orderId":"` + orderID + `"}`),
+	}); err != nil {
+		t.Fatalf("publish %s: %v", id, err)
+	}
+}
+
+func shipKey(e OrderPlaced, _ MessageInfo) string { return "ship:" + e.OrderID }
+
+// An idempotent event handler runs its body once per key: a redelivery after a commit that failed
+// once the body ran, and another event with the same key, replay the record.
+func TestAnIdempotentEventRunsItsBodyOnceAcrossRedeliveries(t *testing.T) {
+	store := &flakyCommitStore{MessageStore: NewMemoryMessageStore()}
+	store.failures.Store(1)
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	app := idempotentEventsApp(t, store, observer)
+	var bodies, keys atomic.Int64
+	if err := HandleIdempotentEvent(app, func(e OrderPlaced, info MessageInfo) string {
+		keys.Add(1)
+		return shipKey(e, info)
+	}, func(context.Context, OrderPlaced) error {
+		bodies.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishOrderPlaced(t, events, "evt-1", "o-1", nil)
+	waitUntil(t, "the first event's acknowledgement", func() bool { return observer.count() >= 1 })
+	publishOrderPlaced(t, events, "evt-2", "o-1", nil)
+	waitUntil(t, "the second event's acknowledgement", func() bool { return observer.count() >= 2 })
+	if bodies.Load() != 1 || keys.Load() != 3 {
+		t.Fatalf("bodies %d (want 1), keys derived %d (want 3: two attempts, one more event)", bodies.Load(), keys.Load())
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "ship:o-1")
+	if err != nil || record == nil || record.Status != ExternalCallSucceeded || record.Attempts != 1 || record.Owner != "" {
+		t.Fatalf("the record: %+v, %v", record, err)
+	}
+	for _, id := range []string{"evt-1", "evt-2"} {
+		if exists, err := store.Processed().Exists(context.Background(), ProcessorMarker(DefaultProcessor, id)); err != nil || !exists {
+			t.Fatalf("the marker of %s: %v, %v", id, exists, err)
+		}
+	}
+}
+
+// A permanent failure of an idempotent event body is stored FAILED: every later attempt fails the
+// same way without running the body, and the record is parked with that error.
+func TestAnIdempotentEventFailureIsStored(t *testing.T) {
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	app := idempotentEventsApp(t, store, observer)
+	var bodies atomic.Int64
+	if err := HandleIdempotentEvent(app, shipKey, func(context.Context, OrderPlaced) error {
+		bodies.Add(1)
+		return errors.New("the carrier refused the shipment")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishOrderPlaced(t, events, "evt-1", "o-1", nil)
+	waitUntil(t, "the parked event's acknowledgement", func() bool { return observer.count() >= 1 })
+	if bodies.Load() != 1 {
+		t.Fatalf("the body ran %d times", bodies.Load())
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "ship:o-1")
+	if err != nil || record == nil || record.Status != ExternalCallFailed ||
+		!strings.Contains(record.Error, "the carrier refused the shipment") || !strings.Contains(record.Error, "HANDLER_ERROR") {
+		t.Fatalf("the record: %+v, %v", record, err)
+	}
+	letters, err := store.DeadLetters().List(context.Background(), DefaultProcessor, 0)
+	if err != nil || len(letters) != 1 {
+		t.Fatalf("letters: %v, %v", letters, err)
+	}
+	is(t, letters[0].Attempts, 3)
+	is(t, letters[0].Error.Message, "the carrier refused the shipment")
+	// Another event with the same key fails the same way, still without running the body.
+	publishOrderPlaced(t, events, "evt-2", "o-1", nil)
+	waitUntil(t, "the second event's acknowledgement", func() bool { return observer.count() >= 2 })
+	if bodies.Load() != 1 {
+		t.Fatalf("the body ran %d times after a second event", bodies.Load())
+	}
+}
+
+// Without a key function the key is the event's idempotency-key header; an event without it fails
+// naming the header and runs nothing.
+func TestAnIdempotentEventWithoutAKeyFunctionUsesTheHeader(t *testing.T) {
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	app := idempotentEventsApp(t, store, observer)
+	var bodies atomic.Int64
+	if err := HandleIdempotentEvent(app, nil, func(context.Context, OrderPlaced) error {
+		bodies.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishOrderPlaced(t, events, "evt-1", "o-1", map[string]string{"idempotency-key": "k-1"})
+	publishOrderPlaced(t, events, "evt-2", "o-2", map[string]string{"idempotency-key": "k-1"})
+	publishOrderPlaced(t, events, "evt-3", "o-3", nil)
+	waitUntil(t, "three acknowledgements", func() bool { return observer.count() >= 3 })
+	if bodies.Load() != 1 {
+		t.Fatalf("the body ran %d times", bodies.Load())
+	}
+	if record, err := store.ExternalCalls().Find(context.Background(), "k-1"); err != nil || record == nil || record.Status != ExternalCallSucceeded {
+		t.Fatalf("the record of the header key: %+v, %v", record, err)
+	}
+	letters, err := store.DeadLetters().List(context.Background(), DefaultProcessor, 0)
+	if err != nil || len(letters) != 1 || letters[0].EventID != "evt-3" || !strings.Contains(letters[0].Error.Message, "idempotency-key") {
+		t.Fatalf("the event without a key: %+v, %v", letters, err)
+	}
+}
+
+// A lapsed IN_PROGRESS record of an event key is given up as UNKNOWN (the body does not run), or
+// taken over and run again with ExternalIdempotentEvent.
+func TestALapsedIdempotentEventCall(t *testing.T) {
+	for _, partner := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partner de-duplicates %v", partner), func(t *testing.T) {
+			store := NewMemoryMessageStore()
+			events := NewMemoryEventStore()
+			observer := &ackObserver{EventStore: events}
+			app := idempotentEventsApp(t, store, observer)
+			past := time.Now().Add(-time.Hour)
+			if _, err := store.ExternalCalls().Insert(context.Background(), ExternalCall{
+				Key: "ship:o-1", Status: ExternalCallInProgress, Attempts: 1,
+				UpdatedAt: past, LeaseUntil: past.Add(5 * time.Minute), Owner: "crashed",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var opts []EventOption
+			if partner {
+				opts = append(opts, ExternalIdempotentEvent())
+			}
+			var bodies atomic.Int64
+			if err := HandleIdempotentEvent(app, shipKey, func(context.Context, OrderPlaced) error {
+				bodies.Add(1)
+				return nil
+			}, opts...); err != nil {
+				t.Fatal(err)
+			}
+			if err := app.Start(context.Background()); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			publishOrderPlaced(t, events, "evt-1", "o-1", nil)
+			waitUntil(t, "the acknowledgement", func() bool { return observer.count() >= 1 })
+			record, err := store.ExternalCalls().Find(context.Background(), "ship:o-1")
+			if err != nil || record == nil {
+				t.Fatalf("the record: %+v, %v", record, err)
+			}
+			if partner {
+				if bodies.Load() != 1 || record.Status != ExternalCallSucceeded || record.Attempts != 2 {
+					t.Fatalf("taken over: bodies %d, record %+v", bodies.Load(), record)
+				}
+				return
+			}
+			if bodies.Load() != 0 || record.Status != ExternalCallUnknown {
+				t.Fatalf("given up: bodies %d, record %+v", bodies.Load(), record)
+			}
+			letters, err := store.DeadLetters().List(context.Background(), DefaultProcessor, 0)
+			if err != nil || len(letters) != 1 || !strings.Contains(letters[0].Error.Message, "unknown") {
+				t.Fatalf("the unknown outcome's letter: %+v, %v", letters, err)
+			}
+		})
+	}
+}
+
+func TestIdempotentEventRegistration(t *testing.T) {
+	noop := func(context.Context, OrderPlaced) error { return nil }
+	t.Run("nil handler", func(t *testing.T) {
+		app := newApp(t, Hubs("127.0.0.1:1"))
+		if err := HandleIdempotentEvent[OrderPlaced](app, shipKey, nil); err == nil || !strings.Contains(err.Error(), "nil") {
+			t.Fatalf("the nil handler: %v", err)
+		}
+	})
+	t.Run("ExternalIdempotentEvent on a plain event handler", func(t *testing.T) {
+		app := newApp(t, Hubs("127.0.0.1:1"))
+		if err := HandleEvent(app, noop, ExternalIdempotentEvent()); err == nil || !strings.Contains(err.Error(), "HandleIdempotentEvent") {
+			t.Fatalf("ExternalIdempotentEvent on HandleEvent: %v", err)
+		}
+	})
+	t.Run("in a named processor", func(t *testing.T) {
+		app := newApp(t, Hubs("127.0.0.1:1"))
+		if err := HandleIdempotentEvent(app, shipKey, noop, InProcessor("shipping")); err != nil {
+			t.Fatalf("an idempotent event handler in a processor: %v", err)
+		}
+	})
+	t.Run("a store without the external calls port", func(t *testing.T) {
+		app := newApp(t, Hubs("127.0.0.1:1"), WithStore(&typedNilExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
+			WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
+		if err := HandleIdempotentEvent(app, shipKey, noop); err != nil {
+			t.Fatal(err)
+		}
+		err := app.Start(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "idempotent event handler for orders.OrderPlaced") ||
+			!strings.Contains(err.Error(), "does not provide") {
+			t.Fatalf("the missing port: %v", err)
+		}
+	})
+}

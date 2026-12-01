@@ -236,7 +236,7 @@ func (a *App) start(ctx context.Context) error {
 			return err
 		}
 	}
-	if idempotent := a.firstIdempotentCommand(); idempotent != "" {
+	if idempotent := a.firstIdempotentHandler(); idempotent != "" {
 		if err := a.probeExternalCalls(ctx, idempotent); err != nil {
 			return err
 		}
@@ -261,7 +261,7 @@ func (a *App) warnMemoryStores() {
 	}
 }
 
-// checkEventStartup refuses event handlers, sagas and idempotent commands without the stores they
+// checkEventStartup refuses event handlers, sagas and idempotent handlers without the stores they
 // need, naming the missing add-on and the first handler in a stable order. Plain commands, queries
 // and subscription queries need neither store. A service that only publishes is not visible here (a
 // builder cannot know that a service publishes): its first [Publish] fails naming the missing
@@ -270,7 +270,7 @@ func (a *App) checkEventStartup() error {
 	if err := a.checkResetStartup(); err != nil {
 		return err
 	}
-	idempotent := a.firstIdempotentCommand()
+	idempotent := a.firstIdempotentHandler()
 	if len(a.eventHandlers) == 0 && len(a.sagaTypes) == 0 && idempotent == "" {
 		return nil
 	}
@@ -293,7 +293,7 @@ func (a *App) checkEventStartup() error {
 		case first != "":
 			what = "the event handler for " + first
 		case idempotent != "":
-			what = "the idempotent command handler for " + idempotent
+			what = "the idempotent " + idempotent
 		}
 		return fmt.Errorf("snodra: %s needs a message store: set one with WithStore "+
 			"(WithStore(snodra.NewMemoryMessageStore()) runs the in-memory one, not durable: tests and local runs)", what)
@@ -321,10 +321,10 @@ func (a *App) checkEventStartup() error {
 
 // checkExternalCallPort refuses a message store without the external-call port, naming it; it
 // touches no table, so it can run before the schema is prepared.
-func (a *App) checkExternalCallPort(command string) error {
+func (a *App) checkExternalCallPort(handler string) error {
 	if isNilValue(a.cfg.store.ExternalCalls()) {
-		return fmt.Errorf("snodra: the idempotent command handler for %s needs the message store's external calls port, and %s does not provide it",
-			command, a.cfg.store.Name())
+		return fmt.Errorf("snodra: the idempotent %s needs the message store's external calls port, and %s does not provide it",
+			handler, a.cfg.store.Name())
 	}
 	return nil
 }
@@ -333,19 +333,19 @@ func (a *App) checkExternalCallPort(command string) error {
 // ErrUnsupported is refused at startup, naming the port, instead of at the first command. The read
 // only proves the port exists and is readable; the official add-ons' L4 store kit exercises every
 // ExternalCallStore operation, so Start does not write a probe record.
-func (a *App) probeExternalCalls(ctx context.Context, command string) error {
+func (a *App) probeExternalCalls(ctx context.Context, handler string) error {
 	calls := a.cfg.store.ExternalCalls()
 	if isNilValue(calls) {
-		return fmt.Errorf("snodra: the idempotent command handler for %s needs the message store's external calls port, and %s does not provide it",
-			command, a.cfg.store.Name())
+		return fmt.Errorf("snodra: the idempotent %s needs the message store's external calls port, and %s does not provide it",
+			handler, a.cfg.store.Name())
 	}
 	if _, err := calls.Find(ctx, "snodra:startup-probe"); err != nil {
 		if errors.Is(err, ErrUnsupported) {
-			return fmt.Errorf("snodra: the idempotent command handler for %s needs the message store's external calls port, and %s does not provide it: %w",
-				command, a.cfg.store.Name(), err)
+			return fmt.Errorf("snodra: the idempotent %s needs the message store's external calls port, and %s does not provide it: %w",
+				handler, a.cfg.store.Name(), err)
 		}
-		return fmt.Errorf("snodra: the idempotent command handler for %s could not probe the message store's external calls: %w",
-			command, err)
+		return fmt.Errorf("snodra: the idempotent %s could not probe the message store's external calls: %w",
+			handler, err)
 	}
 	return nil
 }

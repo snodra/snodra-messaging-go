@@ -38,6 +38,8 @@ type eventHandler struct {
 	name string
 	// disallowReplay keeps the handler from running again inside a replay range.
 	disallowReplay bool
+	// idempotent is set by HandleIdempotentEvent: the body runs under an external-call record.
+	idempotent bool
 	// invoke decodes one event and runs the handler.
 	invoke func(ctx context.Context, codec PayloadCodec, payload []byte) error
 	// doc is the document of the event type the handler decodes to, and label names the handler

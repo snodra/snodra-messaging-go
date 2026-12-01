@@ -55,9 +55,12 @@ streams, permits, retries and timeouts.
   lease. A command is sent by its wire type with `idempotency-key`/`saga-id`, the handled event's correlation and
   trace, and no caller identity; transient failures are retried by the relay, permanent ones come back as the notice.
   A deadline scheduler claims each due deadline with a lease, runs its handler and marks it fired in one transaction.
-- **Idempotent external calls**: `HandleIdempotentCommand` records each call under the `idempotency-key` header in
-  `external_calls`: the first insert wins, a repeat after success returns the first reply, a permanent failure is
-  replayed, and a lapsed call is given up as unknown (or taken over with `ExternalIdempotent()`). `Retryable` and
+- **Idempotent external calls**: `HandleIdempotentCommand` and `HandleIdempotentEvent` record each call in
+  `external_calls` under its key, the `idempotency-key` header or a key derived from the message (`IdempotencyKey`
+  for a command, the key function of an event handler): the first insert wins, a repeat after success returns the
+  first reply without running the body, a permanent failure is replayed, a body cancelled with its context leaves
+  the call in progress until its lease runs out, and a lapsed call is given up as unknown (or taken over with
+  `ExternalIdempotent()` / `ExternalIdempotentEvent()`). `Retryable` and
   `UnknownOutcome` write the two reserved `Error.details` markers, which `IsRetryable` and `IsUnknownOutcome` read
   locally and from a hub; the saga relay owns the backoff.
 - **Events from outside**: `VerifyWebhook` checks a partner's webhook request, by the shared secret in

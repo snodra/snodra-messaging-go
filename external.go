@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -95,44 +96,119 @@ func hasExternalMarker(err error, marker string) bool {
 
 // ExternalIdempotent says the external partner de-duplicates by the idempotency key. A lapsed
 // IN_PROGRESS call (its lease ran out) is then taken over and its body retried; without it, the
-// outcome is unknown and the body is not run again. It applies to [HandleIdempotentCommand].
+// outcome is unknown and the body is not run again. It applies to [HandleIdempotentCommand]; an
+// idempotent event handler takes [ExternalIdempotentEvent].
 func ExternalIdempotent() HandlerOption {
 	return func(c *handlerConfig) { c.externalIdempotent = true }
 }
 
+// ExternalIdempotentEvent is [ExternalIdempotent] for an idempotent event handler
+// ([HandleIdempotentEvent]): the partner de-duplicates by the key, so a lapsed call is taken over
+// and its body run again. [HandleEvent] refuses it.
+func ExternalIdempotentEvent() EventOption {
+	return func(c *eventConfig) { c.externalIdempotent = true }
+}
+
+// IdempotencyKey derives the idempotency key of an idempotent command ([HandleIdempotentCommand])
+// from the decoded message and its [MessageInfo] (its id, type, correlation id and headers),
+// instead of the `idempotency-key` header. M must be the command's type. The key names one
+// external call: an adapter that polls puts the attempt in it ("poll:" + jobID + ":" + attempt),
+// and an adapter passes it on to the external system when that accepts one. A blank key, or a
+// key function that panics, fails the call with HANDLER_ERROR naming the command, before any
+// record or body. Every other registration refuses it.
+func IdempotencyKey[M Message](key func(M, MessageInfo) string) HandlerOption {
+	return func(c *handlerConfig) {
+		c.keyType = reflect.TypeFor[M]()
+		if key == nil {
+			c.err = errors.New("IdempotencyKey needs a key function")
+			return
+		}
+		c.idempotencyKey = func(m any, info MessageInfo) string { return key(m.(M), info) }
+	}
+}
+
+// idempotentOnly refuses the options of an idempotent command on any other registration.
+func idempotentOnly(cfg handlerConfig, name string) error {
+	switch {
+	case cfg.externalIdempotent:
+		return fmt.Errorf("snodra: ExternalIdempotent applies to HandleIdempotentCommand (%s)", name)
+	case cfg.keyType != nil:
+		return fmt.Errorf("snodra: IdempotencyKey applies to HandleIdempotentCommand (%s)", name)
+	}
+	return nil
+}
+
 // HandleIdempotentCommand registers h as the idempotent handler of the command type C, by C's
-// MessageType. Each call is recorded in the message store's external calls under the
-// `idempotency-key` header (which a saga's relay sets to `<sagaId>:<seq>`): the first insert wins,
-// a repeat after success returns the first reply without running h, a repeat after a permanent
-// failure returns the stored error, and a repeat after an unknown outcome reports it again.
+// MessageType. Each call is recorded in the message store's external calls under its key: the
+// `idempotency-key` header (which a saga's relay sets to `<sagaId>:<seq>`), or what
+// [IdempotencyKey] derives from the message. The first insert wins, a repeat after success
+// returns the first reply without running h, a repeat after a permanent failure returns the stored
+// error, and a repeat after an unknown outcome reports it again.
 //
 // A body that fails with [Retryable] resets the record so the next call runs it again (the saga
 // relay owns the backoff); [UnknownOutcome] leaves the record UNKNOWN, so no later call runs the
 // body automatically. Any other failure is stored FAILED with HANDLER_ERROR and its message, and
-// replayed. A call still IN_PROGRESS within its lease asks the caller to come back ([Retryable]);
-// past the lease it is given up as UNKNOWN unless [ExternalIdempotent] was given, in which case it
-// is taken over and the body runs again. Every write matches the record the call owns or read, so
-// a call whose lease ran out never overwrites the record of the call that took it over.
+// replayed. A body that fails because its context was cancelled (it returns the context's error,
+// or wraps it, after the context ended) may have reached the external system: its record stays
+// IN_PROGRESS and its lease decides. A call still IN_PROGRESS within its lease asks the caller to
+// come back ([Retryable]); past the lease it is given up as UNKNOWN unless [ExternalIdempotent] was
+// given, in which case it is taken over and the body runs again. Every write matches the record the
+// call owns or read, so a call whose lease ran out never overwrites the record of the call that
+// took it over.
 //
-// The records are written in short writes of their own, outside the caller's transaction: a
-// rolled-back caller never forgets a call that happened. The handler needs a message store (Start
+// The records are written in short writes of their own, outside the caller's transaction and
+// after the body even when the caller's context was cancelled meanwhile: a rolled-back or
+// cancelled caller never forgets a call that happened. The handler needs a message store (Start
 // refuses one without) and is registered like [HandleCommand] (guards apply, Shared is refused).
 func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
 	if app == nil {
 		return errors.New("snodra: registration on a nil App")
 	}
 	name, cfg, err := handlerSetup[C](kindCommand, h == nil, opts)
+	if err == nil && cfg.keyType != nil && cfg.keyType != reflect.TypeFor[C]() {
+		err = fmt.Errorf("snodra: IdempotencyKey is written for %v, not for the command %v (%s)",
+			cfg.keyType, reflect.TypeFor[C](), name)
+	}
 	handler := &handler{kind: kindCommand, name: name, idempotent: true, cfg: cfg}
 	if err == nil {
-		handler.invoke = idempotentInvoker(app, name, h, cfg.externalIdempotent)
+		handler.invoke = idempotentInvoker(app, name, h, cfg.idempotencyKey, cfg.externalIdempotent)
 		handler.payload, handler.response, err = handlerDocuments[C, R](kindCommand, name)
 	}
 	return app.addHandler(handler, err)
 }
 
+// HandleIdempotentEvent registers h as an idempotent handler of the event type E, an adapter to an
+// external system: it is registered as [HandleEvent] registers a handler (its processor, replay
+// and contract), and its body runs under an external-call record, so a redelivery of the event, or
+// another event with the same key, never reaches the external system twice. key derives the key
+// from the decoded event and its [MessageInfo], for example "ship:" + e.OrderID; a nil key reads
+// the event's `idempotency-key` header, which an event seldom carries. Give two handlers different
+// keys: one key is one external call, whichever handler makes it.
+//
+// The record follows the rules of [HandleIdempotentCommand]. An event whose call succeeded runs
+// nothing again and is handled; a stored permanent failure, an unknown outcome, a call in flight
+// and a blank key fail the attempt like any handler error, so the record is tried again and parked
+// as a dead letter after its attempts. [ExternalIdempotentEvent] says the partner de-duplicates by
+// the key. The record's writes are their own, outside the processor's transaction; the body runs
+// inside it, so a slow external call holds that transaction open. The handler needs the message
+// store's external calls port: [App.Start] refuses a store without it.
+func HandleIdempotentEvent[E Message](app *App, key func(E, MessageInfo) string, h func(context.Context, E) error, opts ...EventOption) error {
+	return registerEvent[E](app, h == nil, true, opts, func(name string, cfg eventConfig) eventInvoker {
+		return idempotentEventInvoker(app, name, key, h, cfg.externalIdempotent)
+	}, funcName(h))
+}
+
+// idempotentAdapter names an idempotent handler in its errors and logs: kind is "command" or
+// "event", name the message type.
+type idempotentAdapter struct{ kind, name string }
+
+func (d idempotentAdapter) String() string { return d.kind + " " + d.name }
+
 // idempotentInvoker decodes the command, admits the caller, reads the key and runs the body under
 // the external-call record.
-func idempotentInvoker[C Message, R any](app *App, name string, h func(context.Context, C) (R, error), partnerIdempotent bool) invoker {
+func idempotentInvoker[C Message, R any](app *App, name string, h func(context.Context, C) (R, error),
+	key func(any, MessageInfo) string, partnerIdempotent bool) invoker {
+	adapter := idempotentAdapter{kind: "command", name: name}
 	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func() error) ([]byte, error) {
 		msg, err := decodeMessage[C](codec, payload)
 		if err != nil {
@@ -145,55 +221,124 @@ func idempotentInvoker[C Message, R any](app *App, name string, h func(context.C
 		}
 		info, ok := MessageFrom(ctx)
 		if !ok {
-			return nil, fmt.Errorf("snodra: the idempotent command %s runs outside a handler", name)
+			return nil, fmt.Errorf("snodra: the idempotent %s runs outside a handler", adapter)
 		}
-		// TODO(spec-gap): SG-53 (the key is the idempotency-key header; Kotlin's
-		// @IdempotentHandler key expression over the message and headers is not exposed yet).
-		key := info.Headers[idempotencyKeyHeader]
-		if strings.TrimSpace(key) == "" {
-			return nil, fmt.Errorf("snodra: the idempotent command %s needs an %s header", name, idempotencyKeyHeader)
+		callKey, err := idempotencyKeyOf(adapter, key, msg, info)
+		if err != nil {
+			return nil, err
 		}
-		return runIdempotentCall(app, ctx, name, key, partnerIdempotent, func() (R, error) {
+		return runIdempotentCall(app, ctx, adapter, callKey, partnerIdempotent, func() (R, error) {
 			return h(ctx, msg)
 		})
 	}
 }
 
+// idempotentEventInvoker decodes the event, reads the key and runs the body under the
+// external-call record; a replayed success is a handled event.
+func idempotentEventInvoker[E Message](app *App, name string, key func(E, MessageInfo) string,
+	h func(context.Context, E) error, partnerIdempotent bool) eventInvoker {
+	adapter := idempotentAdapter{kind: "event", name: name}
+	var derive func(any, MessageInfo) string
+	if key != nil {
+		derive = func(m any, info MessageInfo) string { return key(m.(E), info) }
+	}
+	return func(ctx context.Context, codec PayloadCodec, payload []byte) error {
+		event, err := decodeMessage[E](codec, payload)
+		if err != nil {
+			return err
+		}
+		info, ok := MessageFrom(ctx)
+		if !ok {
+			return fmt.Errorf("snodra: the idempotent %s runs outside a handler", adapter)
+		}
+		callKey, err := idempotencyKeyOf(adapter, derive, event, info)
+		if err != nil {
+			return err
+		}
+		_, err = runIdempotentCall(app, ctx, adapter, callKey, partnerIdempotent, func() (Empty, error) {
+			return Empty{}, h(ctx, event)
+		})
+		return err
+	}
+}
+
+// idempotencyKeyOf is the key of one call: what key derives from the message and its info, else
+// (no key function) the idempotency-key header. A blank key, or a key function that panics, is an
+// error naming the adapter.
+func idempotencyKeyOf(adapter idempotentAdapter, key func(any, MessageInfo) string, msg any, info MessageInfo) (callKey string, err error) {
+	if key == nil {
+		callKey = info.Headers[idempotencyKeyHeader]
+		if strings.TrimSpace(callKey) == "" {
+			return "", fmt.Errorf("snodra: the idempotent %s needs an %s header", adapter, idempotencyKeyHeader)
+		}
+		return callKey, nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			callKey, err = "", fmt.Errorf("snodra: the idempotent %s could not derive its idempotency key: %v", adapter, r)
+		}
+	}()
+	callKey = key(msg, info)
+	if strings.TrimSpace(callKey) == "" {
+		return "", fmt.Errorf("snodra: the idempotent %s derived a blank idempotency key from this message", adapter)
+	}
+	return callKey, nil
+}
+
 // runIdempotentCall runs one call under its record: a replay from the record, or the body and its
 // settlement. The writes are the store's own (the external-call port never joins a transaction).
-func runIdempotentCall[R any](a *App, ctx context.Context, name, key string, partnerIdempotent bool, body func() (R, error)) ([]byte, error) {
+func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAdapter, key string, partnerIdempotent bool, body func() (R, error)) ([]byte, error) {
 	if a.cfg.store == nil {
-		return nil, fmt.Errorf("snodra: the idempotent command %s needs the message store's external calls port", name)
+		return nil, fmt.Errorf("snodra: the idempotent %s needs the message store's external calls port", adapter)
 	}
 	calls := a.cfg.store.ExternalCalls()
 	if calls == nil {
-		return nil, fmt.Errorf("snodra: the idempotent command %s needs the message store's external calls port", name)
+		return nil, fmt.Errorf("snodra: the idempotent %s needs the message store's external calls port", adapter)
 	}
-	owner, replay, err := a.beginExternalCall(ctx, calls, name, key, partnerIdempotent)
+	owner, replay, err := a.beginExternalCall(ctx, calls, adapter, key, partnerIdempotent)
 	if err != nil {
 		return nil, err
 	}
 	if replay != nil {
 		return replay, nil
 	}
-	result, err := callIdempotentBody(a, name, body)
+	result, err := callIdempotentBody(a, adapter, body)
+	// The settlement says what the body did: the caller's cancellation does not cut it short.
+	settle := context.WithoutCancel(ctx)
 	if err != nil {
-		a.settleExternalFailure(ctx, calls, name, key, owner, err)
+		if cancelledBody(ctx, err) {
+			// Whether the external system was reached is unknown: the record stays IN_PROGRESS
+			// and its lease decides (UNKNOWN, or a take-over for a de-duplicating partner).
+			a.log.Warn("an idempotent call was cancelled while its body ran; its record stays IN_PROGRESS until its lease runs out",
+				adapter.kind, adapter.name, "key", key, "error", err)
+			return nil, err
+		}
+		a.settleExternalFailure(settle, calls, adapter, key, owner, err)
 		return nil, err
 	}
 	reply, err := encodeResult(a.cfg.codec, result)
 	if err != nil {
-		return nil, a.unrecordedExternalCall(ctx, calls, name, key, owner, partnerIdempotent, err)
+		return nil, a.unrecordedExternalCall(settle, calls, adapter, key, owner, partnerIdempotent, err)
 	}
-	ok, err := calls.Succeed(ctx, key, owner, string(reply), a.now())
+	ok, err := calls.Succeed(settle, key, owner, string(reply), a.now())
 	if err != nil || !ok {
 		cause := err
 		if cause == nil {
 			cause = errors.New("the record is no longer owned by this call")
 		}
-		return nil, a.unrecordedExternalCall(ctx, calls, name, key, owner, partnerIdempotent, cause)
+		return nil, a.unrecordedExternalCall(settle, calls, adapter, key, owner, partnerIdempotent, cause)
 	}
 	return reply, nil
+}
+
+// cancelledBody reports a body that failed because its context ended: the context is done and the
+// error is (or wraps) context.Canceled or context.DeadlineExceeded. A marker the adapter returned
+// ([Retryable], [UnknownOutcome]) is its own word on the outcome and is settled as such.
+func cancelledBody(ctx context.Context, err error) bool {
+	if ctx.Err() == nil || IsRetryable(err) || IsUnknownOutcome(err) {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // callIdempotentBody runs the adapter body, turning a panic into the unknown-outcome marker:
@@ -202,12 +347,12 @@ func runIdempotentCall[R any](a *App, ctx context.Context, name, key string, par
 //
 // TODO(spec-gap): SG-54 (Kotlin settles a panic/Throwable as FAILED; this library settles it
 // UNKNOWN because the external call may have happened).
-func callIdempotentBody[R any](a *App, name string, body func() (R, error)) (result R, err error) {
+func callIdempotentBody[R any](a *App, adapter idempotentAdapter, body func() (R, error)) (result R, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			a.log.Error("an idempotent adapter panicked", "command", name,
+			a.log.Error("an idempotent adapter panicked", adapter.kind, adapter.name,
 				"panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-			err = UnknownOutcome(fmt.Errorf("the idempotent command %s panicked: %v", name, r))
+			err = UnknownOutcome(fmt.Errorf("the idempotent %s panicked: %v", adapter, r))
 		}
 	}()
 	return body()
@@ -217,7 +362,7 @@ func callIdempotentBody[R any](a *App, name string, body func() (R, error)) (res
 //
 // It returns the owner token for the body's settlement, or a stored reply to return without
 // running the body. A record that changes under the call is read again, at most three rounds.
-func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, name, key string, partnerIdempotent bool) (string, []byte, error) {
+func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, adapter idempotentAdapter, key string, partnerIdempotent bool) (string, []byte, error) {
 	for round := 0; round < 3; round++ {
 		now := a.now()
 		owner := uuid.New()
@@ -250,10 +395,10 @@ func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, na
 			return "", nil, errors.New(externalStoredMessage(record))
 		case ExternalCallUnknown:
 			return "", nil, UnknownOutcome(fmt.Errorf(
-				"the outcome of the call with key %q is unknown: an earlier call of %s did not finish and the external system may have acted", key, name))
+				"the outcome of the call with key %q is unknown: an earlier call of the %s did not finish and the external system may have acted", key, adapter))
 		case ExternalCallInProgress:
 			if record.LeaseUntil.After(now) {
-				return "", nil, Retryable(fmt.Errorf("the call with key %q is already in progress (command %s)", key, name))
+				return "", nil, Retryable(fmt.Errorf("the call with key %q is already in progress (%s)", key, adapter))
 			}
 			if partnerIdempotent {
 				taken, err := calls.TakeOver(ctx, *record, owner, leaseUntil, now)
@@ -271,32 +416,32 @@ func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, na
 			}
 			if expired {
 				return "", nil, UnknownOutcome(fmt.Errorf(
-					"the outcome of the call with key %q is unknown: an earlier call of %s did not finish and the external system may have acted", key, name))
+					"the outcome of the call with key %q is unknown: an earlier call of the %s did not finish and the external system may have acted", key, adapter))
 			}
 			continue // another call changed the record: read it again
 		default:
 			return "", nil, fmt.Errorf("snodra: the external call record %q has status %q", key, record.Status)
 		}
 	}
-	return "", nil, Retryable(fmt.Errorf("the call with key %q kept changing under this call (command %s)", key, name))
+	return "", nil, Retryable(fmt.Errorf("the call with key %q kept changing under this call (%s)", key, adapter))
 }
 
 // settleExternalFailure records a body's failure: reset for a retryable one, UNKNOWN for an
 // unknown outcome, FAILED for anything else. Its own errors are logged and never mask the body's.
-func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore, name, key, owner string, bodyErr error) {
+func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore, adapter idempotentAdapter, key, owner string, bodyErr error) {
 	now := a.now()
 	switch {
 	case IsRetryable(bodyErr):
 		ok, err := calls.Reset(ctx, key, owner)
 		if err != nil || !ok {
 			a.log.Warn("could not reset the external call after a retryable failure",
-				"command", name, "key", key, "reset", ok, "error", err)
+				adapter.kind, adapter.name, "key", key, "reset", ok, "error", err)
 		}
 	case IsUnknownOutcome(bodyErr):
 		ok, err := calls.MarkUnknown(ctx, key, owner, now)
 		if err != nil || !ok {
 			a.log.Warn("could not mark the external call unknown",
-				"command", name, "key", key, "marked", ok, "error", err)
+				adapter.kind, adapter.name, "key", key, "marked", ok, "error", err)
 		}
 	default:
 		// The stored message is the handler's own text. Unlike Kotlin's `describe`, Go does not
@@ -308,7 +453,7 @@ func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore
 		ok, err := calls.Fail(ctx, key, owner, string(raw), now)
 		if err != nil || !ok {
 			a.log.Warn("could not record the external call's failure",
-				"command", name, "key", key, "failed", ok, "error", err)
+				adapter.kind, adapter.name, "key", key, "failed", ok, "error", err)
 		}
 	}
 }
@@ -316,20 +461,20 @@ func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore
 // unrecordedExternalCall is a body that returned (or a reply that could not be encoded) whose
 // record cannot say so. With a de-duplicating partner the next attempt is safe and transient;
 // otherwise the outcome is unknown and the body is not run again automatically.
-func (a *App) unrecordedExternalCall(ctx context.Context, calls ExternalCallStore, name, key, owner string, partnerIdempotent bool, cause error) error {
+func (a *App) unrecordedExternalCall(ctx context.Context, calls ExternalCallStore, adapter idempotentAdapter, key, owner string, partnerIdempotent bool, cause error) error {
 	a.log.Error("the external call ran but its outcome could not be recorded",
-		"command", name, "key", key, "error", cause)
+		adapter.kind, adapter.name, "key", key, "error", cause)
 	if partnerIdempotent {
 		return Retryable(fmt.Errorf(
-			"the call with key %q (command %s) ran but its outcome could not be recorded; a repeat is safe because the partner de-duplicates by the key: %w",
-			key, name, cause))
+			"the call with key %q (%s) ran but its outcome could not be recorded; a repeat is safe because the partner de-duplicates by the key: %w",
+			key, adapter, cause))
 	}
 	if ok, err := calls.MarkUnknown(ctx, key, owner, a.now()); err != nil || !ok {
 		a.log.Warn("could not mark the unrecorded external call unknown",
-			"command", name, "key", key, "marked", ok, "error", err)
+			adapter.kind, adapter.name, "key", key, "marked", ok, "error", err)
 	}
 	return UnknownOutcome(fmt.Errorf(
-		"the call with key %q (command %s) ran but its outcome could not be recorded", key, name))
+		"the call with key %q (%s) ran but its outcome could not be recorded", key, adapter))
 }
 
 // externalStoredMessage is the message of a stored FAILED record, else a fallback naming the key.
