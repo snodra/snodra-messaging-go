@@ -2293,3 +2293,241 @@ func TestTheSecondStartEventTypeStartsAnInstance(t *testing.T) {
 		t.Fatalf("the saga: %+v", state)
 	}
 }
+
+// An error code the library does not know, answered to a saga's command, is a permanent failure:
+// reason FAILED at once, the command sent once and never retried, as the handler errors are.
+func TestAnUnknownErrorCodeIsAPermanentFailure(t *testing.T) {
+	for _, code := range []Code{0, 77} {
+		kind, reason, message := classifySagaSend(&Error{Code: code, Message: "odd"})
+		if kind != sagaSendPermanent || reason != FailureFailed || message != "odd" {
+			t.Fatalf("code %d: %v/%v %q, want permanent/FAILED", code, kind, reason, message)
+		}
+	}
+	// The same through the relay and the hub: one request, one FAILED notice, nothing pending.
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	settings := consumerSettings()
+	settings.sagaPoll = time.Hour // the test polls by hand
+	var failed atomic.Pointer[SagaCommandFailed]
+	app, s := l3ServingAt(t, hub, time.Now, func(app *App) {
+		if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+				func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
+					return saga.Send(resolveOrder{OrderID: event.OrderID}, "")
+				}))
+			d.OnCommandFailed(CommandFailed(func(_ context.Context, _ *SagaContext, _ *sagaState, event SagaCommandFailed) error {
+				failed.Store(&event)
+				return nil
+			}))
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}, WithStore(store), WithEventStore(NewMemoryEventStore()), withEventSettings(settings))
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced"},
+		[]byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live: %+v, %v", live, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- newSagaRelay(app).poll(context.Background()) }()
+	req := s.RecvRequest(t)
+	s.Send(t, failWith(req.GetId(), hubpb.ErrorCode(77), "a code from a newer hub", ""))
+	if err := receive(t, done); err != nil {
+		t.Fatalf("the relay: %v", err)
+	}
+	notice := failed.Load()
+	if notice == nil || notice.Reason != SagaCommandFailedFailed {
+		t.Fatalf("the notice: %+v, want FAILED", notice)
+	}
+	if next, err := store.Sagas().Dispatch.NextPending(context.Background(), live[0].ID); err != nil || next != nil {
+		t.Fatalf("the entry is still pending: %+v, %v", next, err)
+	}
+	// Nothing is sent again: no second request reaches the hub on later polls.
+	if err := newSagaRelay(app).poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.Nothing(t, 50*time.Millisecond, "request")
+}
+
+// leaseRecorder records the claims and renewals of the saga dispatch leases, with the instant
+// each was asked for.
+type leaseRecorder struct {
+	SagaDispatchStore
+	mu     sync.Mutex
+	claims []leaseCall
+	renews []leaseCall
+}
+
+type leaseCall struct {
+	owner     string
+	at, until time.Time
+	granted   bool
+}
+
+func (r *leaseRecorder) ClaimLease(ctx context.Context, sagaID, owner string, now, until time.Time) (bool, error) {
+	ok, err := r.SagaDispatchStore.ClaimLease(ctx, sagaID, owner, now, until)
+	r.mu.Lock()
+	r.claims = append(r.claims, leaseCall{owner: owner, at: now, until: until, granted: ok})
+	r.mu.Unlock()
+	return ok, err
+}
+
+func (r *leaseRecorder) RenewLease(ctx context.Context, sagaID, owner string, until time.Time) (bool, error) {
+	ok, err := r.SagaDispatchStore.RenewLease(ctx, sagaID, owner, until)
+	r.mu.Lock()
+	r.renews = append(r.renews, leaseCall{owner: owner, at: time.Now(), until: until, granted: ok})
+	r.mu.Unlock()
+	return ok, err
+}
+
+func (r *leaseRecorder) calls() (claims, renews []leaseCall) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]leaseCall(nil), r.claims...), append([]leaseCall(nil), r.renews...)
+}
+
+// L4: the relay holds a saga under the lease alone (no longer than the setting), and renews it
+// while a command's send is still running, so another instance polling meanwhile never takes the
+// saga and never sends the same entry.
+func TestTheLeaseIsRenewedWhileASendRuns(t *testing.T) {
+	base := NewMemoryMessageStore()
+	store := &countingSagaStore{MemoryMessageStore: base}
+	store.sagas = base.Sagas()
+	leases := &leaseRecorder{SagaDispatchStore: store.sagas.Dispatch}
+	store.sagas.Dispatch = leases
+	settings := consumerSettings()
+	settings.sagaLease = 150 * time.Millisecond
+	settings.sagaSendTimeout = 10 * time.Second
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(settings), OutboxEnabled(false))
+	var calls atomic.Int64
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return Empty{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
+				return saga.Send(resolveOrder{OrderID: event.OrderID}, "")
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced"},
+		[]byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	first := newSagaRelay(app)
+	done := make(chan error, 1)
+	go func() { done <- first.poll(context.Background()) }()
+	<-started
+	sendStarted := time.Now()
+	// For four leases another instance polls; it must never claim the saga.
+	for time.Since(sendStarted) < 4*settings.sagaLease {
+		if err := newSagaRelay(app).poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	if err := receive(t, done); err != nil {
+		t.Fatalf("the relay: %v", err)
+	}
+	is(t, calls.Load(), int64(1))
+	claims, renews := leases.calls()
+	granted := 0
+	for _, claim := range claims {
+		if claim.until.Sub(claim.at) > settings.sagaLease {
+			t.Fatalf("a claim holds %v, longer than the lease %v", claim.until.Sub(claim.at), settings.sagaLease)
+		}
+		if claim.granted {
+			granted++
+			if claim.owner != first.owner {
+				t.Fatalf("another instance claimed the saga while the send ran: %+v", claim)
+			}
+		}
+	}
+	is(t, granted, 1)
+	during := 0
+	for _, renew := range renews {
+		if renew.owner != first.owner {
+			continue
+		}
+		if !renew.granted {
+			t.Fatalf("a renewal was refused: %+v", renew)
+		}
+		if renew.until.Sub(renew.at) > settings.sagaLease+50*time.Millisecond {
+			t.Fatalf("a renewal holds %v, longer than the lease %v", renew.until.Sub(renew.at), settings.sagaLease)
+		}
+		if renew.at.After(sendStarted) {
+			during++
+		}
+	}
+	if during < 3 {
+		t.Fatalf("the lease was renewed %d times during a send of four leases, want at least 3", during)
+	}
+}
+
+// The instances one event matches run in a fixed order, the same on every delivery: by the
+// handlers in registration order, then each one's live instances oldest first (created, then id).
+func TestMatchedInstancesRunInAFixedOrder(t *testing.T) {
+	app, store, _ := sagaTestApp(t)
+	var mu sync.Mutex
+	var order []string
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }).ForceNew())
+		d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, state *sagaState, _ confirmed) error {
+				mu.Lock()
+				order = append(order, saga.SagaID())
+				mu.Unlock()
+				state.Orders++
+				return nil
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	for i := range 10 {
+		if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: fmt.Sprintf("placed-%d", i),
+			typeName: "orders.OrderPlaced"}, []byte(`{"orderId":"o-1"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	if err != nil || len(live) != 10 {
+		t.Fatalf("live: %d, %v", len(live), err)
+	}
+	want := make([]string, len(live))
+	for i, doc := range live {
+		want[i] = doc.ID
+	}
+	for run := range 20 {
+		mu.Lock()
+		order = nil
+		mu.Unlock()
+		if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: fmt.Sprintf("confirmed-%d", run),
+			typeName: "conformance.Confirmed"}, []byte(`{"orderId":"o-1"}`)); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		got := append([]string(nil), order...)
+		mu.Unlock()
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("run %d ran the instances in the order\n%v\nwant\n%v", run, got, want)
+		}
+	}
+}

@@ -318,7 +318,17 @@ func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sag
 		_ = tx.Rollback(txctx)
 		return sagaNoMatch, err
 	}
+	// The matched instances in a fixed order: by the handlers in registration order, then each
+	// one's live instances in the store's order (oldest first), each instance where it first
+	// appears; the owner of a SagaCommandFailed last when no association matched it.
 	matched := map[string]*Saga{}
+	var matchOrder []string
+	match := func(doc *Saga) {
+		if _, seen := matched[doc.ID]; !seen {
+			matchOrder = append(matchOrder, doc.ID)
+			matched[doc.ID] = doc
+		}
+	}
 	handledBy := map[string]map[*sagaEventHandler]bool{}
 	for _, handler := range handlers {
 		if handler.byID || handler.value == nil {
@@ -335,7 +345,7 @@ func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sag
 		}
 		for i := range live {
 			doc := &live[i]
-			matched[doc.ID] = doc
+			match(doc)
 			if handledBy[doc.ID] == nil {
 				handledBy[doc.ID] = map[*sagaEventHandler]bool{}
 			}
@@ -354,7 +364,7 @@ func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sag
 			return sagaNoMatch, err
 		}
 		if doc != nil && doc.Type == typ.name && !doc.Ended {
-			matched[doc.ID] = doc
+			match(doc)
 			if handledBy[doc.ID] == nil {
 				handledBy[doc.ID] = map[*sagaEventHandler]bool{}
 			}
@@ -364,7 +374,8 @@ func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sag
 		}
 	}
 	planned := 0
-	for _, doc := range matched {
+	for _, id := range matchOrder {
+		doc := matched[id]
 		selected := selectedHandlers(handlers, handledBy[doc.ID])
 		end, err := r.runInstance(txctx, typ, doc, nil, selected, event, msg, now)
 		if err != nil {

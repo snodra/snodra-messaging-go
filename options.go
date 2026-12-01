@@ -392,8 +392,8 @@ type SagaRelayConfig struct {
 	// (SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS, default 500 ms).
 	PollInterval time.Duration
 	// Lease is how long one relay holds a saga's dispatch order before another instance may take
-	// it over (SNODRA_SAGAS_RELAY_LEASE_MS, default 30 s); each claim also covers the send bound
-	// and the hub's guard.
+	// it over (SNODRA_SAGAS_RELAY_LEASE_MS, default 30 s). It is renewed before each entry and,
+	// while a command's send runs, every third of it, so it never lapses under a running send.
 	Lease time.Duration
 	// InitialBackoff is the wait before a command's second attempt, doubling per attempt
 	// (SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS, default 1 s).

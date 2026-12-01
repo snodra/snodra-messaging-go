@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Where a record that exhausts its attempts goes (ProcessorStatus.dead_letter_mode).
@@ -126,13 +127,17 @@ func (a *App) nativeDeadLetter(p *processor, d Delivery, reason DeadLetterReason
 	}
 }
 
+// deadLetterSendTimeout is the longest one publish to the dead-letter source may take.
+const deadLetterSendTimeout = 30 * time.Second
+
 // publishDeadLetterWork is the sink action of a record in the event-store mode: publish it to
-// the dead-letter source, once. A redelivery after a failure runs it again; the record stays
-// unacknowledged until the event store took it.
+// the dead-letter source, once, waiting at most deadLetterSendTimeout for the event store. A
+// redelivery after a failure runs it again; the record stays unacknowledged until the event store
+// took it.
 func (a *App) publishDeadLetterWork(p *processor, d Delivery, reason DeadLetterReason, failure DeadLetterError) sinkWork {
 	event := a.nativeDeadLetter(p, d, reason, failure)
 	return func(ctx context.Context) (string, error) {
-		if timeout := a.cfg.events.sendTimeout; timeout > 0 {
+		if timeout := a.cfg.events.deadLetterSendTimeout; timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, timeout)
 			defer cancel()

@@ -157,17 +157,13 @@ func (r *sagaRelay) inFlightSagas() []string {
 
 // dispatchSaga sends the pending entries of one saga under its lease, in seq order. It stops at
 // the first entry that has to wait for a retry; the saga's later entries wait with it, other
-// sagas do not.
+// sagas do not. The lease is claimed and renewed for sagaLease: before each entry, and while a
+// command's send runs (see keepLease), so another instance never takes the saga over while this
+// one's call may still run, and a crashed instance holds it for one lease at most.
 func (r *sagaRelay) dispatchSaga(ctx context.Context, sagaID string) {
-	settings := r.app.cfg.events
 	store := r.app.cfg.store
 	now := r.app.now()
-	lease := settings.sagaLease
-	if settings.sagaSendTimeout > 0 {
-		// A send may take up to its bound, plus the guard a hub call waits out; the lease covers
-		// it, so another instance cannot send the same saga while this one's call may still run.
-		lease = settings.sagaSendTimeout + sagaHubGuard + settings.sagaLease
-	}
+	lease := r.app.cfg.events.sagaLease
 	claimed, err := store.Sagas().Dispatch.ClaimLease(ctx, sagaID, r.owner, now, now.Add(lease))
 	if err != nil || !claimed {
 		return
@@ -195,6 +191,8 @@ func (r *sagaRelay) dispatchSaga(ctx context.Context, sagaID string) {
 		if renewed, err := store.Sagas().Dispatch.RenewLease(ctx, sagaID, r.owner, r.app.now().Add(lease)); err != nil || !renewed {
 			if err != nil {
 				r.app.log.Warn("could not renew a saga's dispatch lease", "saga", sagaID, "error", err)
+			} else {
+				r.app.log.Warn("lost a saga's dispatch lease while dispatching", "saga", sagaID)
 			}
 			return
 		}
@@ -306,7 +304,9 @@ func (r *sagaRelay) dispatchCommand(ctx context.Context, entry SagaDispatch) boo
 		idempotencyKeyHeader: entry.ID,
 		"saga-id":            entry.SagaID,
 	}
+	stopKeeping := r.keepLease(ctx, entry.SagaID)
 	err := sendSagaCommand(sendCtx, app, entry, headers, versions, wait, bound)
+	stopKeeping()
 	if err == nil {
 		if err := app.cfg.store.Sagas().Dispatch.MarkDispatched(ctx, entry.ID, app.now()); err != nil {
 			app.log.Warn("could not mark a saga command dispatched", "saga", entry.SagaID, "entry", entry.ID, "error", err)
@@ -332,6 +332,48 @@ func (r *sagaRelay) dispatchCommand(ctx context.Context, entry SagaDispatch) boo
 		return false
 	}
 	return r.fail(ctx, entry, reason, message, entry.Attempts)
+}
+
+// minLeaseRenewal is the shortest period between two renewals of a saga's lease during a send.
+const minLeaseRenewal = 10 * time.Millisecond
+
+// keepLease renews the dispatch lease of sagaID every third of the lease (every 10 ms at the
+// least) until the returned stop is called, so the lease never runs out under a command's send
+// that is still running. stop waits for the renewals to end. A lost lease is logged once; a
+// failed renewal is tried again at the next beat.
+func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) {
+	lease := r.app.cfg.events.sagaLease
+	period := max(lease/3, minLeaseRenewal)
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		lost := false
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			write, cancel := r.app.storeCall(ctx)
+			renewed, err := r.app.cfg.store.Sagas().Dispatch.RenewLease(write, sagaID, r.owner, r.app.now().Add(lease))
+			cancel()
+			switch {
+			case err != nil:
+				r.app.log.Debug("could not renew a saga's dispatch lease during a send", "saga", sagaID, "error", err)
+			case !renewed && !lost:
+				lost = true
+				r.app.log.Warn("lost a saga's dispatch lease while a send was running", "saga", sagaID)
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-ended
+	}
 }
 
 // sagaHubGuard is how long past its own bound a call through the hub is waited out: the hub's
@@ -378,7 +420,7 @@ func sendSagaCommand(ctx context.Context, app *App, entry SagaDispatch, headers 
 func (r *sagaRelay) fail(ctx context.Context, entry SagaDispatch, reason FailureReason, message string, attempts int) bool {
 	app := r.app
 	now := app.now()
-	// The notice is reserved for this relay for one lease (Kotlin's markFailed), so another
+	// The notice is reserved for this relay for one lease (in the same MarkFailed), so another
 	// instance does not claim it while it is being delivered here; a failed delivery moves it to
 	// its retry time.
 	noticeAt := now.Add(app.cfg.events.sagaLease)
@@ -436,7 +478,11 @@ func classifySagaSend(err error) (sagaSendKind, FailureReason, string) {
 			return sagaSendPermanent, FailureDenied, protocol.Message
 		case CodeInvalidRequest:
 			return sagaSendPermanent, FailureInvalid, protocol.Message
-		case CodeHandlerError:
+		case CodeCancelled:
+			return sagaSendPermanent, FailureFailed, protocol.Message
+		default:
+			// HANDLER_ERROR, and a code the library does not know, which reads as one: FAILED
+			// unless the details carry one of the external-adapter markers.
 			switch strings.TrimSpace(string(protocol.Details)) {
 			case `{"snodra":"retryable"}`:
 				return sagaSendTransient, FailureExhausted, protocol.Message
@@ -445,8 +491,6 @@ func classifySagaSend(err error) (sagaSendKind, FailureReason, string) {
 			default:
 				return sagaSendPermanent, FailureFailed, protocol.Message
 			}
-		case CodeCancelled:
-			return sagaSendPermanent, FailureFailed, protocol.Message
 		}
 	}
 	return sagaSendTransient, FailureExhausted, err.Error()

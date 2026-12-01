@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -785,5 +786,99 @@ func TestConsumerEnabledFalseReadsNothing(t *testing.T) {
 	is(t, calls.Load(), int64(0))
 	if markers := store.processed.recorded(); len(markers) != 0 {
 		t.Fatalf("a disabled consumer recorded markers: %v", markers)
+	}
+}
+
+// downSagaMarkers is a saga marker port that fails every read of one event's marker, as a
+// message store that is down for that saga stage: the stage can neither apply nor park it.
+type downSagaMarkers struct {
+	SagaMarkerStore
+	event string
+	reads atomic.Int64
+}
+
+func (m *downSagaMarkers) Exists(ctx context.Context, id string) (bool, error) {
+	if strings.HasSuffix(id, ":"+m.event) {
+		m.reads.Add(1)
+		return false, errors.New("the saga store is down")
+	}
+	return m.SagaMarkerStore.Exists(ctx, id)
+}
+
+type downSagaStore struct {
+	*MemoryMessageStore
+	sagas SagaStores
+}
+
+func (s *downSagaStore) Sagas() SagaStores { return s.sagas }
+
+// A record whose saga stage keeps failing (its store cannot apply or park the event) is given up
+// after the consumer's attempts: logged at error, counted failed, acknowledged without a dead
+// letter, and the next record goes on. Stage 1, when the processor has handlers, ran once.
+func TestAFailingSagaStageIsGivenUpAfterTheConsumersAttempts(t *testing.T) {
+	for _, withHandler := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sagas only", true: "after stage 1"}[withHandler], func(t *testing.T) {
+			base := NewMemoryMessageStore()
+			store := &downSagaStore{MemoryMessageStore: base, sagas: base.Sagas()}
+			markers := &downSagaMarkers{SagaMarkerStore: store.sagas.Markers, event: "bad-1"}
+			store.sagas.Markers = markers
+			events := NewMemoryEventStore()
+			observer := &ackObserver{EventStore: events}
+			logs := &logRecorder{}
+			rec := &recorder{}
+			settings := consumerSettings()
+			settings.consumerTries = 3
+			settings.sagaAttempts = 1 // one attempt of the saga, then its park: two marker reads per stage
+			app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings),
+				Logger(slog.New(logs)), Telemetry(rec), OutboxEnabled(false))
+			var stageOne atomic.Int64
+			if withHandler {
+				if err := HandleEvent(app, func(ctx context.Context, _ OrderPlaced) error {
+					if info, _ := MessageFrom(ctx); info.ID == "bad-1" {
+						stageOne.Add(1)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+				d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+					func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := app.Start(context.Background()); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			publishTestEvent(t, events, "bad-1", "orders.OrderPlaced", nil, nil)
+			publishTestEvent(t, events, "good-1", "orders.OrderPlaced", nil, nil)
+			waitUntil(t, "both acknowledgements", func() bool { return observer.count() >= 2 })
+			waitUntil(t, "the good record's saga", func() bool {
+				live, err := base.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "good-1")
+				return err == nil && len(live) == 1
+			})
+			time.Sleep(20 * time.Millisecond) // nothing more may run for the bad record
+			is(t, markers.reads.Load(), int64(2*settings.consumerTries))
+			if withHandler {
+				is(t, stageOne.Load(), int64(1))
+			}
+			if letters, err := base.DeadLetters().List(context.Background(), DefaultProcessor, 0); err != nil || len(letters) != 0 {
+				t.Fatalf("a failing saga stage left letters: %v, %v", letters, err)
+			}
+			if logs.count(slog.LevelError, "an event's saga stage failed on every attempt; skipping the event") != 1 {
+				t.Fatal("the give-up was not logged once at error")
+			}
+			_, consumed, _ := rec.events()
+			counts := map[string]int{}
+			for _, c := range consumed {
+				if c.processor == DefaultProcessor && c.typ == "orders.OrderPlaced" {
+					counts[c.outcome]++
+				}
+			}
+			if counts[consumedFailed] != 1 || counts[consumedHandled] != 1 || len(counts) != 2 {
+				t.Fatalf("the consumed counts: %v, want one failed and one handled", counts)
+			}
+		})
 	}
 }

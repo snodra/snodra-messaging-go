@@ -377,3 +377,80 @@ func TestRelaySendTimeoutIsAFailedSend(t *testing.T) {
 		t.Fatalf("got %q, want it to name the timeout", err)
 	}
 }
+
+// A publish the event store answers as unsupported counts an attempt and is retried like any
+// other failure; it is given up only after the attempts.
+func TestAnUnsupportedPublishIsRetriedLikeAnyFailure(t *testing.T) {
+	store := NewMemoryMessageStore()
+	settings := relaySettings()
+	settings.outboxAttempts = 3
+	appendRelayEntry(t, store, "a", "k", 0, time.Unix(1_800_000_000, 0))
+	events := newRecordingEvents()
+	events.failing("a", ErrUnsupported)
+	relay := testRelay(t, store, events, settings, nil)
+	for attempt := 1; attempt < settings.outboxAttempts; attempt++ {
+		sent, retriable := relay.relayOnce(context.Background())
+		is(t, sent, 0)
+		is(t, retriable, true)
+		if pending, err := store.Outbox().Pending(context.Background()); err != nil || pending != 1 {
+			t.Fatalf("attempt %d: pending %d, %v", attempt, pending, err)
+		}
+	}
+	// The last attempt gives it up.
+	_, retriable := relay.relayOnce(context.Background())
+	is(t, retriable, false)
+	is(t, len(events.events()), settings.outboxAttempts)
+	if pending, err := store.Outbox().Pending(context.Background()); err != nil || pending != 0 {
+		t.Fatalf("pending after the last attempt: %d, %v", pending, err)
+	}
+}
+
+// deadlineEvents is an event store with native dead letters that records the deadline of each
+// publish's context.
+type deadlineEvents struct {
+	*MemoryEventStore
+	mu        sync.Mutex
+	deadlines []time.Duration
+}
+
+func (e *deadlineEvents) Capabilities() []Capability {
+	return append([]Capability{CapabilityNativeDeadLetter}, e.MemoryEventStore.Capabilities()...)
+}
+
+func (e *deadlineEvents) Publish(ctx context.Context, event OutgoingEvent) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		e.mu.Lock()
+		e.deadlines = append(e.deadlines, time.Until(deadline))
+		e.mu.Unlock()
+	}
+	return e.MemoryEventStore.Publish(ctx, event)
+}
+
+// A record published to the dead-letter source waits at most 30 s for the event store, apart
+// from the outbox relay's own send timeout.
+func TestTheDeadLetterPublishTimeoutIs30Seconds(t *testing.T) {
+	events := &deadlineEvents{MemoryEventStore: NewMemoryEventStore()}
+	settings := defaultEventSettings()
+	settings.deadLetterMode = DeadLetterModeEventStore
+	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), withEventSettings(settings),
+		OutboxEnabled(false))
+	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	app.freezeTypes()
+	p := app.processors[0]
+	delivery := Delivery{Segment: "0", Position: "7",
+		Headers: map[string]string{HeaderID: "e-1", HeaderType: "orders.OrderPlaced"},
+		Payload: []byte(`{"orderId":"o-1"}`)}
+	work := app.publishDeadLetterWork(p, delivery, DeadLetterHandlerFailed, DeadLetterError{Type: "x", Message: "y"})
+	outcome, err := work(context.Background())
+	if err != nil || outcome != consumedParked {
+		t.Fatalf("the dead-letter publish: %q, %v", outcome, err)
+	}
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	if len(events.deadlines) != 1 {
+		t.Fatalf("the publish had no deadline: %v", events.deadlines)
+	}
+	within(t, events.deadlines[0], 29*time.Second, 30*time.Second)
+}

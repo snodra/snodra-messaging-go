@@ -491,9 +491,11 @@ settled; where an entry is settled its behaviour is the specification. The code 
   and `backOffMs = 1000` at
   `snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/events/EventConsumer.kt:98`;
   Rust `consumer_max_attempts: 5` at `snodra-messaging-rs/src/config.rs:259` and a 1 s backoff at
-  `snodra-messaging-rs/src/app.rs:1026`).
+  `snodra-messaging-rs/src/app.rs:1026`). The saga stage of the `default` processor gets the same attempts and wait
+  (`runSagaStage` in `consumer.go`); a stage that fails all of them (its store can neither apply nor park the event) is
+  logged at error and the record acknowledged and counted `failed`, never parked: stage 1 has nothing to retry.
 - **Question:** settled by the level-2 gate: the specification should name the five attempts, the one-second wait and
-  the mode-specific outcome above.
+  the mode-specific outcome above, and what a saga stage that fails every attempt does.
 
 ### SG-34: a malformed record at level 2 and level 3
 

@@ -73,7 +73,10 @@ type eventSettings struct {
 	deadLetterMode string
 	// deadLetterRetention is how long a letter stays before its key unblocks ("collection").
 	deadLetterRetention time.Duration
-	storeInitSchema     bool // App.Start prepares the message store's schema
+	// deadLetterSendTimeout is the longest one publish to the dead-letter source may take
+	// ("event-store").
+	deadLetterSendTimeout time.Duration
+	storeInitSchema       bool // App.Start prepares the message store's schema
 	// sleep waits d or until ctx ends; false when ctx ended. It is sleepCtx, and a test replaces
 	// it to record the re-subscribe waits without waiting.
 	sleep func(ctx context.Context, d time.Duration) bool
@@ -82,38 +85,39 @@ type eventSettings struct {
 // defaultEventSettings are the shipped defaults, the values FromEnv documents.
 func defaultEventSettings() eventSettings {
 	return eventSettings{
-		source:              DefaultEventsSource,
-		outboxEnabled:       true,
-		consumerEnabled:     true,
-		poll:                200 * time.Millisecond,
-		batch:               100,
-		outboxAttempts:      10,
-		lease:               120 * time.Second,
-		sendTimeout:         outboxSendTimeout,
-		consumerTries:       5,
-		consumerBackoff:     time.Second,
-		sagaAttempts:        5,
-		sagaHandlerAttempts: 2,
-		sagaHandlerPause:    50 * time.Millisecond,
-		sagaInitialBackoff:  200 * time.Millisecond,
-		sagaMaxBackoff:      5 * time.Second,
-		sagaPoll:            500 * time.Millisecond,
-		sagaLease:           30 * time.Second,
-		sagaSendTimeout:     time.Minute,
-		sagaDispatchTries:   10,
-		sagaDispatchWait:    time.Second,
-		sagaDispatchMax:     5 * time.Minute,
-		sagaBatch:           100,
-		sagaParallelism:     4,
-		deadlinePoll:        time.Second,
-		deadlineLease:       30 * time.Second,
-		externalLease:       externalCallLease,
-		resubscribeMin:      time.Second,
-		resubscribeMax:      30 * time.Second,
-		deadLetterMode:      DeadLetterModeCollection,
-		deadLetterRetention: 30 * 24 * time.Hour,
-		storeInitSchema:     true,
-		sleep:               sleepCtx,
+		source:                DefaultEventsSource,
+		outboxEnabled:         true,
+		consumerEnabled:       true,
+		poll:                  200 * time.Millisecond,
+		batch:                 100,
+		outboxAttempts:        10,
+		lease:                 120 * time.Second,
+		sendTimeout:           outboxSendTimeout,
+		deadLetterSendTimeout: deadLetterSendTimeout,
+		consumerTries:         5,
+		consumerBackoff:       time.Second,
+		sagaAttempts:          5,
+		sagaHandlerAttempts:   2,
+		sagaHandlerPause:      50 * time.Millisecond,
+		sagaInitialBackoff:    200 * time.Millisecond,
+		sagaMaxBackoff:        5 * time.Second,
+		sagaPoll:              500 * time.Millisecond,
+		sagaLease:             30 * time.Second,
+		sagaSendTimeout:       time.Minute,
+		sagaDispatchTries:     10,
+		sagaDispatchWait:      time.Second,
+		sagaDispatchMax:       5 * time.Minute,
+		sagaBatch:             100,
+		sagaParallelism:       4,
+		deadlinePoll:          time.Second,
+		deadlineLease:         30 * time.Second,
+		externalLease:         externalCallLease,
+		resubscribeMin:        time.Second,
+		resubscribeMax:        30 * time.Second,
+		deadLetterMode:        DeadLetterModeCollection,
+		deadLetterRetention:   30 * 24 * time.Hour,
+		storeInitSchema:       true,
+		sleep:                 sleepCtx,
 	}
 }
 

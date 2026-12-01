@@ -27,10 +27,10 @@ const outboxSendTimeout = 45 * time.Second
 //
 //   - A batch is claimed in (CreatedAt, Seq) order and sent one entry after the other, so order
 //     per key holds for what one instance publishes while one relay sends.
-//   - A rejected event is given up at once; a failed one counts an attempt and ends the batch, so
-//     the next claim retries it before the later entries. The wait before that retry is the poll
-//     interval (a committed append may wake the relay sooner, which is harmless: the failed entry
-//     still comes first).
+//   - A rejected or invalid event is given up at once; any other failure (ErrUnsupported
+//     included) counts an attempt and ends the batch, so the next claim retries it before the
+//     later entries. The wait before that retry is the poll interval (a committed append may wake
+//     the relay sooner, which is harmless: the failed entry still comes first).
 //   - The relay publishes, then marks sent. A crash between the two leaves the entry pending:
 //     after the lease it is claimed again and published again, and consumers skip the duplicate
 //     by its processed-event marker. Nothing is lost.
@@ -268,7 +268,8 @@ func (r *outboxRelay) outgoing(entry OutboxEntry) OutgoingEvent {
 }
 
 // retriableSend reports whether another publish of an event may succeed: not after the event store
-// rejected it for good or found it invalid.
+// rejected it for good or found it invalid. Any other failure, an unsupported operation included,
+// is retried within the attempts.
 func retriableSend(err error) bool {
-	return !errors.Is(err, ErrRejected) && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported)
+	return !errors.Is(err, ErrRejected) && !errors.Is(err, ErrInvalid)
 }
