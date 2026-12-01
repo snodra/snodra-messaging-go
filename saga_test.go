@@ -2222,3 +2222,74 @@ func TestAnEventThatMatchesNoInstanceIsNotParked(t *testing.T) {
 		t.Fatalf("the unmatched event was parked: %+v, %v", failure, err)
 	}
 }
+
+// A ForceNew start handler of one event type is not asked about another type's event: an event of
+// that other type that reaches a live instance is handled, and nothing is parked.
+func TestAForceNewStartHandlerIgnoresAnotherEventType(t *testing.T) {
+	app, store, _ := sagaTestApp(t)
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, _ *SagaContext, state *sagaState, _ OrderPlaced) error {
+				state.Orders++
+				return nil
+			}).ForceNew())
+		d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
+			func(_ context.Context, _ *SagaContext, state *sagaState, _ confirmed) error {
+				state.Step = "confirmed"
+				return nil
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	for _, msg := range []sagaMessage{{id: "e-1", typeName: "orders.OrderPlaced"}, {id: "e-2", typeName: "conformance.Confirmed"}} {
+		if _, err := app.sagaRuntime.process(context.Background(), msg, []byte(`{"orderId":"o-1"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if failure, err := store.Sagas().Failures.Find(context.Background(), "orders:e-2"); err != nil || failure != nil {
+		t.Fatalf("the event was parked: %+v, %v", failure, err)
+	}
+	live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live: %+v, %v", live, err)
+	}
+	if state, _ := sagaStateOf(t, store, live[0].ID); state.Orders != 1 || state.Step != "confirmed" {
+		t.Fatalf("the saga: %+v", state)
+	}
+}
+
+// With start handlers on two event types, an event of the second-registered type starts an
+// instance: the first type's start handler is not asked about it.
+func TestTheSecondStartEventTypeStartsAnInstance(t *testing.T) {
+	app, store, _ := sagaTestApp(t)
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, _ *SagaContext, state *sagaState, _ OrderPlaced) error {
+				state.Step = "placed"
+				return nil
+			}))
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderShipped) string { return e.OrderID }),
+			func(_ context.Context, _ *SagaContext, state *sagaState, _ OrderShipped) error {
+				state.Step = "shipped"
+				return nil
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderShipped"},
+		[]byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if failure, err := store.Sagas().Failures.Find(context.Background(), "orders:e-1"); err != nil || failure != nil {
+		t.Fatalf("the event was parked: %+v, %v", failure, err)
+	}
+	live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live: %+v, %v", live, err)
+	}
+	if state, _ := sagaStateOf(t, store, live[0].ID); state.Step != "shipped" {
+		t.Fatalf("the saga: %+v", state)
+	}
+}

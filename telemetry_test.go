@@ -1179,8 +1179,8 @@ func TestEachSagaEventOutcomeIsCounted(t *testing.T) {
 	}, "|"))
 }
 
-// L4-DEADLINES: a deadline whose handler ran is counted under its name, once; a deadline of an
-// ended saga is cancelled, not fired.
+// L4-DEADLINES: a deadline whose handler ran is counted under its name, once; the deadlines of a
+// saga an event ended before they were due never fire and count nothing.
 func TestAFiredDeadlineIsCounted(t *testing.T) {
 	store := NewMemoryMessageStore()
 	app, rec := sagaTelemetryApp(t, store, func(app *App) {
@@ -1201,9 +1201,16 @@ func TestAFiredDeadlineIsCounted(t *testing.T) {
 				state.Step = "reminded"
 				return nil
 			}))
+			d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
+				func(_ context.Context, saga *SagaContext, _ *sagaState, _ confirmed) error {
+					saga.End()
+					return nil
+				}))
 		}), nil)
 	})
 	processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`)
+	processSaga(t, app, "e-2", "orders.OrderPlaced", `{"orderId":"o-2"}`)
+	processSaga(t, app, "e-3", "conformance.Confirmed", `{"orderId":"o-2"}`) // o-2 ends before its deadlines fire
 	scheduler := newDeadlineScheduler(app)
 	scheduler.poll(context.Background())
 	scheduler.poll(context.Background()) // nothing is due any more
@@ -1214,7 +1221,7 @@ func TestAFiredDeadlineIsCounted(t *testing.T) {
 		}
 	}
 	slices.Sort(fired)
-	is(t, strings.Join(fired, "|"), "fired reminder|fired timeout")
+	is(t, strings.Join(fired, "|"), "fired reminder|fired timeout") // o-1's only, not o-2's
 }
 
 // L4-ADAPTER: every outcome of an idempotent call is counted under the handler (the command
