@@ -881,8 +881,13 @@ func TestAFailingSagaStageIsGivenUpAfterTheConsumersAttempts(t *testing.T) {
 			if err := app.Start(context.Background()); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			publishTestEvent(t, events, "good-1", "orders.OrderPlaced", nil, nil)
+			if c.behind {
+				// The earlier letter's record, at position 0 of the only segment, of a type the
+				// processor does not handle: the bad record comes after it.
+				publishTestEvent(t, events, "earlier-0", "orders.Unhandled", nil, nil)
+			}
 			publishTestEvent(t, events, "bad-1", "orders.OrderPlaced", badKey, nil)
+			publishTestEvent(t, events, "good-1", "orders.OrderPlaced", nil, nil)
 			waitUntil(t, "both acknowledgements", func() bool { return observer.count() >= 2 })
 			waitUntil(t, "the good record's saga", func() bool {
 				live, err := base.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "good-1")
