@@ -49,6 +49,9 @@ type timings struct {
 	controlPoll time.Duration
 	// deadLetterSample is how often the processors' dead-letter counts are sampled.
 	deadLetterSample time.Duration
+	// metricsSample is how often, at most, the outbox relay counts the outbox and the processor
+	// gauges are sampled for the telemetry (only with an Instrumentation).
+	metricsSample time.Duration
 	// failingWindow is how long an exhausted record keeps a processor FAILING.
 	failingWindow time.Duration
 	// resetExecuteLimit is how long one reset's execute may run before its lease is treated as
@@ -167,6 +170,7 @@ func defaultTimings() timings {
 		statusInterval:     5 * time.Second,
 		controlPoll:        5 * time.Second,
 		deadLetterSample:   30 * time.Second,
+		metricsSample:      5 * time.Second,
 		failingWindow:      60 * time.Second,
 		resetExecuteLimit:  120 * time.Second,
 		resetStopLimit:     30 * time.Second,

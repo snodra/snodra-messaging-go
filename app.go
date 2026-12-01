@@ -103,6 +103,11 @@ type App struct {
 	certMu      sync.Mutex
 	certSeen    map[string]struct{} // the client certificates any hub presented, for the rotation count
 
+	// outboxCount is the relay's last count of the outbox, and processorGauges the processors'
+	// last sample, for the gauges (only with an Instrumentation).
+	outboxCount     outboxCount
+	processorGauges atomic.Pointer[[]ProcessorGauges]
+
 	drainMu    sync.Mutex
 	drainUntil time.Time // when the shutdown's handler drain ends; zero before it
 
@@ -457,6 +462,9 @@ func (a *App) startBackground() {
 			a.control.start(a.bgCtx)
 			a.background("the processor control poller", a.pollProcessorControl)
 			a.background("the dead-letter sampler", a.deadLetterSampler)
+			if a.tel.enabled() {
+				a.background("the processor gauges sampler", a.processorGaugesSampler)
+			}
 		}
 		if settings.outboxEnabled {
 			relay := newOutboxRelay(a)
@@ -570,6 +578,10 @@ func (a *App) gauges() Gauges {
 	a.mu.Unlock()
 	if p != nil {
 		g.ConnectedHubs = int64(len(p.live()))
+	}
+	a.outboxCount.gauges(&g, a.now())
+	if processors := a.processorGauges.Load(); processors != nil {
+		g.Processors = *processors
 	}
 	return g
 }

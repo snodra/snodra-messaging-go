@@ -14,7 +14,8 @@ import (
 )
 
 // Instrumentation is where the library reports what it does: request timings, token fetches,
-// certificate rotations, credential refreshes, two gauges and the handling of a request, for
+// certificate rotations, credential refreshes, the outbox relay's sends, the records its event
+// processors consume and their handling times, the gauges and the handling of a request, for
 // metrics and traces. The default is [NopInstrumentation]; the observability module of this repository
 // implements it on OpenTelemetry (see [Telemetry]).
 //
@@ -54,9 +55,27 @@ type Instrumentation interface {
 	// once when the handler is done, with its error (nil on success).
 	StartHandling(ctx context.Context, h Handling) (context.Context, func(err error))
 	// Inject lets the implementation put the trace context of ctx on the headers of a request
-	// about to be sent: it may set "traceparent" and "tracestate" in headers. Any other key,
-	// and a "traceparent" that is not a valid W3C one, is ignored.
+	// about to be sent, or of an event being published: it may set "traceparent" and
+	// "tracestate" in headers. Any other key, and a "traceparent" that is not a valid W3C one, is
+	// ignored.
 	Inject(ctx context.Context, headers map[string]string)
+	// OutboxPublished records one send attempt of the outbox relay: outcome is "ok" when the
+	// event store took the event, else "failed" (a failure retried later, an event given up, a
+	// send cut by the shutdown).
+	OutboxPublished(outcome string)
+	// EventConsumed records the final outcome of one record in one event processor, once per
+	// record and processor (a record left for a redelivery records nothing until then).
+	// eventType is the record's type when the processor handles it, else "other" (also for a
+	// record without a type). outcome is "handled" (its stage 1 ran, or only the sagas of the
+	// default processor), "duplicate" (its stage-1 marker or its own dead letter existed),
+	// "skipped" (a type the processor does not handle, or another version of one it does),
+	// "failed" (given up without a dead letter: mode log, or a store without dead letters) or
+	// "parked" (taken by the dead letters: mode collection or event-store).
+	EventConsumed(processor, eventType, outcome string)
+	// EventHandled records one stage-1 attempt of a processor for a delivered record (its
+	// transaction, marker and handlers), whether the handlers ran, failed or found the marker;
+	// eventType is a type the processor handles.
+	EventHandled(processor, eventType string, took time.Duration)
 }
 
 // A GaugesStopper is an Instrumentation that wants to know when the gauges it was given by
@@ -66,13 +85,42 @@ type GaugesStopper interface {
 	StopObservingGauges()
 }
 
-// Gauges are the library's gauges at one moment.
+// Gauges are the library's gauges at one moment. The outbox and processor values are sampled in
+// the background (the outbox by the relay after a poll, the processors from the status the
+// instance reports), at most every few seconds, so reading them never waits for a store.
+// Processors and the maps in it are shared: an implementation only reads them.
 type Gauges struct {
 	// HandlersInFlight is the requests from the hubs whose handler runs now (or waits for a
 	// handler slot).
 	HandlersInFlight int64
 	// ConnectedHubs is the hubs with an acknowledged stream.
 	ConnectedHubs int64
+	// OutboxSampled is true once this instance's outbox relay has counted the outbox; until
+	// then (and in an instance without a relay) OutboxPending and OutboxOldestAge mean nothing.
+	OutboxSampled bool
+	// OutboxPending is the outbox entries neither sent nor given up, held by any instance, at
+	// the relay's last count.
+	OutboxPending int64
+	// OutboxOldestAge is the age now of the oldest of those entries at the relay's last count;
+	// 0 when none was pending.
+	OutboxOldestAge time.Duration
+	// Processors has one entry per event processor this instance started.
+	Processors []ProcessorGauges
+}
+
+// ProcessorGauges are one event processor's gauges, from the status the instance reports to the
+// hubs.
+type ProcessorGauges struct {
+	// Processor is the processor's name ("default", or the InProcessor name).
+	Processor string
+	// State is "starting", "running", "paused", "failing" or "stopped".
+	State string
+	// Lag is the records behind the head of every segment assigned to this instance, -1 when
+	// that lag is unknown.
+	Lag map[string]int64
+	// DeadLetters is the processor's dead letters as last counted (mode collection; 0 in the
+	// other modes).
+	DeadLetters int64
 }
 
 // Handling describes a request a handler is about to handle.
@@ -99,7 +147,10 @@ func (NopInstrumentation) ObserveGauges(func() Gauges)                       {}
 func (NopInstrumentation) StartHandling(ctx context.Context, _ Handling) (context.Context, func(error)) {
 	return ctx, func(error) {}
 }
-func (NopInstrumentation) Inject(context.Context, map[string]string) {}
+func (NopInstrumentation) Inject(context.Context, map[string]string)  {}
+func (NopInstrumentation) OutboxPublished(string)                     {}
+func (NopInstrumentation) EventConsumed(string, string, string)       {}
+func (NopInstrumentation) EventHandled(string, string, time.Duration) {}
 
 // Telemetry reports what the library does to i, for example the one of the observability module of this
 // repository. See [Instrumentation]. A nil i is the default, [NopInstrumentation].
@@ -283,6 +334,48 @@ func (t *telemetry) inject(ctx context.Context, headers map[string]string) {
 }
 
 const tracestateHeader = "tracestate"
+
+// The outcomes of a consumed record (EventConsumed), and the type label of a record whose type
+// its processor does not handle.
+const (
+	consumedHandled   = "handled"
+	consumedDuplicate = "duplicate"
+	consumedSkipped   = "skipped"
+	consumedFailed    = "failed"
+	consumedParked    = "parked"
+	otherEventType    = "other"
+)
+
+// outboxPublished records one send of the relay that ended with err (nil: the event store took it).
+func (t *telemetry) outboxPublished(err error) {
+	if !t.enabled() {
+		return
+	}
+	outcome := "ok"
+	if err != nil {
+		outcome = "failed"
+	}
+	defer t.guard("OutboxPublished")
+	t.i.OutboxPublished(outcome)
+}
+
+// eventConsumed records the final outcome of one record in processor.
+func (t *telemetry) eventConsumed(processor, eventType, outcome string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("EventConsumed")
+	t.i.EventConsumed(processor, eventType, outcome)
+}
+
+// eventHandled records one stage-1 attempt of processor that began at started (from now).
+func (t *telemetry) eventHandled(processor, eventType string, started time.Time) {
+	if !t.enabled() || started.IsZero() {
+		return
+	}
+	defer t.guard("EventHandled")
+	t.i.EventHandled(processor, eventType, time.Since(started))
+}
 
 // refusedOrCancelled is true for an error that records no call: the caller's own cancellation,
 // and a call its options refused (a reserved header, an invalid option).

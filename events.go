@@ -303,6 +303,9 @@ func Key(key string) PublishOption {
 // into an event. An event published while handling another message carries that message's
 // correlation id and trace context, and the userId of the event being handled. Outside any
 // handling the correlation id is a fresh UUID, the userId is empty and there is no traceparent.
+// With a [Telemetry] instrumentation the trace context is the one its Inject writes, as for a
+// sent request: a span the handling or the application started becomes the event's traceparent
+// (and tracestate), inside a handling or outside one.
 //
 // Publishing needs the message store ([WithStore]) and the event store ([WithEventStore]): the
 // first publish fails naming the missing add-on, since a service that only handles commands cannot
@@ -346,6 +349,10 @@ func Publish[E Message](ctx context.Context, app *App, e E, opts ...PublishOptio
 	now := app.now()
 	id := uuid.New()
 	headers := eventHeaders(ctx)
+	// The trace context is the instrumentation's, as for a sent request: it starts from the
+	// handled message's traceparent and may write its own (a span of the handling, or of the
+	// application).
+	app.tel.inject(ctx, headers)
 	headers[HeaderSchemaVersion] = formatVersion(version)
 	entry := OutboxEntry{
 		ID:        id,

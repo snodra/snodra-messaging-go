@@ -2,6 +2,7 @@ package snodra
 
 import (
 	"context"
+	"math"
 	"sort"
 	"time"
 	"unicode/utf8"
@@ -259,4 +260,59 @@ func (a *App) kickDeadLetterSample() {
 	case a.deadLetterKick <- struct{}{}:
 	default:
 	}
+}
+
+// processorGaugesSampler samples the processors' gauges for the telemetry from the status this
+// instance reports, at once and then every metricsSample, so a gauge read never waits for a
+// subscription or a store. Like a status tick it also asks for fresh dead-letter counts.
+func (a *App) processorGaugesSampler(ctx context.Context) error {
+	interval := max(a.cfg.timings.metricsSample, time.Millisecond)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		gauges := processorGaugesOf(a.processorStatuses())
+		a.processorGauges.Store(&gauges)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// processorGaugesOf are the gauges of the processors in statuses.
+func processorGaugesOf(statuses []*hubpb.ProcessorStatus) []ProcessorGauges {
+	if len(statuses) == 0 {
+		return nil
+	}
+	gauges := make([]ProcessorGauges, 0, len(statuses))
+	for _, s := range statuses {
+		lag := make(map[string]int64, len(s.GetSegments()))
+		for _, segment := range s.GetSegments() {
+			lag[segment.GetSegment()] = max(segment.GetLag(), -1)
+		}
+		gauges = append(gauges, ProcessorGauges{
+			Processor:   s.GetName(),
+			State:       processorStateLabel(s.GetState()),
+			Lag:         lag,
+			DeadLetters: int64(min(s.GetDeadLetters(), uint64(math.MaxInt64))),
+		})
+	}
+	return gauges
+}
+
+// processorStateLabel is the state label of a processor state: "starting", "running", "paused",
+// "failing" or "stopped", as the hub's own processor gauge names them.
+func processorStateLabel(state hubpb.ProcessorState) string {
+	switch state {
+	case hubpb.ProcessorState_PROCESSOR_STARTING:
+		return "starting"
+	case hubpb.ProcessorState_PROCESSOR_RUNNING:
+		return "running"
+	case hubpb.ProcessorState_PROCESSOR_PAUSED:
+		return "paused"
+	case hubpb.ProcessorState_PROCESSOR_FAILING:
+		return "failing"
+	}
+	return "stopped"
 }

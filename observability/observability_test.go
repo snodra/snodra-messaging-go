@@ -2,7 +2,9 @@ package observability_test
 
 import (
 	"context"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -244,4 +246,243 @@ func TestTheGaugeCallbackEndsWithTheApp(t *testing.T) {
 	stopper.StopObservingGauges() // twice is harmless
 	collect(t, reader)
 	is(t, reads, 1) // no longer read, no longer holding the app
+}
+
+// distinct is the key of the attribute set kv.
+func distinct(kv ...string) attribute.Distinct {
+	set := attrs(kv...)
+	return set.Equivalent()
+}
+
+// sumPoints are a counter's points by their attribute set.
+func sumPoints(t *testing.T, m metricdata.Metrics) map[attribute.Distinct]int64 {
+	t.Helper()
+	s, ok := m.Data.(metricdata.Sum[int64])
+	is(t, ok, true)
+	is(t, s.IsMonotonic, true)
+	out := map[attribute.Distinct]int64{}
+	for _, p := range s.DataPoints {
+		out[p.Attributes.Equivalent()] = p.Value
+	}
+	return out
+}
+
+// gaugePoints are an int64 gauge's points by their attribute set.
+func gaugePoints(t *testing.T, m metricdata.Metrics) map[attribute.Distinct]int64 {
+	t.Helper()
+	g, ok := m.Data.(metricdata.Gauge[int64])
+	is(t, ok, true)
+	out := map[attribute.Distinct]int64{}
+	for _, p := range g.DataPoints {
+		out[p.Attributes.Equivalent()] = p.Value
+	}
+	return out
+}
+
+// keys are the attribute keys of every point of m, the same for each.
+func keys(t *testing.T, sets []attribute.Set) string {
+	t.Helper()
+	var first string
+	for i, s := range sets {
+		var names []string
+		for _, kv := range s.ToSlice() {
+			names = append(names, string(kv.Key))
+		}
+		joined := strings.Join(names, ",")
+		if i == 0 {
+			first = joined
+		} else if joined != first {
+			t.Fatalf("attribute keys %s and %s", first, joined)
+		}
+	}
+	return first
+}
+
+func attributeSets(m metricdata.Metrics) []attribute.Set {
+	var sets []attribute.Set
+	switch d := m.Data.(type) {
+	case metricdata.Sum[int64]:
+		for _, p := range d.DataPoints {
+			sets = append(sets, p.Attributes)
+		}
+	case metricdata.Gauge[int64]:
+		for _, p := range d.DataPoints {
+			sets = append(sets, p.Attributes)
+		}
+	case metricdata.Gauge[float64]:
+		for _, p := range d.DataPoints {
+			sets = append(sets, p.Attributes)
+		}
+	case metricdata.Histogram[float64]:
+		for _, p := range d.DataPoints {
+			sets = append(sets, p.Attributes)
+		}
+	}
+	return sets
+}
+
+// eventGauges are gauges with the outbox counted and two processors.
+func eventGauges() snodra.Gauges {
+	return snodra.Gauges{
+		OutboxSampled:   true,
+		OutboxPending:   3,
+		OutboxOldestAge: 90 * time.Second,
+		Processors: []snodra.ProcessorGauges{
+			{Processor: "default", State: "running", Lag: map[string]int64{"0": 5, "1": 0, "2": -1}, DeadLetters: 2},
+			{Processor: "audit", State: "paused", Lag: map[string]int64{}, DeadLetters: 0},
+		},
+	}
+}
+
+func TestEventInstrumentsHaveTheDocumentedNamesUnitsAndAttributes(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	i.OutboxPublished("ok")
+	i.OutboxPublished("ok")
+	i.OutboxPublished("failed")
+	i.EventConsumed("default", "orders.OrderPlaced", "handled")
+	i.EventConsumed("default", "orders.OrderPlaced", "handled")
+	i.EventConsumed("audit", "other", "skipped")
+	i.EventHandled("default", "orders.OrderPlaced", 30*time.Millisecond)
+	i.EventHandled("default", "orders.OrderPlaced", 2*time.Second)
+	i.ObserveGauges(eventGauges)
+	got := collect(t, reader)
+
+	for name, want := range map[string]struct{ unit, keys, description string }{
+		"snodra.outbox.published":       {"", "outcome", "Outbox send attempts by outcome"},
+		"snodra.events.consumed":        {"", "outcome,processor,type", "Records consumed per event processor, by final outcome"},
+		"snodra.event.handler.duration": {"s", "processor,type", "Stage-1 handling time of a consumed record"},
+		"snodra.outbox.pending":         {"", "", "Outbox documents not yet published (and not given up on)"},
+		"snodra.outbox.oldest.age":      {"s", "", "Age of the oldest unpublished outbox document, 0 when none"},
+		"snodra.processor.state":        {"", "processor,state", "1 for the processor's current state"},
+		"snodra.processor.lag":          {"", "processor,segment", "Records behind the head per assigned segment"},
+		"snodra.dead.letters":           {"", "processor", "Dead letters of the processor (mode collection)"},
+	} {
+		m, ok := got[name]
+		if !ok {
+			t.Fatalf("no instrument %s", name)
+		}
+		is(t, m.Unit, want.unit)
+		is(t, m.Description, want.description)
+		is(t, keys(t, attributeSets(m)), want.keys)
+	}
+
+	published := sumPoints(t, got["snodra.outbox.published"])
+	is(t, len(published), 2)
+	is(t, published[distinct("outcome", "ok")], 2)
+	is(t, published[distinct("outcome", "failed")], 1)
+
+	consumed := sumPoints(t, got["snodra.events.consumed"])
+	is(t, len(consumed), 2)
+	is(t, consumed[distinct("processor", "default", "type", "orders.OrderPlaced", "outcome", "handled")], 2)
+	is(t, consumed[distinct("processor", "audit", "type", "other", "outcome", "skipped")], 1)
+
+	h, ok := got["snodra.event.handler.duration"].Data.(metricdata.Histogram[float64])
+	is(t, ok, true)
+	is(t, len(h.DataPoints), 1)
+	p := h.DataPoints[0]
+	is(t, p.Attributes.Equals(&[]attribute.Set{attrs("processor", "default", "type", "orders.OrderPlaced")}[0]), true)
+	is(t, p.Count, uint64(2))
+	is(t, math.Abs(p.Sum-2.03) < 1e-9, true)
+	if !slices.Equal(p.Bounds, []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}) {
+		t.Fatalf("bounds %v", p.Bounds)
+	}
+
+	pending := gaugePoints(t, got["snodra.outbox.pending"])
+	is(t, len(pending), 1)
+	is(t, pending[distinct()], 3)
+	age, ok := got["snodra.outbox.oldest.age"].Data.(metricdata.Gauge[float64])
+	is(t, ok, true)
+	is(t, len(age.DataPoints), 1)
+	is(t, age.DataPoints[0].Value, 90.0)
+
+	lag := gaugePoints(t, got["snodra.processor.lag"])
+	is(t, len(lag), 2) // an unknown lag has no series
+	is(t, lag[distinct("processor", "default", "segment", "0")], 5)
+	is(t, lag[distinct("processor", "default", "segment", "1")], 0)
+
+	letters := gaugePoints(t, got["snodra.dead.letters"])
+	is(t, len(letters), 2)
+	is(t, letters[distinct("processor", "default")], 2)
+	is(t, letters[distinct("processor", "audit")], 0)
+}
+
+func TestProcessorStateIsOneForTheCurrentStateOnly(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	i.ObserveGauges(eventGauges)
+	state := gaugePoints(t, collect(t, reader)["snodra.processor.state"])
+	is(t, len(state), 10) // every state of each processor
+	for _, processor := range []struct{ name, current string }{{"default", "running"}, {"audit", "paused"}} {
+		for _, s := range []string{"starting", "running", "paused", "failing", "stopped"} {
+			want := int64(0)
+			if s == processor.current {
+				want = 1
+			}
+			v, ok := state[distinct("processor", processor.name, "state", s)]
+			is(t, ok, true)
+			is(t, v, want)
+		}
+	}
+}
+
+// A segment that leaves the assignment reads 0 at the next collection, then its series goes away:
+// a series that stopped at its last value would read, next to its new owner's, as a lag nobody
+// has. A segment whose lag becomes unknown has no series at once.
+func TestADepartedSegmentReadsZeroOnceThenGoesAway(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	lags := []map[string]int64{
+		{"0": 5, "1": 7},
+		{"0": 4, "1": -1}, // 1 is still assigned, its lag unknown
+		{"1": 3},          // 0 left
+		{"1": 3},
+	}
+	n := 0
+	i.ObserveGauges(func() snodra.Gauges {
+		g := snodra.Gauges{Processors: []snodra.ProcessorGauges{{Processor: "default", State: "running", Lag: lags[n]}}}
+		n++
+		return g
+	})
+	seg := func(s string) attribute.Distinct { return distinct("processor", "default", "segment", s) }
+	lag := func() map[attribute.Distinct]int64 { return gaugePoints(t, collect(t, reader)["snodra.processor.lag"]) }
+
+	first := lag()
+	is(t, len(first), 2)
+	second := lag()
+	is(t, len(second), 1)
+	is(t, second[seg("0")], 4)
+	third := lag()
+	is(t, len(third), 2)
+	is(t, third[seg("0")], 0) // departed: 0 once
+	is(t, third[seg("1")], 3)
+	fourth := lag()
+	is(t, len(fourth), 1)
+	_, still := fourth[seg("0")]
+	is(t, still, false)
+}
+
+// The outbox gauges, and both outcomes of the send counter at 0, appear once the relay counted the
+// outbox; a service without a relay exports none of them.
+func TestTheOutboxSeriesAppearWithTheRelaysFirstCount(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	sampled := false
+	i.ObserveGauges(func() snodra.Gauges {
+		return snodra.Gauges{OutboxSampled: sampled, OutboxPending: 0}
+	})
+	got := collect(t, reader)
+	for _, name := range []string{"snodra.outbox.pending", "snodra.outbox.oldest.age", "snodra.outbox.published"} {
+		if m, ok := got[name]; ok && len(attributeSets(m)) > 0 {
+			t.Fatalf("%s exported before the relay counted the outbox", name)
+		}
+	}
+	sampled = true
+	got = collect(t, reader)
+	is(t, gaugePoints(t, got["snodra.outbox.pending"])[distinct()], 0)
+	is(t, got["snodra.outbox.oldest.age"].Data.(metricdata.Gauge[float64]).DataPoints[0].Value, 0.0)
+	published := sumPoints(t, got["snodra.outbox.published"])
+	is(t, len(published), 2)
+	is(t, published[distinct("outcome", "ok")], 0)
+	is(t, published[distinct("outcome", "failed")], 0)
 }

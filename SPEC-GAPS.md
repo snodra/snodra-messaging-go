@@ -357,11 +357,16 @@ settled; where an entry is settled its behaviour is the specification. The code 
 - **This library:** emits the instruments `snodra.hub.client.request.duration` (a histogram in seconds with `kind`,
   `type` and `outcome`), the gauges `snodra.hub.client.handlers.in.flight` and `snodra.hub.client.connected.hubs`, and
   the counters `snodra.hub.client.token.fetches` (with `result`), `snodra.hub.client.certificate.rotations` and
-  `snodra.hub.client.credentials.refreshes.sent` (the `observability` module, `observability/observability.go`). The
+  `snodra.hub.client.credentials.refreshes.sent`; for the events, the counters `snodra.outbox.published` (`outcome`)
+  and `snodra.events.consumed` (`processor`, `type`, `outcome`), the histogram `snodra.event.handler.duration`
+  (seconds; `processor`, `type`) and the gauges `snodra.outbox.pending`, `snodra.outbox.oldest.age` (seconds),
+  `snodra.processor.state` (`processor`, `state`), `snodra.processor.lag` (`processor`, `segment`) and
+  `snodra.dead.letters` (`processor`) (the `observability` module, `observability/observability.go`). The
   instrumentation scope is the Go import path of that module, `github.com/snodra/snodra-messaging-go/observability`
   (by Go convention the scope is the instrumenting package's import path); a handled request gets a server span named
-  after its message type, a child of its valid `traceparent`; the three counters are synchronous, exported as monotonic
-  sums with every series at 0 from the start; a call ended by the caller's own deadline (`context.DeadlineExceeded`)
+  after its message type, a child of its valid `traceparent`; the three hub-client counters are synchronous, exported
+  as monotonic sums with every series at 0 from the start (both `snodra.outbox.published` series from the relay's
+  first count of the outbox); a call ended by the caller's own deadline (`context.DeadlineExceeded`)
   is `timeout`. A call the caller cancels records nothing; nor does a call its options refuse (a reserved header, an
   invalid option) or one answered in-process.
 - **Question:** should the specification name the instruments and their labels as part of the library contract, and should

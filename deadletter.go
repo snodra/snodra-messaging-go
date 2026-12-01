@@ -129,18 +129,18 @@ func (a *App) nativeDeadLetter(p *processor, d Delivery, reason DeadLetterReason
 // publishDeadLetterWork is the sink action of a record in the event-store mode: publish it to
 // the dead-letter source, once. A redelivery after a failure runs it again; the record stays
 // unacknowledged until the event store took it.
-func (a *App) publishDeadLetterWork(p *processor, d Delivery, reason DeadLetterReason, failure DeadLetterError) func(context.Context) error {
+func (a *App) publishDeadLetterWork(p *processor, d Delivery, reason DeadLetterReason, failure DeadLetterError) sinkWork {
 	event := a.nativeDeadLetter(p, d, reason, failure)
-	return func(ctx context.Context) error {
+	return func(ctx context.Context) (string, error) {
 		if timeout := a.cfg.events.sendTimeout; timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, timeout)
 			defer cancel()
 		}
 		if err := a.cfg.eventStore.Publish(ctx, event); err != nil {
-			return fmt.Errorf("publishing a record to the dead-letter source %s: %w", event.Source, err)
+			return "", fmt.Errorf("publishing a record to the dead-letter source %s: %w", event.Source, err)
 		}
-		return nil
+		return consumedParked, nil
 	}
 }
 

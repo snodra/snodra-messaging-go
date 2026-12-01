@@ -2,7 +2,9 @@ package observability
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -28,7 +30,18 @@ const (
 	tokenFetches         = "snodra.hub.client.token.fetches"
 	certificateRotations = "snodra.hub.client.certificate.rotations"
 	credentialsRefreshes = "snodra.hub.client.credentials.refreshes.sent"
+	outboxPublished      = "snodra.outbox.published"
+	outboxPending        = "snodra.outbox.pending"
+	outboxOldestAge      = "snodra.outbox.oldest.age"
+	eventsConsumed       = "snodra.events.consumed"
+	eventHandlerDuration = "snodra.event.handler.duration"
+	processorState       = "snodra.processor.state"
+	processorLag         = "snodra.processor.lag"
+	deadLetters          = "snodra.dead.letters"
 )
+
+// processorStates are the values of the state attribute of snodra.processor.state.
+var processorStates = []string{"starting", "running", "paused", "failing", "stopped"}
 
 // durationBoundaries are the bucket boundaries of the request duration, in seconds: the hub's.
 var durationBoundaries = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
@@ -75,7 +88,20 @@ type instrumentation struct {
 	tokens    metric.Int64Counter
 	rotations metric.Int64Counter
 	refreshes metric.Int64Counter
+	published metric.Int64Counter
+	consumed  metric.Int64Counter
+	handled   metric.Float64Histogram
+
+	outboxZeroed atomic.Bool // both outcomes of snodra.outbox.published exist, at 0 or more
+
+	lagMu sync.Mutex
+	// assigned are the segments of the last read, by processor; a segment that left since reads 0
+	// at the next collection.
+	assigned map[lagKey]struct{}
 }
+
+// lagKey names one segment of one processor.
+type lagKey struct{ processor, segment string }
 
 // New is the Instrumentation to pass to snodra.Telemetry; one Instrumentation serves one App (the
 // gauges it observes are that App's). By default it uses the global meter provider, tracer
@@ -85,7 +111,9 @@ type instrumentation struct {
 // that off, pass WithPropagator(propagation.NewCompositeTextMapPropagator()), which is used as
 // given.
 //
-// Every counter series the library can report exists at 0 from the start, so a rate or increase sees the first event.
+// The hub-client counter series exist at 0 from the start, and both outcomes of
+// snodra.outbox.published from the relay's first count of the outbox, so a rate or increase sees
+// the first event. A snodra.events.consumed series starts with its first record.
 func New(opts ...Option) snodra.Instrumentation {
 	var o options
 	for _, opt := range opts {
@@ -116,6 +144,14 @@ func New(opts ...Option) snodra.Instrumentation {
 		metric.WithDescription("Client certificate pairs adopted from the files"))
 	i.refreshes, _ = i.meter.Int64Counter(credentialsRefreshes,
 		metric.WithDescription("ClientMessage.credentials written to the hubs"))
+	i.published, _ = i.meter.Int64Counter(outboxPublished,
+		metric.WithDescription("Outbox send attempts by outcome"))
+	i.consumed, _ = i.meter.Int64Counter(eventsConsumed,
+		metric.WithDescription("Records consumed per event processor, by final outcome"))
+	i.handled, _ = i.meter.Float64Histogram(eventHandlerDuration,
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(durationBoundaries...),
+		metric.WithDescription("Stage-1 handling time of a consumed record"))
 	ctx := context.Background()
 	for _, result := range []string{"ok", "http_error", "oauth_error", "io_error", "bad_response"} {
 		i.tokens.Add(ctx, 0, metric.WithAttributeSet(attribute.NewSet(attribute.String("result", result))))
@@ -159,26 +195,56 @@ func (i *instrumentation) CredentialsRefreshSent() {
 	i.refreshes.Add(context.Background(), 1)
 }
 
-// ObserveGauges registers the two gauges, read together by one callback.
+func (i *instrumentation) OutboxPublished(outcome string) {
+	i.published.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", outcome))))
+}
+
+func (i *instrumentation) EventConsumed(processor, eventType, outcome string) {
+	i.consumed.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("processor", processor),
+		attribute.String("type", eventType),
+		attribute.String("outcome", outcome))))
+}
+
+func (i *instrumentation) EventHandled(processor, eventType string, took time.Duration) {
+	i.handled.Record(context.Background(), took.Seconds(), metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("processor", processor),
+		attribute.String("type", eventType))))
+}
+
+// gauges are the observable instruments, all read by one callback.
+type gauges struct {
+	handlers, hubs, pending, state, lag, letters metric.Int64ObservableGauge
+	oldest                                       metric.Float64ObservableGauge
+}
+
+// ObserveGauges registers the gauges, read together by one callback.
 func (i *instrumentation) ObserveGauges(read func() snodra.Gauges) {
-	handlers, err := i.meter.Int64ObservableGauge(handlersInFlight,
-		metric.WithDescription("Incoming hub requests being handled or waiting for a handler permit"))
-	if err != nil {
-		otel.Handle(err)
-		return
+	var g gauges
+	var errs []error
+	int64Gauge := func(name, description string) metric.Int64ObservableGauge {
+		gauge, err := i.meter.Int64ObservableGauge(name, metric.WithDescription(description))
+		errs = append(errs, err)
+		return gauge
 	}
-	hubs, err := i.meter.Int64ObservableGauge(connectedHubs,
-		metric.WithDescription("Hubs with an acknowledged stream"))
-	if err != nil {
+	g.handlers = int64Gauge(handlersInFlight, "Incoming hub requests being handled or waiting for a handler permit")
+	g.hubs = int64Gauge(connectedHubs, "Hubs with an acknowledged stream")
+	g.pending = int64Gauge(outboxPending, "Outbox documents not yet published (and not given up on)")
+	g.state = int64Gauge(processorState, "1 for the processor's current state")
+	g.lag = int64Gauge(processorLag, "Records behind the head per assigned segment")
+	g.letters = int64Gauge(deadLetters, "Dead letters of the processor (mode collection)")
+	var err error
+	g.oldest, err = i.meter.Float64ObservableGauge(outboxOldestAge, metric.WithUnit("s"),
+		metric.WithDescription("Age of the oldest unpublished outbox document, 0 when none"))
+	errs = append(errs, err)
+	if err := errors.Join(errs...); err != nil {
 		otel.Handle(err)
 		return
 	}
 	reg, err := i.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		g := read()
-		o.ObserveInt64(handlers, g.HandlersInFlight)
-		o.ObserveInt64(hubs, g.ConnectedHubs)
+		i.observe(o, g, read())
 		return nil
-	}, handlers, hubs)
+	}, g.handlers, g.hubs, g.pending, g.oldest, g.state, g.lag, g.letters)
 	if err != nil {
 		otel.Handle(err)
 		return
@@ -190,6 +256,59 @@ func (i *instrumentation) ObserveGauges(read func() snodra.Gauges) {
 	if old != nil {
 		_ = old.Unregister()
 	}
+}
+
+// observe records the gauges of one read. The outbox gauges exist once the relay has counted the
+// outbox, and with them both outcomes of snodra.outbox.published (at 0 until a send). A segment
+// whose lag is unknown has no lag series (0 means caught up); one that left the assignment since
+// the last read reads 0 once, then its series ends: a series that stopped at its last value would
+// read, next to its new owner's, as a lag nobody has.
+func (i *instrumentation) observe(o metric.Observer, g gauges, read snodra.Gauges) {
+	o.ObserveInt64(g.handlers, read.HandlersInFlight)
+	o.ObserveInt64(g.hubs, read.ConnectedHubs)
+	if read.OutboxSampled {
+		o.ObserveInt64(g.pending, read.OutboxPending)
+		o.ObserveFloat64(g.oldest, max(read.OutboxOldestAge, 0).Seconds())
+		if i.outboxZeroed.CompareAndSwap(false, true) {
+			for _, outcome := range []string{"ok", "failed"} {
+				i.published.Add(context.Background(), 0,
+					metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", outcome))))
+			}
+		}
+	}
+	assigned := map[lagKey]struct{}{}
+	for _, p := range read.Processors {
+		for _, state := range processorStates {
+			value := int64(0)
+			if state == p.State {
+				value = 1
+			}
+			o.ObserveInt64(g.state, value, metric.WithAttributeSet(attribute.NewSet(
+				attribute.String("processor", p.Processor), attribute.String("state", state))))
+		}
+		o.ObserveInt64(g.letters, p.DeadLetters, metric.WithAttributeSet(attribute.NewSet(
+			attribute.String("processor", p.Processor))))
+		for segment, lag := range p.Lag {
+			assigned[lagKey{p.Processor, segment}] = struct{}{}
+			if lag >= 0 {
+				o.ObserveInt64(g.lag, lag, lagAttributes(p.Processor, segment))
+			}
+		}
+	}
+	i.lagMu.Lock()
+	departed := i.assigned
+	i.assigned = assigned
+	i.lagMu.Unlock()
+	for key := range departed {
+		if _, still := assigned[key]; !still {
+			o.ObserveInt64(g.lag, 0, lagAttributes(key.processor, key.segment))
+		}
+	}
+}
+
+func lagAttributes(processor, segment string) metric.ObserveOption {
+	return metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("processor", processor), attribute.String("segment", segment)))
 }
 
 // StopObservingGauges ends the gauge callback when the App is shut down, so that it no longer

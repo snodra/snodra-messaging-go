@@ -228,14 +228,14 @@ func (a *App) readProcessor(ctx context.Context, s *processorSession) (delivered
 func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Delivery) error {
 	key := positionKey{segment: d.Segment, position: d.Position}
 	if work, pending := s.pending[key]; pending {
-		return a.toSink(ctx, s, d, work)
+		return a.runSink(ctx, s, d, work)
 	}
 	typeName := strings.TrimSpace(d.Headers[HeaderType])
 	if typeName == "" {
 		a.log.Warn("an event record has no type header; parking it as a dead letter",
 			"processor", s.p.name, "source", s.p.subscription.Source,
 			"segment", d.Segment, "position", d.Position)
-		return a.parkInvalid(ctx, s, d, "record without type header")
+		return a.parkInvalid(ctx, s, d, otherEventType, "record without type header")
 	}
 	handlers := s.p.handlers[typeName]
 	id := d.Headers[HeaderID]
@@ -251,11 +251,12 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			a.log.Warn("an event record's schema version is not a version; parking it as a dead letter",
 				"processor", s.p.name, "type", typeName, "source", s.p.subscription.Source,
 				"segment", d.Segment, "position", d.Position)
-			return a.parkInvalid(ctx, s, d, "snodra-schema-version header is not a version")
+			return a.parkInvalid(ctx, s, d, typeName, "snodra-schema-version header is not a version")
 		}
 		if version != registered {
 			a.skipVersion(s.p, typeName, id, version, registered)
 			a.acknowledge(s.p, s.sub, d)
+			a.tel.eventConsumed(s.p.name, typeName, consumedSkipped)
 			return nil
 		}
 	}
@@ -264,18 +265,22 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			if err := a.runSagas(s.p, d, id, typeName); err != nil {
 				return err
 			}
-		} else {
-			a.log.Debug("an event type has no handler in the processor; acknowledging it",
-				"processor", s.p.name, "type", typeName)
+			a.acknowledge(s.p, s.sub, d)
+			a.tel.eventConsumed(s.p.name, typeName, consumedHandled)
+			return nil
 		}
+		a.log.Debug("an event type has no handler in the processor; acknowledging it",
+			"processor", s.p.name, "type", typeName)
 		a.acknowledge(s.p, s.sub, d)
+		// Counted as "other": the type label holds only the types the processor handles.
+		a.tel.eventConsumed(s.p.name, otherEventType, consumedSkipped)
 		return nil
 	}
 	if !isJSONObject(d.Payload) {
 		a.log.Warn("an event record's payload is not a JSON object; parking it as a dead letter",
 			"processor", s.p.name, "type", typeName, "source", s.p.subscription.Source,
 			"segment", d.Segment, "position", d.Position)
-		return a.parkInvalid(ctx, s, d, "payload is not a JSON object")
+		return a.parkInvalid(ctx, s, d, typeName, "payload is not a JSON object")
 	}
 	scope := eventHandling(id, typeName, d.Headers)
 	replay := a.inReplay(s.p, d)
@@ -291,9 +296,10 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			return err
 		}
 		if work != nil {
-			return a.toSink(ctx, s, d, work)
+			return a.toSink(ctx, s, d, typeName, work)
 		}
 		a.acknowledge(s.p, s.sub, d)
+		a.tel.eventConsumed(s.p.name, typeName, consumedDuplicate) // its own letter exists
 		return nil
 	}
 	return a.attemptRecord(ctx, s, d, id, typeName, scope, replay)
@@ -320,7 +326,7 @@ func (a *App) skipVersion(p *processor, typeName, id string, version, consumes u
 // one whose own letter exists already (parked before a crash). handled reports that stage 1 is
 // skipped; work, when not nil, parks the record (the caller runs stage 2 first); err is a store
 // failure (the record is not acknowledged).
-func (a *App) sequence(ctx context.Context, s *processorSession, d Delivery, typeName string, replay bool) (handled bool, work func(context.Context) error, err error) {
+func (a *App) sequence(ctx context.Context, s *processorSession, d Delivery, typeName string, replay bool) (handled bool, work sinkWork, err error) {
 	if a.cfg.events.deadLetterMode != DeadLetterModeCollection || d.Key == nil {
 		return false, nil, nil
 	}
@@ -374,7 +380,9 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 	markerID := ProcessorMarker(s.p.name, id)
 	settings := a.cfg.events
 	for attempt := 1; ; attempt++ {
+		started := a.tel.now()
 		done, duplicate, failure := a.handleOnce(ctx, s.p, markerID, typeName, d, scope, replay)
+		a.tel.eventHandled(s.p.name, typeName, started)
 		a.log.Debug("an event attempt ended", "processor", s.p.name, "type", typeName, "id", id,
 			"attempt", attempt, "done", done, "duplicate", duplicate, "error", failure)
 		if duplicate {
@@ -385,6 +393,14 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 			}
 			s.p.processedTotal.Add(1)
 			a.acknowledge(s.p, s.sub, d)
+			if a.tel.enabled() {
+				// Nothing ran: a duplicate, unless the sagas of the default processor did.
+				outcome := consumedDuplicate
+				if a.sagasRun(s.p, d, typeName) {
+					outcome = consumedHandled
+				}
+				a.tel.eventConsumed(s.p.name, typeName, outcome)
+			}
 			return nil
 		}
 		if done {
@@ -393,6 +409,7 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 			}
 			s.p.processedTotal.Add(1)
 			a.acknowledge(s.p, s.sub, d)
+			a.tel.eventConsumed(s.p.name, typeName, consumedHandled)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -435,11 +452,12 @@ func (a *App) parkFailed(ctx context.Context, s *processorSession, d Delivery, t
 		a.log.Error("an event handler failed on every attempt; sending it to the dead-letter source",
 			"processor", s.p.name, "type", typeName, "source", DeadLetterSource(s.p.subscription.Source),
 			"attempts", attempts, "error", failure)
-		return a.toSink(ctx, s, d, a.publishDeadLetterWork(s.p, d, DeadLetterHandlerFailed, letterError))
+		return a.toSink(ctx, s, d, typeName, a.publishDeadLetterWork(s.p, d, DeadLetterHandlerFailed, letterError))
 	case DeadLetterModeLog:
 		a.log.Error("an event handler failed on every attempt; skipping the event",
 			"processor", s.p.name, "type", typeName, "attempts", attempts, "error", failure)
 		a.acknowledge(s.p, s.sub, d)
+		a.tel.eventConsumed(s.p.name, typeName, consumedFailed)
 		return nil
 	}
 	letter := a.newDeadLetter(s.p, d, DeadLetterHandlerFailed, deadLetterErrorOf(failure), attempts, "", replay)
@@ -450,34 +468,41 @@ func (a *App) parkFailed(ctx context.Context, s *processorSession, d Delivery, t
 	a.log.Error(message,
 		"processor", s.p.name, "letter", letter.ID, "type", typeName, "attempts", attempts,
 		"errorType", letter.Error.Type, "error", letter.Error.Message)
-	return a.toSink(ctx, s, d, a.parkWork(s, d, letter))
+	return a.toSink(ctx, s, d, typeName, a.parkWork(s, d, letter))
 }
 
 // parkInvalid parks a record that can never be handled (INVALID: no type header, a value that is
-// not a JSON object) and acknowledges it. It blocks no key and can only be discarded.
+// not a JSON object) and acknowledges it. It blocks no key and can only be discarded. eventType
+// is the record's type label: its type, or "other" when it has none.
 //
 // TODO(spec-gap): SG-34 (the level-2 log-and-skip and the level-3 INVALID letter are settled).
-func (a *App) parkInvalid(ctx context.Context, s *processorSession, d Delivery, why string) error {
+func (a *App) parkInvalid(ctx context.Context, s *processorSession, d Delivery, eventType, why string) error {
 	switch a.cfg.events.deadLetterMode {
 	case DeadLetterModeEventStore:
 		failure := InvalidDeadLetterError(why)
 		a.log.Warn("a malformed record cannot be handled; sending it to the dead-letter source",
 			"processor", s.p.name, "source", DeadLetterSource(s.p.subscription.Source), "reason", why)
-		return a.toSink(ctx, s, d, a.publishDeadLetterWork(s.p, d, DeadLetterInvalid, failure))
+		return a.toSink(ctx, s, d, eventType, a.publishDeadLetterWork(s.p, d, DeadLetterInvalid, failure))
 	case DeadLetterModeLog:
 		a.log.Warn("skipping a malformed record", "processor", s.p.name, "reason", why)
 		a.acknowledge(s.p, s.sub, d)
+		a.tel.eventConsumed(s.p.name, eventType, consumedFailed)
 		return nil
 	}
 	replay := a.inReplay(s.p, d)
 	letter := a.newDeadLetter(s.p, d, DeadLetterInvalid, InvalidDeadLetterError(why), 0, "", replay)
-	return a.toSink(ctx, s, d, a.parkWork(s, d, letter))
+	return a.toSink(ctx, s, d, eventType, a.parkWork(s, d, letter))
 }
 
+// sinkWork is a sink action (a park, a publish to the dead-letter source): what the record ends
+// as once it succeeded, an EventConsumed outcome.
+type sinkWork func(context.Context) (outcome string, err error)
+
 // parkWork is the sink action of a letter: the store's Park, once. A redelivery after a failure
-// runs it again without the handlers.
-func (a *App) parkWork(s *processorSession, d Delivery, letter DeadLetter) func(context.Context) error {
-	return func(ctx context.Context) error {
+// runs it again without the handlers. The record is "parked", or a "duplicate" when its letter
+// was parked already (before a crash, or by another instance).
+func (a *App) parkWork(s *processorSession, d Delivery, letter DeadLetter) sinkWork {
+	return func(ctx context.Context) (string, error) {
 		result, err := a.cfg.store.DeadLetters().Park(ctx, letter)
 		if err != nil {
 			if errors.Is(err, ErrUnsupported) {
@@ -485,9 +510,9 @@ func (a *App) parkWork(s *processorSession, d Delivery, letter DeadLetter) func(
 				// A store without the dead-letter port: keep consuming, as level 2 did.
 				a.log.Error("the message store keeps no dead letters; skipping the record",
 					"processor", s.p.name, "letter", letter.ID)
-				return nil
+				return consumedFailed, nil
 			}
-			return err
+			return "", err
 		}
 		if result == ParkNew {
 			s.p.parkedSinceSample.Store(true)
@@ -498,13 +523,29 @@ func (a *App) parkWork(s *processorSession, d Delivery, letter DeadLetter) func(
 			// every later record of that key.
 			s.parkedKeys[*d.Key] = struct{}{}
 		}
-		return nil
+		if result != ParkNew {
+			return consumedDuplicate, nil
+		}
+		return consumedParked, nil
 	}
 }
 
-// toSink runs a sink action and acknowledges the record once it took it. A failure keeps the
+// toSink runs a sink action, acknowledges the record once it took it and counts the record as
+// eventType with the action's outcome. A failure keeps the action, and the count, for the
+// redelivery and records the failure.
+func (a *App) toSink(ctx context.Context, s *processorSession, d Delivery, eventType string, work sinkWork) error {
+	return a.runSink(ctx, s, d, func(ctx context.Context) error {
+		outcome, err := work(ctx)
+		if err == nil {
+			a.tel.eventConsumed(s.p.name, eventType, outcome)
+		}
+		return err
+	})
+}
+
+// runSink runs a sink action and acknowledges the record once it took it. A failure keeps the
 // action for the redelivery and records the failure.
-func (a *App) toSink(ctx context.Context, s *processorSession, d Delivery, work func(context.Context) error) error {
+func (a *App) runSink(ctx context.Context, s *processorSession, d Delivery, work func(context.Context) error) error {
 	key := positionKey{segment: d.Segment, position: d.Position}
 	s.pending[key] = work
 	if err := work(ctx); err != nil {
@@ -619,14 +660,18 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// sagasRun reports whether runSagas runs the sagas for d: in the default processor, for a type a
+// saga consumes, outside a replay range (sagas never run again inside one, like a DisallowReplay
+// handler: the record is handled by stage 1, or skipped, and acknowledged, and its sagas are left
+// alone).
+func (a *App) sagasRun(p *processor, d Delivery, typeName string) bool {
+	return a.sagaRuntime != nil && p.name == DefaultProcessor && a.sagaRuntime.interested(typeName) &&
+		!a.inReplay(p, d)
+}
+
 // runSagas runs the saga stage after stage 1, for the default processor's delivery d.
 func (a *App) runSagas(p *processor, d Delivery, id, typeName string) error {
-	if a.sagaRuntime == nil || p.name != DefaultProcessor || !a.sagaRuntime.interested(typeName) {
-		return nil
-	}
-	if a.inReplay(p, d) {
-		// Sagas never run again inside a replay range, like a DisallowReplay handler: the record
-		// is handled by stage 1 (or skipped) and acknowledged, and its sagas are left alone.
+	if !a.sagasRun(p, d, typeName) {
 		return nil
 	}
 	correlation := d.Headers[HeaderCorrelationID]

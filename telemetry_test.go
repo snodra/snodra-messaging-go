@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -50,11 +53,54 @@ type recorder struct {
 	handling []Handling
 	dones    []error
 	inject   func(ctx context.Context, h map[string]string)
+	outbox   []string
+	consumed []consumedRecord
+	handled  []handledRecord
 }
 
 type requestRecord struct {
 	kind, typ, outcome string
 	took               time.Duration
+}
+
+type consumedRecord struct{ processor, typ, outcome string }
+
+type handledRecord struct {
+	processor, typ string
+	took           time.Duration
+}
+
+func (r *recorder) OutboxPublished(outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.outbox = append(r.outbox, outcome)
+}
+
+func (r *recorder) EventConsumed(processor, eventType, outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.consumed = append(r.consumed, consumedRecord{processor, eventType, outcome})
+}
+
+func (r *recorder) EventHandled(processor, eventType string, took time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.handled = append(r.handled, handledRecord{processor, eventType, took})
+}
+
+// events is what the recorder was told of the outbox and the consumers.
+func (r *recorder) events() (outbox []string, consumed []consumedRecord, handled []handledRecord) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.outbox...), append([]consumedRecord(nil), r.consumed...),
+		append([]handledRecord(nil), r.handled...)
+}
+
+// reader is the gauges' read function, once ObserveGauges was called.
+func (r *recorder) reader() func() Gauges {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.read
 }
 
 func (r *recorder) RequestDone(kind, typ, outcome string, took time.Duration) {
@@ -259,10 +305,14 @@ func TestGaugesReadTheLiveState(t *testing.T) {
 	rec.mu.Unlock()
 	is(t, read != nil, true)
 	poll(t, func() bool { return read().ConnectedHubs == 2 })
-	is(t, read(), Gauges{ConnectedHubs: 2})
+	is(t, read().HandlersInFlight, 0)
 	sa.Send(t, command("r-1", "orders.PlaceOrder", `{}`))
 	receive(t, running)
-	is(t, read(), Gauges{HandlersInFlight: 1, ConnectedHubs: 2})
+	g := read()
+	is(t, g.HandlersInFlight, 1)
+	is(t, g.ConnectedHubs, 2)
+	is(t, g.OutboxSampled, false) // no message store: no relay, no processor
+	is(t, len(g.Processors), 0)
 	close(release)
 	is(t, nextReply(t, sa).GetRequestId(), "r-1")
 	poll(t, func() bool { return read().HandlersInFlight == 0 })
@@ -345,6 +395,11 @@ func (panicking) StartHandling(context.Context, Handling) (context.Context, func
 	panic("StartHandling")
 }
 func (panicking) Inject(context.Context, map[string]string) { panic("Inject") }
+func (panicking) OutboxPublished(string)                    { panic("OutboxPublished") }
+func (panicking) EventConsumed(string, string, string)      { panic("EventConsumed") }
+func (panicking) EventHandled(string, string, time.Duration) {
+	panic("EventHandled")
+}
 
 func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	logs := &logRecorder{}
@@ -359,6 +414,9 @@ func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	app.tel.tokenFetched("ok")
 	app.tel.certificateRotated()
 	app.tel.credentialsRefreshSent()
+	app.tel.outboxPublished(nil)
+	app.tel.eventConsumed("default", "orders.OrderPlaced", consumedHandled)
+	app.tel.eventHandled("default", "orders.OrderPlaced", app.tel.now())
 	// A direct call has no peer to answer: it is sent, its record panics, the call returns.
 	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*time.Second), app, PlaceOrder{}) })
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{}`))
@@ -385,6 +443,9 @@ func TestWithoutTelemetryNothingIsAllocatedOrRead(t *testing.T) {
 				t.Error("a handling is traced")
 			}
 			tel.inject(ctx, headers)
+			tel.outboxPublished(nil)
+			tel.eventConsumed("default", "orders.OrderPlaced", consumedHandled)
+			tel.eventHandled("default", "orders.OrderPlaced", tel.now())
 		})
 		if allocs != 0 {
 			t.Errorf("%s: %v allocations", name, allocs)
@@ -648,7 +709,237 @@ func TestShutdownEndsTheGauges(t *testing.T) {
 	is(t, rec.stopped.Load(), int32(0))
 	is(t, app.Shutdown(ctxWithin(t, 5*time.Second)), nil)
 	is(t, rec.stopped.Load(), int32(1))
-	is(t, rec.read(), Gauges{})
+	is(t, reflect.DeepEqual(rec.read(), Gauges{}), true)
 	is(t, app.Shutdown(ctxWithin(t, 5*time.Second)), nil)
 	is(t, rec.stopped.Load(), int32(1)) // once
+}
+
+// L2-OUTBOX: every send attempt of the relay is counted, ok or failed (a retriable failure and a
+// rejection alike).
+func TestAPublishedEntryIsCountedOkAndAFailedSendFailed(t *testing.T) {
+	store := NewMemoryMessageStore()
+	events := newRecordingEvents()
+	rec := &recorder{}
+	relay := testRelay(t, store, events, relaySettings(), nil)
+	relay.tel = newTelemetry(rec, testLogger())
+	base := time.Now().Add(-time.Minute)
+	appendRelayEntry(t, store, "e-1", "", 1, base)
+	appendRelayEntry(t, store, "e-2", "", 2, base.Add(time.Second))
+	appendRelayEntry(t, store, "e-3", "", 3, base.Add(2*time.Second))
+	events.failing("e-2", fmt.Errorf("%w: the event store is down", ErrFailed))
+	sent, retriable := relay.relayOnce(context.Background())
+	is(t, sent, 1)
+	is(t, retriable, true)
+	outbox, _, _ := rec.events()
+	is(t, strings.Join(outbox, ","), "ok,failed")
+
+	events.failing("e-2", fmt.Errorf("%w: never", ErrRejected))
+	sent, _ = relay.relayOnce(context.Background())
+	is(t, sent, 1)
+	outbox, _, _ = rec.events()
+	is(t, strings.Join(outbox, ","), "ok,failed,failed,ok")
+}
+
+// L2-CONSUME: a handled record is counted once under its processor and type, and its stage-1
+// attempt is timed.
+func TestAHandledEventIsCountedAndTimed(t *testing.T) {
+	rec := &recorder{}
+	events := NewMemoryEventStore()
+	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), OutboxEnabled(false),
+		withEventSettings(consumerSettings()), Telemetry(rec))
+	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error {
+		time.Sleep(5 * ms)
+		return nil
+	}), nil)
+	is(t, app.Start(context.Background()), nil)
+	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "the consumed record", func() bool { _, c, _ := rec.events(); return len(c) >= 1 })
+	_, consumed, handled := rec.events()
+	is(t, len(consumed), 1)
+	is(t, consumed[0], consumedRecord{DefaultProcessor, "orders.OrderPlaced", "handled"})
+	is(t, len(handled), 1)
+	is(t, handled[0].processor, DefaultProcessor)
+	is(t, handled[0].typ, "orders.OrderPlaced")
+	within(t, handled[0].took, 5*ms, 5*s)
+}
+
+// consumedCounts counts the records by processor, type and outcome.
+func consumedCounts(records []consumedRecord) map[consumedRecord]int {
+	counts := map[consumedRecord]int{}
+	for _, r := range records {
+		counts[r]++
+	}
+	return counts
+}
+
+// Every final outcome of a record is counted once: a duplicate, another version of the type, a
+// record parked after its attempts and, with mode log, one given up without a letter. Each
+// stage-1 attempt is timed, the one that found the marker too; a skipped record runs none.
+func TestADuplicateASkippedVersionAFailureAndAParkedRecordAreCounted(t *testing.T) {
+	rec := &recorder{}
+	events := NewMemoryEventStore()
+	settings := consumerSettings()
+	settings.consumerTries = 2
+	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), OutboxEnabled(false),
+		withEventSettings(settings), Telemetry(rec))
+	is(t, HandleEvent(app, func(ctx context.Context, _ OrderPlaced) error {
+		if info, _ := MessageFrom(ctx); info.ID == "bad" {
+			return errors.New("this event never works")
+		}
+		return nil
+	}), nil)
+	is(t, app.Start(context.Background()), nil)
+	publishTestEvent(t, events, "ok-1", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "the first record", func() bool { _, c, _ := rec.events(); return len(c) >= 1 })
+	publishTestEvent(t, events, "ok-1", "orders.OrderPlaced", nil, nil)
+	publishTestEvent(t, events, "v-2", "orders.OrderPlaced", nil, map[string]string{HeaderSchemaVersion: "2"})
+	publishTestEvent(t, events, "bad", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "four records", func() bool { _, c, _ := rec.events(); return len(c) >= 4 })
+	_, consumed, handled := rec.events()
+	is(t, len(consumed), 4)
+	counts := consumedCounts(consumed)
+	for _, outcome := range []string{"handled", "duplicate", "skipped", "parked"} {
+		is(t, counts[consumedRecord{DefaultProcessor, "orders.OrderPlaced", outcome}], 1)
+	}
+	is(t, len(handled), 4) // ok-1, its duplicate, and bad twice
+
+	// Mode log: given up without a letter.
+	logRec := &recorder{}
+	logEvents := NewMemoryEventStore()
+	settings.consumerTries = 1
+	logApp := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(logEvents), OutboxEnabled(false),
+		withEventSettings(settings), DeadLetterMode(DeadLetterModeLog), Telemetry(logRec))
+	is(t, HandleEvent(logApp, func(context.Context, OrderPlaced) error { return errors.New("no") }), nil)
+	is(t, logApp.Start(context.Background()), nil)
+	publishTestEvent(t, logEvents, "bad", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "the failed record", func() bool { _, c, _ := logRec.events(); return len(c) >= 1 })
+	_, consumed, _ = logRec.events()
+	is(t, len(consumed), 1)
+	is(t, consumed[0], consumedRecord{DefaultProcessor, "orders.OrderPlaced", "failed"})
+}
+
+// A record of a type the processor does not handle is counted under "other", whatever its type
+// (registered by another processor, or by nobody), and so is a record without a type: the label
+// set stays bounded by what the processor handles.
+func TestAnUnhandledTypeIsCountedAsOther(t *testing.T) {
+	rec := &recorder{}
+	events := NewMemoryEventStore()
+	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), OutboxEnabled(false),
+		withEventSettings(consumerSettings()), Telemetry(rec))
+	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }), nil)
+	is(t, HandleEvent(app, func(context.Context, OrderShipped) error { return nil }, InProcessor("audit")), nil)
+	is(t, app.Start(context.Background()), nil)
+	publishTestEvent(t, events, "u-1", "orders.Unknown", nil, nil)
+	publishTestEvent(t, events, "s-1", "orders.OrderShipped", nil, nil)
+	publishTestEvent(t, events, "n-1", "orders.Nameless", nil, map[string]string{HeaderType: ""})
+	waitUntil(t, "six records", func() bool { _, c, _ := rec.events(); return len(c) >= 6 })
+	_, consumed, _ := rec.events()
+	is(t, len(consumed), 6)
+	counts := consumedCounts(consumed)
+	is(t, counts[consumedRecord{DefaultProcessor, "other", "skipped"}], 2)
+	is(t, counts[consumedRecord{DefaultProcessor, "other", "parked"}], 1)
+	is(t, counts[consumedRecord{"audit", "other", "skipped"}], 1)
+	is(t, counts[consumedRecord{"audit", "orders.OrderShipped", "handled"}], 1)
+	is(t, counts[consumedRecord{"audit", "other", "parked"}], 1)
+}
+
+// failingPublisher is an event store whose publishes fail (retriably): the outbox stays pending.
+type failingPublisher struct{ EventStore }
+
+func (failingPublisher) Publish(context.Context, OutgoingEvent) error {
+	return fmt.Errorf("%w: the event store is down", ErrFailed)
+}
+
+// The gauges carry the relay's last count of the outbox (how many entries are pending, and the age
+// of the oldest), and one set per started processor: its state, the lag of its segments and its
+// dead letters. After the shutdown they read nothing.
+func TestGaugesCarryTheOutboxAndEveryProcessor(t *testing.T) {
+	rec := &recorder{}
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	tm := scaled()
+	tm.metricsSample = 10 * ms
+	settings := consumerSettings()
+	settings.poll = time.Hour // one claim at the start: the entries stay pending
+	app := eventsApp(t, WithStore(store), WithEventStore(failingPublisher{events}), withEventSettings(settings),
+		withTimings(tm), Telemetry(rec))
+	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }), nil)
+	is(t, HandleEvent(app, func(context.Context, OrderShipped) error { return nil }, InProcessor("audit")), nil)
+	created := time.Now().Add(-time.Minute)
+	appendRelayEntry(t, store, "e-1", "", 1, created)
+	appendRelayEntry(t, store, "e-2", "", 2, created.Add(time.Second))
+	is(t, app.Start(context.Background()), nil)
+	read := rec.reader()
+	is(t, read != nil, true)
+	running := func(g Gauges) bool {
+		if len(g.Processors) != 2 {
+			return false
+		}
+		for _, p := range g.Processors {
+			if p.State != "running" || len(p.Lag) == 0 {
+				return false
+			}
+		}
+		return true
+	}
+	waitUntil(t, "the outbox count and both processors running", func() bool {
+		g := read()
+		return g.OutboxSampled && running(g)
+	})
+	g := read()
+	is(t, g.OutboxPending, 2)
+	within(t, g.OutboxOldestAge, time.Minute, 2*time.Minute)
+	names := map[string]bool{}
+	for _, p := range g.Processors {
+		names[p.Processor] = true
+		is(t, p.DeadLetters, 0)
+		for _, lag := range p.Lag {
+			is(t, lag >= 0, true)
+		}
+	}
+	is(t, names[DefaultProcessor] && names["audit"], true)
+
+	is(t, app.Shutdown(ctxWithin(t, 5*s)), nil)
+	is(t, reflect.DeepEqual(read(), Gauges{}), true)
+}
+
+// G-08: a published event's trace context is the instrumentation's, as a sent request's: it
+// starts from the handled message's traceparent and may replace it; only traceparent and
+// tracestate can be written.
+func TestAPublishedEventCarriesTheInjectedTraceContext(t *testing.T) {
+	const child = "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
+	rec := &recorder{}
+	store := NewMemoryMessageStore()
+	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), OutboxEnabled(false), Telemetry(rec))
+	rec.inject = func(_ context.Context, h map[string]string) {
+		is(t, h[HeaderTraceparent], testTraceparent) // what it starts from is the handled message's
+		h[HeaderTraceparent], h[tracestateHeader], h[HeaderUserID] = child, "v=2", "someone-else"
+	}
+	ctx := withHandling(context.Background(), &handling{
+		info:        MessageInfo{ID: "cmd-1", Type: "orders.PlaceOrder", CorrelationID: "correlation-1"},
+		caller:      &Caller{Subject: "user-7"},
+		traceparent: testTraceparent,
+	})
+	is(t, Publish(ctx, app, OrderPlaced{OrderID: "o-1"}), nil)
+	entry := claimEntry(t, store.Outbox())
+	is(t, entry.Headers[HeaderTraceparent], child)
+	is(t, entry.Headers[tracestateHeader], "v=2")
+	is(t, entry.Headers[HeaderUserID], "user-7") // only the trace context can be written
+	is(t, store.Outbox().MarkSent(context.Background(), []string{entry.ID}), nil)
+
+	// Outside any handling the instrumentation's own trace context (an application's span) is
+	// written too; an invalid one is not.
+	rec.inject = func(_ context.Context, h map[string]string) { h[HeaderTraceparent] = child }
+	is(t, Publish(context.Background(), app, OrderPlaced{OrderID: "o-2"}), nil)
+	entry = claimEntry(t, store.Outbox())
+	is(t, entry.Headers[HeaderTraceparent], child)
+	_, state := entry.Headers[tracestateHeader]
+	is(t, state, false)
+	is(t, store.Outbox().MarkSent(context.Background(), []string{entry.ID}), nil)
+
+	rec.inject = func(_ context.Context, h map[string]string) { h[HeaderTraceparent] = "not-valid" }
+	is(t, Publish(context.Background(), app, OrderPlaced{OrderID: "o-3"}), nil)
+	entry = claimEntry(t, store.Outbox())
+	_, carried := entry.Headers[HeaderTraceparent]
+	is(t, carried, false)
 }

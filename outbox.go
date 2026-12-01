@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/snodra/snodra-messaging-go/internal/uuid"
@@ -33,6 +34,10 @@ import (
 //     by its processed-event marker. Nothing is lost.
 //   - A batch stops before its lease could run out under a send, so a slow event store never
 //     makes an entry claimable by another instance while this one still sends it.
+//
+// Every send attempt is reported to the telemetry. With an Instrumentation the relay also counts
+// the outbox after a poll, at most every metricsSample (how many entries are pending and the oldest
+// of them, whichever instance holds it), so the gauges never make an export touch the store.
 type outboxRelay struct {
 	log     *slog.Logger
 	outbox  OutboxStore
@@ -47,6 +52,17 @@ type outboxRelay struct {
 	lease       time.Duration
 	sendTimeout time.Duration
 	now         func() time.Time
+	// telemetry: the sends, and the outbox counted every sampleEvery into count
+	tel         *telemetry
+	count       *outboxCount
+	sampleEvery time.Duration
+}
+
+// outboxCount is the relay's last count of the outbox, read by the gauges.
+type outboxCount struct {
+	sampled atomic.Bool  // counted once at least
+	pending atomic.Int64 // entries neither sent nor given up
+	oldest  atomic.Int64 // the oldest pending entry's CreatedAt, in Unix nanoseconds; 0: none
 }
 
 // newOutboxRelay is the relay of app's outbox to its event store.
@@ -65,6 +81,9 @@ func newOutboxRelay(app *App) *outboxRelay {
 		lease:       s.lease,
 		sendTimeout: s.sendTimeout,
 		now:         app.now,
+		tel:         app.tel,
+		count:       &app.outboxCount,
+		sampleEvery: app.cfg.timings.metricsSample,
 	}
 }
 
@@ -81,6 +100,7 @@ func (r *outboxRelay) run(ctx context.Context) {
 	if cancel != nil {
 		defer cancel()
 	}
+	nextSample := time.Now()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -88,6 +108,10 @@ func (r *outboxRelay) run(ctx context.Context) {
 		sent, _ := r.relayOnce(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if r.counting() && !time.Now().Before(nextSample) {
+			nextSample = time.Now().Add(r.sampleEvery)
+			r.countOutbox(ctx)
 		}
 		if sent >= r.batch {
 			continue
@@ -129,6 +153,7 @@ func (r *outboxRelay) relayOnce(ctx context.Context) (sent int, retriable bool) 
 			return sent, false
 		}
 		err := r.publish(ctx, entry)
+		r.tel.outboxPublished(err)
 		if err == nil {
 			if err := r.outbox.MarkSent(ctx, []string{entry.ID}); err != nil {
 				if ctx.Err() == nil {
@@ -160,6 +185,50 @@ func (r *outboxRelay) relayOnce(ctx context.Context) (sent int, retriable bool) 
 		return sent, true
 	}
 	return sent, false
+}
+
+// counting is true when the telemetry wants the outbox counted.
+func (r *outboxRelay) counting() bool {
+	return r.count != nil && r.tel.enabled()
+}
+
+// countOutbox counts the pending entries and finds the oldest of them. A count that fails keeps
+// the last one (and the oldest is not looked for); a failed look for the oldest keeps its last.
+func (r *outboxRelay) countOutbox(ctx context.Context) {
+	pending, err := r.outbox.Pending(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log.Debug("could not count the pending outbox entries; keeping the last count", "error", err)
+		}
+		return
+	}
+	r.count.pending.Store(pending)
+	r.count.sampled.Store(true)
+	oldest, ok, err := r.outbox.OldestPending(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log.Debug("could not find the oldest pending outbox entry; keeping the last one", "error", err)
+		}
+		return
+	}
+	if !ok {
+		r.count.oldest.Store(0)
+		return
+	}
+	r.count.oldest.Store(oldest.UnixNano())
+}
+
+// gauges writes the last count into g, the oldest entry's age as of now; nothing before the first
+// count.
+func (c *outboxCount) gauges(g *Gauges, now time.Time) {
+	if !c.sampled.Load() {
+		return
+	}
+	g.OutboxSampled = true
+	g.OutboxPending = c.pending.Load()
+	if oldest := c.oldest.Load(); oldest != 0 {
+		g.OutboxOldestAge = max(now.Sub(time.Unix(0, oldest)), 0)
+	}
 }
 
 // publish sends one entry to the event store, bounded by the send timeout. A timeout counts as a

@@ -32,6 +32,30 @@
 //     after the first.
 //   - snodra.hub.client.credentials.refreshes.sent (counter): credential refreshes written to
 //     the hubs.
+//   - snodra.outbox.published (counter; outcome): send attempts of the outbox relay, ok or
+//     failed. Both series exist at 0 from the relay's first count of the outbox.
+//   - snodra.outbox.pending (gauge): outbox entries neither sent nor given up, held by any
+//     instance, as the relay last counted them (at most every 5 s).
+//   - snodra.outbox.oldest.age (gauge, s): the age of the oldest of them, 0 when none. The two
+//     outbox gauges exist only in an instance whose relay runs, once it counted the outbox.
+//   - snodra.events.consumed (counter; processor, type, outcome): the final outcome of each record
+//     in each event processor: handled, duplicate, skipped (a type the processor does not handle,
+//     or another version of one it does), failed (given up without a dead letter) or parked (taken
+//     by the dead letters). type is the record's type when the processor handles it, else other.
+//   - snodra.event.handler.duration (histogram, s; processor, type): each stage-1 attempt of a
+//     delivered record (its transaction, marker and handlers), whether the handlers ran, failed
+//     or found the marker.
+//   - snodra.processor.state (gauge; processor, state): for every processor this instance
+//     started, 1 for its state now (starting, running, paused, failing or stopped) and 0 for the
+//     four others.
+//   - snodra.processor.lag (gauge; processor, segment): the records behind the head of each segment
+//     assigned here whose lag is known (an unknown lag has no series; 0 means caught up). A
+//     segment that leaves the assignment reads 0 at the next collection, then its series ends.
+//   - snodra.dead.letters (gauge; processor): the processor's dead letters as last counted (mode
+//     collection; 0 in the other modes).
+//
+// The processor gauges are sampled every 5 s from the status the instance reports to the hubs,
+// so an export never waits for a store or a subscription.
 //
 // The scope of the instruments and of the spans is [ScopeName].
 //
