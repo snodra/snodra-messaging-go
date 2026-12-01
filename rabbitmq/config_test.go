@@ -332,3 +332,29 @@ func TestTheOffsetStoreVariablesAreRead(t *testing.T) {
 		t.Fatalf("from the environment: %d, %v", store.config.OffsetStoreMessages, store.config.OffsetStoreInterval)
 	}
 }
+
+// SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS sets the confirm timeout: 30 s when unset, a positive number
+// of milliseconds otherwise; anything else fails New, naming the variable.
+func TestTheConfirmTimeoutVariableIsRead(t *testing.T) {
+	store, err := New(FromEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.config.ConfirmTimeout != DefaultConfirmTimeout || DefaultConfirmTimeout != 30*time.Second {
+		t.Fatalf("the default: %v", store.config.ConfirmTimeout)
+	}
+	t.Setenv("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", "1500")
+	store, err = New(FromEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.config.ConfirmTimeout != 1500*time.Millisecond {
+		t.Fatalf("from the environment: %v", store.config.ConfirmTimeout)
+	}
+	for _, value := range []string{"0", "-5", "soon", "9223372036854775807"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", value)
+			wantInvalid(t, FromEnv(), "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS")
+		})
+	}
+}

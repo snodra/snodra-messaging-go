@@ -181,6 +181,8 @@ func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
 //     SNODRA_RABBITMQ_MANAGEMENT_CA_FILE: the management API's fields
 //   - SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES: OffsetStoreMessages, at least 1;
 //     SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS: OffsetStoreInterval in milliseconds, at least 1
+//   - SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS: ConfirmTimeout in milliseconds, at least 1 (default
+//     30 s)
 //
 // A flag is true, 1, yes, false, 0 or no, in any letter case. A value that does not parse makes
 // New fail with snodra.ErrInvalid, naming the variable. The other fields keep their defaults;
@@ -237,14 +239,29 @@ func FromEnv() Config {
 		config.OffsetStoreMessages = messages
 	}
 	if value := get("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS"); value != "" {
-		milliseconds, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
-			fail(fmt.Errorf("%w: SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS must be a number of milliseconds of at least 1, got %q",
-				snodra.ErrInvalid, value))
+		interval, err := envMilliseconds("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS", value)
+		if err != nil {
+			fail(err)
 		}
-		config.OffsetStoreInterval = time.Duration(milliseconds) * time.Millisecond
+		config.OffsetStoreInterval = interval
+	}
+	if value := get("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS"); value != "" {
+		timeout, err := envMilliseconds("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", value)
+		if err != nil {
+			fail(err)
+		}
+		config.ConfirmTimeout = timeout
 	}
 	return config
+}
+
+// envMilliseconds reads a duration given in milliseconds, at least 1.
+func envMilliseconds(name, value string) (time.Duration, error) {
+	milliseconds, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+		return 0, fmt.Errorf("%w: %s must be a number of milliseconds of at least 1, got %q", snodra.ErrInvalid, name, value)
+	}
+	return time.Duration(milliseconds) * time.Millisecond, nil
 }
 
 // envFlag reads a flag: true, 1 or yes, false, 0 or no, in any letter case; empty is false.
