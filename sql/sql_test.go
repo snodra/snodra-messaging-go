@@ -1,8 +1,11 @@
 package sql
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -307,5 +310,47 @@ func TestTheRetentionVariablesAreRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A driver, notify flag or purge interval that FromEnv cannot read fails New, naming the
+// variable; 0 still turns the purge off.
+func TestFromEnvRefusesWhatItCannotRead(t *testing.T) {
+	t.Setenv("SNODRA_STORE_SQL_URL", "postgres://user:password@127.0.0.1:1/db")
+	for name, values := range map[string][]string{
+		"SNODRA_STORE_SQL_DRIVER":            {"oracle"},
+		"SNODRA_STORE_SQL_NOTIFY":            {"maybe"},
+		"SNODRA_STORE_SQL_PURGE_INTERVAL_MS": {"soon", "-1"},
+	} {
+		for _, value := range values {
+			t.Run(name+"="+value, func(t *testing.T) {
+				t.Setenv(name, value)
+				if _, err := New(FromEnv()); !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), name) {
+					t.Fatalf("got %v, want ErrInvalid naming %s", err, name)
+				}
+			})
+		}
+	}
+	t.Setenv("SNODRA_STORE_SQL_NOTIFY", "yes")
+	t.Setenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "0")
+	config := FromEnv()
+	if config.DisableNotify || config.PurgeInterval >= 0 {
+		t.Fatalf("notify on and the purge off: %v", config)
+	}
+}
+
+// A printed or logged Config hides the URL's password.
+func TestAConfigHidesTheURLsPassword(t *testing.T) {
+	config := Config{URL: "postgres://orders:s3cret@db:5432/orders"}
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("store", "config", config)
+	for _, out := range []string{fmt.Sprintf("%v %+v %s", config, config, config), logged.String()} {
+		if strings.Contains(out, "s3cret") || !strings.Contains(out, "db:5432") {
+			t.Fatalf("the password is shown, or the host is not: %s", out)
+		}
+	}
+	native := Config{URL: "orders:s3cret@tcp(db:3306)/orders"}
+	if out := fmt.Sprint(native); strings.Contains(out, "s3cret") {
+		t.Fatalf("a native DSN's password is shown: %s", out)
 	}
 }

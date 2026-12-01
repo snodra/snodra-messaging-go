@@ -43,6 +43,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"strconv"
@@ -127,6 +128,35 @@ func FromEnv() Config {
 	}
 	config.envErr = readRetentions(&config)
 	return config
+}
+
+// Format prints the configuration for every verb that reaches a Formatter, the URI's password
+// hidden.
+func (c Config) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "mongo.Config{URI: %s, Database: %s}", redactedURL(c.URI), c.Database)
+}
+
+// LogValue is what log/slog writes for the configuration: its Format text, never a password.
+func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
+
+// redactedURL is raw with the password of its credentials hidden: the whole user part of a
+// scheme://user:password@host URL, or of a native user:password@tcp(...) DSN.
+func redactedURL(raw string) string {
+	rest, scheme := raw, ""
+	if i := strings.Index(raw, "://"); i >= 0 {
+		scheme, rest = raw[:i+3], raw[i+3:]
+	}
+	authority := rest
+	if scheme != "" {
+		if i := strings.Index(rest, "/"); i >= 0 {
+			authority = rest[:i]
+		}
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return raw
+	}
+	return scheme + "<hidden>" + rest[at:]
 }
 
 // retention is one retention setting: its Config field, the variable FromEnv reads it from (the

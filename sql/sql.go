@@ -44,6 +44,8 @@ import (
 	"context"
 	stdSQL "database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/url"
@@ -155,41 +157,87 @@ type Config struct {
 }
 
 // FromEnv returns a Config from the environment: SNODRA_STORE_SQL_URL (required),
-// SNODRA_STORE_SQL_DRIVER (optional), SNODRA_STORE_SQL_NOTIFY (true or false, default true),
+// SNODRA_STORE_SQL_DRIVER (optional: postgres, postgresql or mysql), SNODRA_STORE_SQL_NOTIFY (true,
+// 1, yes, false, 0 or no; default true),
 // SNODRA_STORE_SQL_PURGE_INTERVAL_MS (milliseconds, default 60000; 0 turns the purge off) and the
 // retentions in milliseconds, each positive: SNODRA_OUTBOX_RETENTION_MS (OutboxRetention),
 // SNODRA_IDEMPOTENCY_RETENTION_MS (ProcessedRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS
 // (ExternalCallRetention), SNODRA_SAGAS_ENDED_RETENTION_MS (SagaEndedRetention),
 // SNODRA_SAGAS_DISPATCH_RETENTION_MS (SagaDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS
 // (FailedRetention) and SNODRA_DEADLINES_RETENTION_MS (DeadlineRetention). A retention variable
-// that is not set keeps the field's default, and one that does not parse makes New fail with
-// snodra.ErrInvalid, naming the variable. The other fields keep their defaults; set them on the
-// returned value.
+// that is not set keeps the field's default. A value of any of these variables that does not parse
+// makes New fail with snodra.ErrInvalid, naming the variable. The other fields keep their
+// defaults; set them on the returned value.
 func FromEnv() Config {
-	config := Config{URL: strings.TrimSpace(os.Getenv("SNODRA_STORE_SQL_URL"))}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("SNODRA_STORE_SQL_DRIVER"))) {
+	get := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
+	config := Config{URL: get("SNODRA_STORE_SQL_URL")}
+	fail := func(format string, args ...any) {
+		if config.envErr == nil {
+			config.envErr = invalidf(format, args...)
+		}
+	}
+	switch value := get("SNODRA_STORE_SQL_DRIVER"); strings.ToLower(value) {
+	case "":
 	case "postgres", "postgresql":
 		config.Driver = Postgres
 	case "mysql":
 		config.Driver = MySQL
+	default:
+		fail("needs SNODRA_STORE_SQL_DRIVER to be %q or %q, got %q", Postgres, MySQL, value)
 	}
-	if value, ok := os.LookupEnv("SNODRA_STORE_SQL_NOTIFY"); ok {
-		switch strings.ToLower(strings.TrimSpace(value)) {
-		case "false", "0", "no":
-			config.DisableNotify = true
+	switch value := get("SNODRA_STORE_SQL_NOTIFY"); strings.ToLower(value) {
+	case "", "true", "1", "yes":
+	case "false", "0", "no":
+		config.DisableNotify = true
+	default:
+		fail("needs SNODRA_STORE_SQL_NOTIFY to be true or false, got %q", value)
+	}
+	if value := get("SNODRA_STORE_SQL_PURGE_INTERVAL_MS"); value != "" {
+		milliseconds, err := strconv.ParseInt(value, 10, 64)
+		switch {
+		case err != nil || milliseconds < 0 || milliseconds > math.MaxInt64/int64(time.Millisecond):
+			fail("needs SNODRA_STORE_SQL_PURGE_INTERVAL_MS to be a number of milliseconds of at least 0 (0 turns the purge off), got %q", value)
+		case milliseconds == 0:
+			config.PurgeInterval = -1
+		default:
+			config.PurgeInterval = time.Duration(milliseconds) * time.Millisecond
 		}
 	}
-	if value, ok := os.LookupEnv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS"); ok {
-		if milliseconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil {
-			if milliseconds <= 0 {
-				config.PurgeInterval = -1
-			} else {
-				config.PurgeInterval = time.Duration(milliseconds) * time.Millisecond
-			}
-		}
+	if err := readRetentions(&config); err != nil && config.envErr == nil {
+		config.envErr = err
 	}
-	config.envErr = readRetentions(&config)
 	return config
+}
+
+// Format prints the configuration for every verb that reaches a Formatter, the URL's password
+// hidden.
+func (c Config) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "sql.Config{URL: %s, Driver: %s, MaxOpenConns: %d, MaxIdleConns: %d, ConnMaxLifetime: %v, "+
+		"DisableNotify: %t, PurgeInterval: %v}", redactedURL(c.URL), c.Driver, c.MaxOpenConns, c.MaxIdleConns,
+		c.ConnMaxLifetime, c.DisableNotify, c.PurgeInterval)
+}
+
+// LogValue is what log/slog writes for the configuration: its Format text, never a password.
+func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
+
+// redactedURL is raw with the password of its credentials hidden: the whole user part of a
+// scheme://user:password@host URL, or of a native user:password@tcp(...) DSN.
+func redactedURL(raw string) string {
+	rest, scheme := raw, ""
+	if i := strings.Index(raw, "://"); i >= 0 {
+		scheme, rest = raw[:i+3], raw[i+3:]
+	}
+	authority := rest
+	if scheme != "" {
+		if i := strings.Index(rest, "/"); i >= 0 {
+			authority = rest[:i]
+		}
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return raw
+	}
+	return scheme + "<hidden>" + rest[at:]
 }
 
 // retention is one retention setting: its Config field, the variable FromEnv reads it from (the

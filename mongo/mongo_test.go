@@ -1,9 +1,12 @@
 package mongo
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -817,5 +820,17 @@ func TestTheRetentionVariablesAreRead(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A printed or logged Config hides the URI's password.
+func TestAConfigHidesTheURIsPassword(t *testing.T) {
+	config := Config{URI: "mongodb://orders:s3cret@db-1:27017,db-2:27017/?replicaSet=rs0", Database: "orders"}
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("store", "config", config)
+	for _, out := range []string{fmt.Sprintf("%v %+v %s", config, config, config), logged.String()} {
+		if strings.Contains(out, "s3cret") || !strings.Contains(out, "db-1:27017") {
+			t.Fatalf("the password is shown, or the host is not: %s", out)
+		}
 	}
 }
