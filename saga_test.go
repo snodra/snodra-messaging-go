@@ -2672,8 +2672,9 @@ func TestTheLeaseRenewalsEndAfterTheRelaysStopWait(t *testing.T) {
 	<-started
 	stop()
 	stoppedAt := time.Now()
-	// The stop wait, then one lease: the last renewal has run out.
-	time.Sleep(first.stopJoin + settings.sagaLease + 100*time.Millisecond)
+	// The stop wait, then two leases: the last renewal has run out.
+	time.Sleep(first.stopJoin + 2*settings.sagaLease)
+	period := max(settings.sagaLease/3, minLeaseRenewal) // a renewal may start one period after the wait began
 	_, renews := leases.calls()
 	after := 0
 	for _, renew := range renews {
@@ -2681,8 +2682,9 @@ func TestTheLeaseRenewalsEndAfterTheRelaysStopWait(t *testing.T) {
 			continue
 		}
 		after++
-		if renew.at.After(stoppedAt.Add(first.stopJoin + 50*time.Millisecond)) {
-			t.Fatalf("a renewal %v after the stop, past the stop wait %v", renew.at.Sub(stoppedAt), first.stopJoin)
+		if renew.at.After(stoppedAt.Add(first.stopJoin + period)) {
+			t.Fatalf("a renewal %v after the stop, past the stop wait %v and one renewal period %v",
+				renew.at.Sub(stoppedAt), first.stopJoin, period)
 		}
 	}
 	if after == 0 {
