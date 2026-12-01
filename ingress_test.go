@@ -216,10 +216,13 @@ func TestAHandlerFailureIsReturnedAndLeavesNoMarker(t *testing.T) {
 	start(t, app)
 	handlers.failuresLeft.Store(1)
 
-	_, err := AcceptExternal(context.Background(), app, "printer", "evt-4", whHook{JobID: "j4", Status: "done"})
-	if err == nil || !strings.Contains(err.Error(), "handler failed on purpose") {
+	result, err := AcceptExternal(context.Background(), app, "printer", "evt-4", whHook{JobID: "j4", Status: "done"})
+	if err == nil || !strings.Contains(err.Error(), "handler failed on purpose") || errors.Is(err, ErrIngressRefused) {
 		t.Fatalf("the failure: %v", err)
 	}
+	// A failed call's result is the zero value, neither accepted nor duplicate.
+	is(t, result, IngressResult(0))
+	is(t, result.String(), "IngressResult(0)")
 	is(t, hooksOf(t, store, "j4"), 1) // stage 1 failed, the saga stage ran
 	is(t, markerExists(t, store, IngressMarkerPrefix+"printer:evt-4"), false)
 	is(t, markerExists(t, store, "processor:default:printer:evt-4"), false)
@@ -249,14 +252,17 @@ func TestAReservedOrBlankSourceIsRefused(t *testing.T) {
 	start(t, app)
 
 	for _, source := range []string{"processor", "saga", "ingress", "failed"} {
-		_, err := AcceptExternal(context.Background(), app, source, "k-1", whHook{JobID: "j"})
-		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "'"+source+"'") ||
-			!strings.Contains(err.Error(), "reserved") {
+		result, err := AcceptExternal(context.Background(), app, source, "k-1", whHook{JobID: "j"})
+		if !errors.Is(err, ErrIngressRefused) || !errors.Is(err, ErrInvalid) ||
+			!strings.Contains(err.Error(), "'"+source+"'") || !strings.Contains(err.Error(), "reserved") {
 			t.Errorf("source %q: %v", source, err)
+		}
+		if result == IngressAccepted || result == IngressDuplicate {
+			t.Errorf("source %q: a refused call answered %v", source, result)
 		}
 	}
 	for _, c := range []struct{ source, key string }{{"", "k-1"}, {"  ", "k-1"}, {"printer", ""}, {"printer", " \t"}} {
-		if _, err := AcceptExternal(context.Background(), app, c.source, c.key, whHook{JobID: "j"}); !errors.Is(err, ErrInvalid) {
+		if _, err := AcceptExternal(context.Background(), app, c.source, c.key, whHook{JobID: "j"}); !errors.Is(err, ErrIngressRefused) {
 			t.Errorf("source %q, key %q: %v", c.source, c.key, err)
 		}
 	}
@@ -338,4 +344,34 @@ func TestAcceptExternalNeedsAStartedApp(t *testing.T) {
 		t.Fatal("accepted on a nil App")
 	}
 	is(t, len(handlers.jobs()), 0)
+}
+
+// An event from outside has no caller: a userId among the given headers is replaced by an empty
+// one, so an event a handler publishes acts for no user.
+func TestTheCallerCannotNameTheActingUser(t *testing.T) {
+	app, store, handlers := ingressApp(t)
+	var seenUser atomic.Value
+	if err := HandleEvent(app, func(ctx context.Context, e whHook) error {
+		info, _ := MessageFrom(ctx)
+		seenUser.Store(info.Headers[HeaderUserID])
+		return Publish(ctx, app, OrderShipped{OrderID: e.JobID})
+	}, InProcessor("audit")); err != nil {
+		t.Fatal(err)
+	}
+	start(t, app)
+
+	accept(t, app, "printer", "evt-12", whHook{JobID: "j12"},
+		IngressHeaders(map[string]string{HeaderUserID: "partner-chosen-user", HeaderCorrelationID: "c-12"}))
+
+	is(t, seenUser.Load(), any(""))
+	handlers.mu.Lock()
+	is(t, handlers.infos[0].Headers[HeaderUserID], "")
+	handlers.mu.Unlock()
+	entries, err := store.Outbox().Claim(context.Background(), "test", time.Minute, 10)
+	is(t, err, nil)
+	is(t, len(entries), 1)
+	user, present := entries[0].Headers[HeaderUserID]
+	is(t, present, true)
+	is(t, user, "")
+	is(t, entries[0].Headers[HeaderCorrelationID], "c-12")
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -60,7 +61,7 @@ func VerifyWebhook(secret, previousSecret string, header http.Header, body []byt
 	verified := false
 	for _, s := range secrets {
 		// Every secret is compared, the first match does not end the loop early.
-		if webhookEqual(WebhookHMACHex(s, body), given) {
+		if webhookEqual(webhookHMACHex(s, body), given) {
 			verified = true
 		}
 	}
@@ -68,8 +69,17 @@ func VerifyWebhook(secret, previousSecret string, header http.Header, body []byt
 }
 
 // WebhookHMACHex is the HMAC-SHA256 of body keyed by secret, in lower-case hex: what a partner
-// sends in [WebhookSignatureHeader].
-func WebhookHMACHex(secret string, body []byte) string {
+// sends in [WebhookSignatureHeader]. An empty secret is refused with an error wrapping
+// [ErrInvalid]: it is no key, and [VerifyWebhook] never accepts a signature made with it.
+func WebhookHMACHex(secret string, body []byte) (string, error) {
+	if secret == "" {
+		return "", fmt.Errorf("%w: a webhook secret must not be empty", ErrInvalid)
+	}
+	return webhookHMACHex(secret, body), nil
+}
+
+// webhookHMACHex is WebhookHMACHex for a secret known not to be empty.
+func webhookHMACHex(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))

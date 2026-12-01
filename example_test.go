@@ -218,9 +218,9 @@ func Example_webhook() {
 		// IngressAccepted or IngressDuplicate: both are a success for the provider.
 		_, err = snodra.AcceptExternal(r.Context(), app, "payments", n.DeliveryID, PaymentConfirmed{OrderID: n.OrderID})
 		switch {
-		case errors.Is(err, snodra.ErrInvalid): // a blank delivery id
+		case errors.Is(err, snodra.ErrIngressRefused): // refused before anything ran: a blank delivery id
 			http.Error(w, err.Error(), http.StatusBadRequest)
-		case err != nil: // a handler failed: the provider sends it again, and it is applied then
+		case err != nil: // a handler or the store failed: the provider sends it again, applied then
 			http.Error(w, "try again", http.StatusServiceUnavailable)
 		default:
 			w.WriteHeader(http.StatusOK)
