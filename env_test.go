@@ -494,9 +494,17 @@ func TestTheSagaRelayDeadlineAndExternalCallOptions(t *testing.T) {
 			t.Fatalf("%s: got %v, want an error naming it", what, err)
 		}
 	}
-	_, err = New(append(base, SagaRelay(SagaRelayConfig{MaxAttempts: -1}))...)
-	if err == nil || !strings.Contains(err.Error(), "SagaRelay") {
-		t.Fatalf("got %v, want an error naming SagaRelay", err)
+	for field, relay := range map[string]SagaRelayConfig{
+		"MaxAttempts":    {MaxAttempts: -1},
+		"PollInterval":   {PollInterval: -ms},
+		"InitialBackoff": {InitialBackoff: -ms},
+		"MaxBackoff":     {MaxBackoff: -ms},
+		"SendTimeout":    {SendTimeout: -ms},
+	} {
+		_, err = New(append(base, SagaRelay(relay))...)
+		if err == nil || !strings.Contains(err.Error(), "SagaRelay") || !strings.Contains(err.Error(), field) {
+			t.Fatalf("a negative %s: got %v, want an error naming SagaRelay and it", field, err)
+		}
 	}
 }
 
