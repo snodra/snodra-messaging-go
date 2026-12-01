@@ -18,7 +18,8 @@ const (
 	// by default: the caller's key for one external call.
 	idempotencyKeyHeader = "idempotency-key"
 	// externalCallLease bounds one adapter call: a record still IN_PROGRESS past it belongs to a
-	// call that crashed, and its outcome is unknown.
+	// call that crashed, and its outcome is unknown. It also bounds the record's writes: the
+	// writes before the body together, and the settlement after it (see externalWriteBound).
 	externalCallLease = 5 * time.Minute
 	// externalRetryableMarker and externalUnknownOutcomeMarker are the two reserved
 	// Error.details values; the bytes are part of the protocol.
@@ -158,7 +159,9 @@ func idempotentOnly(cfg handlerConfig, name string) error {
 //
 // The records are written in short writes of their own, outside the caller's transaction and
 // after the body even when the caller's context was cancelled meanwhile: a rolled-back or
-// cancelled caller never forgets a call that happened. The handler needs a message store (Start
+// cancelled caller never forgets a call that happened. The writes wait at most the lease
+// (5 minutes): the ones before the body together, then the settlement; a write before the body
+// that cannot be made in time fails the call, a settlement that cannot is an unrecorded success. The handler needs a message store (Start
 // refuses one without) and is registered like [HandleCommand] (guards apply, Shared is refused).
 func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
 	if app == nil {
@@ -190,7 +193,10 @@ func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context,
 // and a blank key fail the attempt like any handler error, so the record is tried again and parked
 // as a dead letter after its attempts. [ExternalIdempotentEvent] says the partner de-duplicates by
 // the key. The record's writes are their own, outside the processor's transaction; the body runs
-// inside it, so a slow external call holds that transaction open. The handler needs the message
+// inside it, so a slow external call holds that transaction open, and an event in flight holds two
+// store connections (size a connection pool above the number of processors plus the concurrent
+// [AcceptExternal] calls). A record write that cannot be made within the lease fails the attempt,
+// which is tried again. The handler needs the message
 // store's external calls port: [App.Start] refuses a store without it.
 func HandleIdempotentEvent[E Message](app *App, key func(E, MessageInfo) string, h func(context.Context, E) error, opts ...EventOption) error {
 	return registerEvent[E](app, h == nil, true, opts, func(name string, cfg eventConfig) eventInvoker {
@@ -295,7 +301,7 @@ func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAda
 	if calls == nil {
 		return nil, fmt.Errorf("snodra: the idempotent %s needs the message store's external calls port", adapter)
 	}
-	owner, replay, err := a.beginExternalCall(ctx, calls, adapter, key, partnerIdempotent)
+	owner, replay, err := a.boundedBegin(ctx, calls, adapter, key, partnerIdempotent)
 	if err != nil {
 		return nil, err
 	}
@@ -303,8 +309,11 @@ func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAda
 		return replay, nil
 	}
 	result, err := callIdempotentBody(a, adapter, body)
-	// The settlement says what the body did: the caller's cancellation does not cut it short.
-	settle := context.WithoutCancel(ctx)
+	// The settlement says what the body did: the caller's cancellation does not cut it short, but
+	// it waits at most the lease (past it the record may be another call's, and every settling
+	// write matches the owner, so a late one changes nothing).
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.externalLease)
+	defer cancel()
 	if err != nil {
 		if cancelledBody(ctx, err) {
 			// Whether the external system was reached is unknown: the record stays IN_PROGRESS
@@ -329,6 +338,22 @@ func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAda
 		return nil, a.unrecordedExternalCall(settle, calls, adapter, key, owner, partnerIdempotent, cause)
 	}
 	return reply, nil
+}
+
+// boundedBegin is beginExternalCall with its writes bounded by the lease: a store that cannot
+// answer (a pool whose every connection is held by a transaction waiting for this write, for
+// example) fails the attempt instead of holding it until the caller's context ends. A record
+// inserted after a longer wait would have lapsed already. The attempt fails like any store
+// failure before the body: a HANDLER_ERROR for a command, a failed attempt (retried) for an event.
+func (a *App) boundedBegin(ctx context.Context, calls ExternalCallStore, adapter idempotentAdapter, key string, partnerIdempotent bool) (string, []byte, error) {
+	bounded, cancel := context.WithTimeout(ctx, a.externalLease)
+	defer cancel()
+	owner, replay, err := a.beginExternalCall(bounded, calls, adapter, key, partnerIdempotent)
+	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		return "", nil, fmt.Errorf("snodra: the idempotent %s could not write the record of the call with key %q within %v: %w",
+			adapter, key, a.externalLease, err)
+	}
+	return owner, replay, err
 }
 
 // cancelledBody reports a body that failed because its context ended: the context is done and the
@@ -366,7 +391,7 @@ func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, ad
 	for round := 0; round < 3; round++ {
 		now := a.now()
 		owner := uuid.New()
-		leaseUntil := now.Add(externalCallLease)
+		leaseUntil := now.Add(a.externalLease)
 		inserted, err := calls.Insert(ctx, ExternalCall{
 			Key: key, Status: ExternalCallInProgress, Attempts: 1,
 			UpdatedAt: now, LeaseUntil: leaseUntil, Owner: owner,

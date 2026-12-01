@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1510,4 +1511,162 @@ func TestIdempotentEventRegistration(t *testing.T) {
 			t.Fatalf("the missing port: %v", err)
 		}
 	})
+}
+
+// blockingExternalCalls is an external-call port whose first inserts (blockInserts) and first
+// successes (blockSucceeds) wait until their context ends, like a pool with no free connection.
+type blockingExternalCalls struct {
+	ExternalCallStore
+	blockInserts, blockSucceeds atomic.Int64
+}
+
+func (b *blockingExternalCalls) Insert(ctx context.Context, call ExternalCall) (bool, error) {
+	if b.blockInserts.Add(-1) >= 0 {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return b.ExternalCallStore.Insert(ctx, call)
+}
+
+func (b *blockingExternalCalls) Succeed(ctx context.Context, key, owner, reply string, now time.Time) (bool, error) {
+	if b.blockSucceeds.Add(-1) >= 0 {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return b.ExternalCallStore.Succeed(ctx, key, owner, reply, now)
+}
+
+type blockingExternalStore struct {
+	*MemoryMessageStore
+	calls *blockingExternalCalls
+}
+
+func (s *blockingExternalStore) ExternalCalls() ExternalCallStore { return s.calls }
+
+func newBlockingExternalStore() *blockingExternalStore {
+	base := NewMemoryMessageStore()
+	return &blockingExternalStore{MemoryMessageStore: base, calls: &blockingExternalCalls{ExternalCallStore: base.ExternalCalls()}}
+}
+
+// A record write that cannot get an answer (every connection held by a transaction waiting for
+// this write) fails the event's attempt within the lease, and the processor tries the record
+// again, instead of holding the attempt until the hard stop.
+func TestABlockedRecordWriteFailsTheAttemptWithinTheLease(t *testing.T) {
+	store := newBlockingExternalStore()
+	store.calls.blockInserts.Store(1)
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	recorder := &logRecorder{}
+	app := idempotentEventsApp(t, store, observer, Logger(slog.New(recorder)))
+	app.externalLease = 200 * time.Millisecond
+	var bodies atomic.Int64
+	if err := HandleIdempotentEvent(app, shipKey, func(context.Context, OrderPlaced) error {
+		bodies.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	began := time.Now()
+	publishOrderPlaced(t, events, "evt-1", "o-1", nil)
+	waitUntil(t, "the acknowledgement", func() bool { return observer.count() >= 1 })
+	if elapsed := time.Since(began); elapsed > 5*time.Second {
+		t.Fatalf("the blocked write held the record %v", elapsed)
+	}
+	if bodies.Load() != 1 {
+		t.Fatalf("the body ran %d times", bodies.Load())
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "ship:o-1")
+	if err != nil || record == nil || record.Status != ExternalCallSucceeded {
+		t.Fatalf("the record after the retry: %+v, %v", record, err)
+	}
+	if letters, err := store.DeadLetters().List(context.Background(), DefaultProcessor, 0); err != nil || len(letters) != 0 {
+		t.Fatalf("letters: %+v, %v", letters, err)
+	}
+	// The first attempt failed on the bounded write and the processor tried again.
+	if recorder.count(slog.LevelWarn, "an event handler failed; trying again") != 1 {
+		t.Fatalf("failed attempts logged: %d, want 1", recorder.count(slog.LevelWarn, "an event handler failed; trying again"))
+	}
+}
+
+// A settlement write that cannot get an answer gives up within the lease, even though the caller's
+// cancellation never cuts it: the call reports the unknown outcome and the record's lease settles it.
+func TestABlockedSettlementGivesUpWithinTheLease(t *testing.T) {
+	store := newBlockingExternalStore()
+	store.calls.blockSucceeds.Store(1)
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app.externalLease = 200 * time.Millisecond
+	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		return ExternalReceipt{ID: c.ID, Ticket: 1}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if elapsed := time.Since(began); elapsed > 5*time.Second {
+		t.Fatalf("the blocked settlement held the call %v", elapsed)
+	}
+	if !IsUnknownOutcome(err) {
+		t.Fatalf("the unrecorded success: %v, want unknown outcome", err)
+	}
+}
+
+// A body whose own timeout expires while the handler's context is alive failed like any error:
+// the record is FAILED, not left in progress.
+func TestABodysOwnTimeoutIsAFailure(t *testing.T) {
+	app, store := externalTestApp(t)
+	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		call, cancel := context.WithTimeout(ctx, time.Millisecond)
+		defer cancel()
+		<-call.Done()
+		return ExternalReceipt{}, fmt.Errorf("the partner did not answer: %w", call.Err())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1")); err == nil {
+		t.Fatal("the timed-out call succeeded")
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "job-1")
+	if err != nil || record == nil || record.Status != ExternalCallFailed || !strings.Contains(record.Error, "deadline exceeded") {
+		t.Fatalf("the record after the body's own timeout: %+v, %v", record, err)
+	}
+}
+
+// G-25 on the event path: a webhook delivery whose request context ends while the body runs leaves
+// the record IN_PROGRESS and no ingress marker, and the partner's repeat is refused as in progress.
+func TestACancelledDeliveryLeavesTheEventCallInProgress(t *testing.T) {
+	store := NewMemoryMessageStore()
+	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
+	var bodies atomic.Int64
+	if err := HandleIdempotentEvent(app, func(e whHook, _ MessageInfo) string { return "print:" + e.JobID },
+		func(ctx context.Context, e whHook) error {
+			bodies.Add(1)
+			cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
+			cancel()
+			<-ctx.Done()
+			return ctx.Err()
+		}); err != nil {
+		t.Fatal(err)
+	}
+	start(t, app)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := AcceptExternal(context.WithValue(ctx, cancelKey{}, cancel), app, "printer", "evt-1", whHook{JobID: "j1"}); err == nil {
+		t.Fatal("the cancelled delivery was accepted")
+	}
+	record, err := store.ExternalCalls().Find(context.Background(), "print:j1")
+	if err != nil || record == nil || record.Status != ExternalCallInProgress || record.Owner == "" {
+		t.Fatalf("the record after the cancelled delivery: %+v, %v", record, err)
+	}
+	is(t, markerExists(t, store, IngressMarkerPrefix+"printer:evt-1"), false)
+	_, err = AcceptExternal(context.Background(), app, "printer", "evt-1", whHook{JobID: "j1"})
+	if !IsRetryable(err) || !strings.Contains(err.Error(), "in progress") {
+		t.Fatalf("the repeat within the lease: %v, want in progress", err)
+	}
+	is(t, markerExists(t, store, IngressMarkerPrefix+"printer:evt-1"), false)
+	if bodies.Load() != 1 {
+		t.Fatalf("the body ran %d times", bodies.Load())
+	}
 }
