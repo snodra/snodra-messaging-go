@@ -260,23 +260,9 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			return nil
 		}
 	}
-	if len(handlers) == 0 {
-		if a.sagaRuntime != nil && a.sagaRuntime.interested(typeName) && s.p.name == DefaultProcessor {
-			failure, err := a.runSagaStage(ctx, s, d, id, typeName)
-			if err != nil {
-				return err
-			}
-			outcome := consumedHandled
-			if failure != nil {
-				a.sagaStageGivenUp(s.p, failure)
-				outcome = consumedFailed
-			} else {
-				s.p.processedTotal.Add(1)
-			}
-			a.acknowledge(s.p, s.sub, d)
-			a.tel.eventConsumed(s.p.name, typeName, outcome)
-			return nil
-		}
+	sagasOnly := len(handlers) == 0 && a.sagaRuntime != nil && a.sagaRuntime.interested(typeName) &&
+		s.p.name == DefaultProcessor
+	if len(handlers) == 0 && !sagasOnly {
 		a.log.Debug("an event type has no handler in the processor; acknowledging it",
 			"processor", s.p.name, "type", typeName)
 		a.acknowledge(s.p, s.sub, d)
@@ -289,6 +275,22 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 			"processor", s.p.name, "type", typeName, "source", s.p.subscription.Source,
 			"segment", d.Segment, "position", d.Position)
 		return a.parkInvalid(ctx, s, d, typeName, "payload is not a JSON object")
+	}
+	if sagasOnly {
+		failure, err := a.runSagaStage(ctx, s, d, id, typeName)
+		if err != nil {
+			return err
+		}
+		outcome := consumedHandled
+		if failure != nil {
+			a.sagaStageGivenUp(s.p, failure)
+			outcome = consumedFailed
+		} else {
+			s.p.processedTotal.Add(1)
+		}
+		a.acknowledge(s.p, s.sub, d)
+		a.tel.eventConsumed(s.p.name, typeName, outcome)
+		return nil
 	}
 	scope := eventHandling(id, typeName, d.Headers)
 	replay := a.inReplay(s.p, d)

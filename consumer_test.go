@@ -906,3 +906,45 @@ func TestASagasOnlyRecordCountsAsProcessed(t *testing.T) {
 	is(t, status.GetProcessedTotal(), uint64(1))
 	is(t, status.GetFailedTotal(), uint64(0))
 }
+
+// A record only the sagas handle whose payload is not a JSON object is malformed like any other:
+// parked as an INVALID letter (mode collection) before the saga stage sees it.
+func TestASagasOnlyRecordThatIsNotAnObjectIsInvalid(t *testing.T) {
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	observer := &ackObserver{EventStore: events}
+	rec := &recorder{}
+	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()),
+		Telemetry(rec), OutboxEnabled(false))
+	var ran atomic.Int64
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error {
+				ran.Add(1)
+				return nil
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := events.Publish(context.Background(), OutgoingEvent{Source: DefaultEventsSource, ID: "e-1",
+		Type: "orders.OrderPlaced", Headers: map[string]string{HeaderType: "orders.OrderPlaced", HeaderID: "e-1"},
+		Payload: []byte(`["not","an","object"]`)}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the acknowledgement", func() bool { return observer.count() >= 1 })
+	is(t, ran.Load(), int64(0))
+	letters, err := store.DeadLetters().List(context.Background(), DefaultProcessor, 0)
+	if err != nil || len(letters) != 1 || letters[0].Reason != DeadLetterInvalid {
+		t.Fatalf("letters: %+v, %v", letters, err)
+	}
+	if failure, err := store.Sagas().Failures.Find(context.Background(), "orders:e-1"); err != nil || failure != nil {
+		t.Fatalf("the saga stage saw the malformed record: %+v, %v", failure, err)
+	}
+	_, consumed, _ := rec.events()
+	if len(consumed) != 1 || consumed[0].typ != "orders.OrderPlaced" || consumed[0].outcome != consumedParked {
+		t.Fatalf("consumed: %+v", consumed)
+	}
+}
