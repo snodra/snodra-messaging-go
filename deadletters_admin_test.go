@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/snodra/snodra-messaging-go/internal/fakehub"
+	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
 
 // adminLetter is a parked orders.OrderPlaced record of processor at position, keyed by key (none
@@ -147,7 +148,7 @@ func TestListIsOldestFirstAndBoundedAcrossProcessors(t *testing.T) {
 	if _, err := letters.List(ctx, "", -1); err == nil {
 		t.Fatal("a negative limit was accepted")
 	}
-	if _, err := letters.List(ctx, "billing", 0); err == nil || !strings.Contains(err.Error(), "billing") {
+	if _, err := letters.List(ctx, "billing", 0); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
 		t.Fatalf("a processor this instance does not run: %v", err)
 	}
 }
@@ -181,7 +182,7 @@ func TestCountPerProcessorAndInAll(t *testing.T) {
 			t.Fatalf("Count(%q) = %d, want %d", processor, got, want)
 		}
 	}
-	if _, err := letters.Count(ctx, "billing"); err == nil {
+	if _, err := letters.Count(ctx, "billing"); !errors.Is(err, ErrInvalid) {
 		t.Fatal("a processor this instance does not run was counted")
 	}
 }
@@ -316,14 +317,16 @@ func TestAnUnknownIdIsNotFound(t *testing.T) {
 	// A letter of a processor this instance does not run is refused by name, never touched.
 	foreign := adminLetter("billing", "1", "", DeadLetterHandlerFailed, adminT0)
 	park(t, store, foreign)
-	if _, err := app.DeadLetters().Retry(context.Background(), foreign.ID); err == nil || !strings.Contains(err.Error(), "billing") {
+	result, err = app.DeadLetters().Retry(context.Background(), foreign.ID)
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
 		t.Fatalf("Retry of a foreign letter: %v", err)
 	}
-	if _, _, err := app.DeadLetters().Get(context.Background(), foreign.ID); err == nil {
-		t.Fatal("Get of a foreign letter was answered")
+	is(t, result, RetryResult{}) // with an error the outcome is none, never RetryRetried
+	if _, _, err := app.DeadLetters().Get(context.Background(), foreign.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Get of a foreign letter: %v", err)
 	}
-	if _, err := app.DeadLetters().Discard(context.Background(), foreign.ID); err == nil {
-		t.Fatal("Discard of a foreign letter was answered")
+	if _, err := app.DeadLetters().Discard(context.Background(), foreign.ID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Discard of a foreign letter: %v", err)
 	}
 	if kept := letterOf(t, store, foreign.ID); kept == nil || kept.Attempts != foreign.Attempts {
 		t.Fatalf("a foreign letter changed: %+v", kept)
@@ -360,8 +363,8 @@ func TestRetryAllGoesKeyByKeyInOrderAndStopsAKeyAtItsFirstFailure(t *testing.T) 
 	if letterOf(t, store, other.ID) == nil {
 		t.Fatal("retry-all touched another processor's letter")
 	}
-	if _, err := app.DeadLetters().RetryAll(context.Background(), "billing"); err == nil {
-		t.Fatal("RetryAll of a processor this instance does not run")
+	if _, err := app.DeadLetters().RetryAll(context.Background(), "billing"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RetryAll of a processor this instance does not run: %v", err)
 	}
 }
 
@@ -384,36 +387,48 @@ func TestDiscardDeletesAndAnswersFalseForAnUnknownId(t *testing.T) {
 }
 
 func TestEveryCallFailsOutsideCollectionMode(t *testing.T) {
-	for _, mode := range []string{DeadLetterModeLog} {
+	check := func(t *testing.T, letters *DeadLetters, id, want string) {
+		t.Helper()
+		ctx := context.Background()
+		verify := func(what string, err error) {
+			t.Helper()
+			if !errors.Is(err, ErrDeadLettersNotKept) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		_, err := letters.List(ctx, "", 0)
+		verify("List", err)
+		_, _, err = letters.Get(ctx, id)
+		verify("Get", err)
+		_, err = letters.Count(ctx, "")
+		verify("Count", err)
+		_, err = letters.Retry(ctx, id)
+		verify("Retry", err)
+		_, err = letters.RetryAll(ctx, DefaultProcessor)
+		verify("RetryAll", err)
+		_, err = letters.Discard(ctx, id)
+		verify("Discard", err)
+	}
+	for _, mode := range []string{DeadLetterModeLog, DeadLetterModeEventStore} {
 		t.Run(mode, func(t *testing.T) {
-			app, store, _ := adminApp(t, nil, DeadLetterMode(mode))
+			base, err := NewMemoryEventStoreWithSegments(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app, store, _ := adminApp(t, nil, DeadLetterMode(mode),
+				WithEventStore(&nativeDeadLetterEvents{MemoryEventStore: base}))
 			letter := adminLetter(DefaultProcessor, "1", "", DeadLetterHandlerFailed, adminT0)
 			park(t, store, letter)
-			ctx := context.Background()
-			letters := app.DeadLetters()
-			check := func(what string, err error) {
-				t.Helper()
-				if !errors.Is(err, ErrDeadLettersNotKept) || !strings.Contains(err.Error(), mode) {
-					t.Fatalf("%s in mode %s: %v", what, mode, err)
-				}
-			}
-			_, err := letters.List(ctx, "", 0)
-			check("List", err)
-			_, _, err = letters.Get(ctx, letter.ID)
-			check("Get", err)
-			_, err = letters.Count(ctx, "")
-			check("Count", err)
-			_, err = letters.Retry(ctx, letter.ID)
-			check("Retry", err)
-			_, err = letters.RetryAll(ctx, DefaultProcessor)
-			check("RetryAll", err)
-			_, err = letters.Discard(ctx, letter.ID)
-			check("Discard", err)
+			check(t, app.DeadLetters(), letter.ID, "mode "+mode)
 			if letterOf(t, store, letter.ID) == nil {
 				t.Fatal("a call outside collection touched the store")
 			}
 		})
 	}
+	t.Run("no message store", func(t *testing.T) {
+		app := eventsApp(t)
+		check(t, app.DeadLetters(), "default:snodra.events:0:1", "no message store")
+	})
 }
 
 // Every call takes the caller's context: one that ended fails at once and changes nothing.
@@ -496,9 +511,12 @@ func TestARetriedLetterDoesNotRunASucceededIdempotentBodyAgain(t *testing.T) {
 
 // blockingHandlerApp is a started app served by hub whose default handler signals entered and
 // waits for release before it returns.
-func blockingHandlerApp(t *testing.T, hub *fakehub.Hub, store MessageStore, ran *atomic.Int64, entered, release chan struct{}) (*App, *fakehub.Stream) {
+func blockingHandlerApp(t *testing.T, hub *fakehub.Hub, store MessageStore, ran *atomic.Int64, entered, release chan struct{}, opts ...func(*App)) (*App, *fakehub.Stream) {
 	t.Helper()
 	return l3Serving(t, hub, func(app *App) {
+		for _, o := range opts {
+			o(app)
+		}
 		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
 			ran.Add(1)
 			select {
@@ -549,4 +567,190 @@ func TestALocalRetryRacingTheHubsRetryAppliesTheLetterOnce(t *testing.T) {
 	if letterOf(t, store, letter.ID) != nil {
 		t.Fatal("the letter is still parked")
 	}
+}
+
+// The hub's retry or discard of a letter that a local retry holds waits a short bound, then is
+// refused LOCKED, well inside the hub's time for the request; the local retry goes on.
+func TestTheHubsActionOnALetterHeldLocallyIsLocked(t *testing.T) {
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	var ran atomic.Int64
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	app, s := blockingHandlerApp(t, hub, store, &ran, entered, release, func(app *App) {
+		app.hubLockWait = 50 * ms
+	})
+	t.Cleanup(releaseAll)
+	letter := adminLetter(DefaultProcessor, "1", "", DeadLetterHandlerFailed, adminT0)
+	park(t, store, letter)
+
+	local := make(chan RetryResult, 1)
+	go func() {
+		result, err := app.DeadLetters().Retry(context.Background(), letter.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		local <- result
+	}()
+	<-entered
+	for i, request := range []*hubpb.ServerMessage{
+		deadLetterRetryControl("retry-1", DefaultProcessor, letter.ID),
+		deadLetterDiscardControl("discard-1", DefaultProcessor, letter.ID),
+		deadLetterRetryAllControl("retry-all-1", DefaultProcessor),
+	} {
+		started := time.Now()
+		s.Send(t, request)
+		refused := s.RecvControlReply(t).GetRefused()
+		if refused == nil || refused.GetCode() != hubpb.ControlRefusal_CONTROL_REFUSAL_LOCKED ||
+			!strings.Contains(refused.GetMessage(), "try again") {
+			t.Fatalf("request %d: %v", i, refused)
+		}
+		if i < 2 && !strings.Contains(refused.GetMessage(), letter.ID) {
+			t.Fatalf("request %d does not name the letter: %v", i, refused)
+		}
+		within(t, time.Since(started), 50*ms, 2*time.Second)
+	}
+	is(t, ran.Load(), int64(1))
+	releaseAll()
+	is(t, (<-local).Outcome, RetryRetried)
+	if letterOf(t, store, letter.ID) != nil {
+		t.Fatal("the letter is still parked")
+	}
+}
+
+// The app's hard stop ends a local retry whose handlers are running: the transaction rolls back
+// and no failure is recorded.
+func TestTheHardStopEndsALocalRetryAndRecordsNoFailure(t *testing.T) {
+	store := NewMemoryMessageStore()
+	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
+	entered := make(chan struct{}, 1)
+	if err := HandleEvent(app, func(ctx context.Context, _ OrderPlaced) error {
+		entered <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	letter := adminLetter(DefaultProcessor, "1", "", DeadLetterHandlerFailed, adminT0)
+	park(t, store, letter)
+	type answer struct {
+		result RetryResult
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		result, err := app.DeadLetters().Retry(context.Background(), letter.ID)
+		done <- answer{result, err}
+	}()
+	<-entered
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = app.Shutdown(ctx)
+	var got answer
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hard stop did not end the local retry")
+	}
+	if !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("the retry ended by the hard stop: %+v", got)
+	}
+	is(t, got.result, RetryResult{})
+	kept := letterOf(t, store, letter.ID)
+	if kept == nil || kept.Attempts != letter.Attempts || kept.Error != letter.Error {
+		t.Fatalf("the hard stop recorded a failure: %+v", kept)
+	}
+	if exists, _ := store.Processed().Exists(context.Background(), ProcessorMarker(DefaultProcessor, letter.EventID)); exists {
+		t.Fatal("the rolled-back retry left its marker")
+	}
+}
+
+// Two instances on one message store retrying one letter apply it at most once, whatever the
+// interleaving: the marker and the letter's deletion commit together (the in-process wait does
+// not reach across instances).
+func TestTwoInstancesRetryingOneLetterApplyItOnce(t *testing.T) {
+	store := NewMemoryMessageStore()
+	newInstance := func(instance string) *App {
+		app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), Instance(instance),
+			withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
+		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+			// The effect commits with the retry's transaction, or not at all.
+			if err := Publish(ctx, app, OrderShipped{OrderID: event.OrderID}); err != nil {
+				return err
+			}
+			time.Sleep(5 * ms) // both retries overlap
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		return app
+	}
+	apps := []*App{newInstance("i-1"), newInstance("i-2")}
+	letter := adminLetter(DefaultProcessor, "1", "", DeadLetterHandlerFailed, adminT0)
+	park(t, store, letter)
+	published := func() int {
+		pending, err := store.Outbox().Pending(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(pending)
+	}
+
+	retried := 0
+	for round := 0; round < 20 && letterOf(t, store, letter.ID) != nil; round++ {
+		results := make(chan RetryResult, len(apps))
+		var wg sync.WaitGroup
+		for _, app := range apps {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				result, err := app.DeadLetters().Retry(context.Background(), letter.ID)
+				if err != nil {
+					t.Error(err)
+				}
+				results <- result
+			}()
+		}
+		wg.Wait()
+		close(results)
+		for result := range results {
+			if result.Outcome == RetryRetried {
+				retried++
+			}
+		}
+		if retried > 1 || published() > 1 {
+			t.Fatalf("round %d: applied more than once (%d retried, %d published)", round, retried, published())
+		}
+		if retried == 0 {
+			// Both lost to each other: nothing was applied, the letter is still there.
+			if letterOf(t, store, letter.ID) == nil || published() != 0 {
+				t.Fatalf("round %d: a failed round changed the store", round)
+			}
+			// One at a time it goes through.
+			result, err := apps[round%2].DeadLetters().Retry(context.Background(), letter.ID)
+			if err != nil || result.Outcome != RetryRetried {
+				t.Fatalf("the retry on its own: %+v, %v", result, err)
+			}
+			retried++
+		}
+	}
+	is(t, retried, 1)
+	if letterOf(t, store, letter.ID) != nil {
+		t.Fatal("the letter is still parked")
+	}
+	for _, app := range apps {
+		result, err := app.DeadLetters().Retry(context.Background(), letter.ID)
+		if err != nil || result.Outcome != RetryNotFound {
+			t.Fatalf("a retry after it was applied: %+v, %v", result, err)
+		}
+	}
+	is(t, published(), 1)
 }

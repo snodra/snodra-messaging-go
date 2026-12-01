@@ -159,14 +159,14 @@ const (
 
 // retryDeadLetter retries the letter id of p (a letter that is gone, or of another processor, is
 // NotFound): stage 1 of p runs under the record's marker, and the letter is deleted in that same
-// transaction, which begins from txBase (the hub's control runs it from the handlers' base
-// context, the service's own call from its context). A SEQUENCED letter whose earlier letter is
-// still parked is Blocked; an INVALID letter is NotRetriable; one whose marker existed already is
-// Duplicate (the letter is deleted). The retries of one letter on this instance take turns, and
-// each reads the letter again once it has its turn. The error is a store failure, or ctx ending
+// transaction, which begins from run.txBase (see adminRun). A SEQUENCED letter whose earlier
+// letter is still parked is Blocked; an INVALID letter is NotRetriable; one whose marker existed
+// already is Duplicate (the letter is deleted). The retries of one letter on this instance take
+// turns (a hub's control waits at most run.lockWait, then errAdminBusy), and each reads the
+// letter again once it has its turn. The error is a store failure, or ctx or run.txBase ending
 // (then nothing about the letter was recorded).
-func (a *App) retryDeadLetter(ctx, txBase context.Context, p *processor, id string) (RetryResult, error) {
-	unlock, err := a.adminLocks.lock(ctx, letterLockKey(id))
+func (a *App) retryDeadLetter(ctx context.Context, run adminRun, p *processor, id string) (RetryResult, error) {
+	unlock, err := a.adminLocks.lock(ctx, letterLockKey(id), run.lockWait)
 	if err != nil {
 		return RetryResult{}, err
 	}
@@ -228,7 +228,7 @@ func (a *App) retryDeadLetter(ctx, txBase context.Context, p *processor, id stri
 	}
 	markerID := ProcessorMarker(p.name, dedupeID)
 	scope := eventHandling(dedupeID, typeName, letter.Headers)
-	done, duplicate, gone, failure := a.retryStage1(txBase, p, letter, markerID, typeName, handlers, scope)
+	done, duplicate, gone, failure := a.retryStage1(run.txBase, p, letter, markerID, typeName, handlers, scope)
 	switch {
 	case gone:
 		return RetryResult{Outcome: RetryNotFound}, nil
@@ -246,10 +246,12 @@ func (a *App) retryDeadLetter(ctx, txBase context.Context, p *processor, id stri
 		a.log.Info("retried a dead letter", "processor", p.name, "letter", letter.ID)
 		return RetryResult{Outcome: RetryRetried}, nil
 	}
-	if err := ctx.Err(); err != nil {
-		// The caller gave up while the handlers ran: the transaction rolled back, and the
-		// letter is left as it was.
-		return RetryResult{}, err
+	for _, ended := range []context.Context{ctx, run.txBase} {
+		if err := ended.Err(); err != nil {
+			// The caller gave up, or the app's hard stop came, while the handlers ran: the
+			// transaction rolled back, and the letter is left as it was.
+			return RetryResult{}, err
+		}
 	}
 	return a.deadLetterRetryFailed(ctx, letter, deadLetterErrorOf(failure))
 }
@@ -327,9 +329,9 @@ func (a *App) deadLetterRetryFailed(ctx context.Context, letter *DeadLetter, fai
 // retryAllDeadLetters retries every letter of p: per key in position order, a key stopping at
 // its first failure (its later letters count as blocked); then the keyless letters by parkedAt.
 // INVALID letters, letters gone meanwhile and letters of another version are skipped. Each
-// retry's transaction begins from txBase (see retryDeadLetter). When ctx ends part-way, the
-// counts so far come with its error.
-func (a *App) retryAllDeadLetters(ctx, txBase context.Context, p *processor) (RetryAllResult, error) {
+// letter is retried as run says (see retryDeadLetter). When ctx ends part-way, the counts so far
+// come with its error.
+func (a *App) retryAllDeadLetters(ctx context.Context, run adminRun, p *processor) (RetryAllResult, error) {
 	read, cancel := a.storeCall(ctx)
 	summaries, err := a.cfg.store.DeadLetters().Summaries(read, p.name)
 	cancel()
@@ -386,7 +388,7 @@ func (a *App) retryAllDeadLetters(ctx, txBase context.Context, p *processor) (Re
 				outcome.Blocked++
 				continue
 			}
-			result, err := a.retryDeadLetter(ctx, txBase, p, summary.ID)
+			result, err := a.retryDeadLetter(ctx, run, p, summary.ID)
 			if err != nil {
 				return outcome, err
 			}

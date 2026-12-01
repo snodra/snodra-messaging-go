@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -14,13 +15,20 @@ import (
 func sagaFailuresApp(t *testing.T) (*App, *MemoryMessageStore, *recorder, *brokenOrders) {
 	t.Helper()
 	store := NewMemoryMessageStore()
+	app, rec, broken := sagaFailuresAppOn(t, store, &brokenOrders{ids: map[string]bool{}})
+	return app, store, rec, broken
+}
+
+// sagaFailuresAppOn is sagaFailuresApp on store, failing for broken's ids, with opts.
+func sagaFailuresAppOn(t *testing.T, store *MemoryMessageStore, broken *brokenOrders, opts ...Option) (*App, *recorder, *brokenOrders) {
+	t.Helper()
 	rec := &recorder{}
 	settings := consumerSettings()
 	settings.sagaInitialBackoff = ms
 	settings.sagaHandlerPause = ms
-	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()),
-		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false), Telemetry(rec))
-	broken := &brokenOrders{ids: map[string]bool{}}
+	all := append([]Option{WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false), Telemetry(rec)}, opts...)
+	app := eventsApp(t, all...)
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, _ *SagaContext, state *sagaState, event OrderPlaced) error {
@@ -44,7 +52,7 @@ func sagaFailuresApp(t *testing.T) (*App, *MemoryMessageStore, *recorder, *broke
 	if err := app.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	return app, store, rec, broken
+	return app, rec, broken
 }
 
 // brokenOrders is the order ids the orders saga fails on.
@@ -161,7 +169,7 @@ func TestARetryAppliesTheEventAndDeletesTheFailure(t *testing.T) {
 	if err := store.Sagas().Failures.Save(context.Background(), foreign); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.SagaFailures().Retry(context.Background(), foreign.ID); err == nil || !strings.Contains(err.Error(), "billing") {
+	if _, err := app.SagaFailures().Retry(context.Background(), foreign.ID); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
 		t.Fatalf("Retry of a type this service does not run: %v", err)
 	}
 	if kept, err := store.Sagas().Failures.Find(context.Background(), foreign.ID); err != nil || kept == nil || kept.Attempts != 2 {
@@ -230,7 +238,7 @@ func TestRetryAllAnswersHowManyWereApplied(t *testing.T) {
 	if err := store.Sagas().Failures.Save(context.Background(), foreign); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.SagaFailures().RetryAll(context.Background(), "billing"); err == nil || !strings.Contains(err.Error(), "billing") {
+	if _, err := app.SagaFailures().RetryAll(context.Background(), "billing"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
 		t.Fatalf("RetryAll of a type this service does not run: %v", err)
 	}
 	if n, err := app.SagaFailures().RetryAll(context.Background(), "returns"); err != nil || n != 0 {
@@ -315,4 +323,125 @@ func TestASagaFailureCallHonoursItsContext(t *testing.T) {
 		t.Fatalf("a cancelled call changed the failure: %+v, %v", kept, err)
 	}
 	is(t, liveOrders(t, store, "o-1"), 0)
+}
+
+// Two instances on one message store retrying one parked event apply it at most once: each
+// attempt deletes the failure in the transaction that applies the event (the in-process wait does
+// not reach across instances).
+func TestTwoInstancesRetryingOneFailureApplyItOnce(t *testing.T) {
+	store := NewMemoryMessageStore()
+	broken := &brokenOrders{ids: map[string]bool{}}
+	first, _, _ := sagaFailuresAppOn(t, store, broken, Instance("i-1"))
+	second, _, _ := sagaFailuresAppOn(t, store, broken, Instance("i-2"))
+	broken.set("o-1", true)
+	sagaOrderEvent(t, first, "e-1", "o-1")
+	broken.set("o-1", false)
+
+	applied := 0
+	for round := 0; round < 20; round++ {
+		if failure, err := store.Sagas().Failures.Find(context.Background(), "orders:e-1"); err != nil {
+			t.Fatal(err)
+		} else if failure == nil {
+			break
+		}
+		results := make(chan bool, 2)
+		var wg sync.WaitGroup
+		for _, app := range []*App{first, second} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := app.SagaFailures().Retry(context.Background(), "orders:e-1")
+				if err != nil {
+					t.Error(err)
+				}
+				results <- ok
+			}()
+		}
+		wg.Wait()
+		close(results)
+		for ok := range results {
+			if ok {
+				applied++
+			}
+		}
+		if applied > 1 || liveOrders(t, store, "o-1") > 1 {
+			t.Fatalf("round %d: applied more than once (%d answered applied, %d instances)",
+				round, applied, liveOrders(t, store, "o-1"))
+		}
+	}
+	is(t, applied, 1)
+	is(t, liveOrders(t, store, "o-1"), 1)
+	for _, app := range []*App{first, second} {
+		if ok, err := app.SagaFailures().Retry(context.Background(), "orders:e-1"); err != nil || ok {
+			t.Fatalf("a retry after it was applied: %t, %v", ok, err)
+		}
+	}
+}
+
+// A re-apply chooses the handlers as a delivery does: for a saga type that starts on two event
+// types, the parked event's own start handler starts the instance, and the other type's does not
+// run.
+func TestARetryOfASagaThatStartsOnTwoEventTypesRunsTheEventsOwnStart(t *testing.T) {
+	store := NewMemoryMessageStore()
+	settings := consumerSettings()
+	settings.sagaInitialBackoff = ms
+	settings.sagaHandlerPause = ms
+	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
+	var mu sync.Mutex
+	var ran []string
+	var shippedBroken atomic.Bool
+	shippedBroken.Store(true)
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, _ *SagaContext, state *sagaState, _ OrderPlaced) error {
+				mu.Lock()
+				ran = append(ran, "placed")
+				mu.Unlock()
+				state.Step = "placed"
+				return nil
+			}))
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderShipped) string { return e.OrderID }),
+			func(_ context.Context, _ *SagaContext, state *sagaState, _ OrderShipped) error {
+				mu.Lock()
+				ran = append(ran, "shipped")
+				mu.Unlock()
+				if shippedBroken.Load() {
+					return errors.New("cannot start on a shipment yet")
+				}
+				state.Step = "shipped"
+				return nil
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderShipped",
+		headers: map[string]string{HeaderCorrelationID: "c-1"}}, []byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if failure, err := store.Sagas().Failures.Find(context.Background(), "orders:e-1"); err != nil || failure == nil {
+		t.Fatalf("the parked shipment: %+v, %v", failure, err)
+	}
+	mu.Lock()
+	ran = nil
+	mu.Unlock()
+
+	shippedBroken.Store(false)
+	applied, err := app.SagaFailures().Retry(context.Background(), "orders:e-1")
+	if err != nil || !applied {
+		t.Fatalf("Retry: %t, %v", applied, err)
+	}
+	mu.Lock()
+	is(t, strings.Join(ran, ","), "shipped")
+	mu.Unlock()
+	live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	if err != nil || len(live) != 1 {
+		t.Fatalf("live: %+v, %v", live, err)
+	}
+	if state, _ := sagaStateOf(t, store, live[0].ID); state.Step != "shipped" {
+		t.Fatalf("the saga: %+v", state)
+	}
 }

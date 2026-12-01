@@ -261,11 +261,15 @@ func (c *controlPlane) deadLetterList(ctx context.Context, req *hubpb.ControlReq
 			fmt.Sprintf("limit must be 1 to %d, was %d", maxDeadLetterList, limit))
 	}
 	store := c.app.cfg.store.DeadLetters()
-	letters, err := store.List(ctx, req.GetProcessor(), int(limit))
+	read, cancel := c.app.storeCall(ctx)
+	letters, err := store.List(read, req.GetProcessor(), int(limit))
+	cancel()
 	if err != nil {
 		return c.deadLetterFailure(req, err)
 	}
-	total, err := store.Count(ctx, req.GetProcessor())
+	count, cancel := c.app.storeCall(ctx)
+	total, err := store.Count(count, req.GetProcessor())
+	cancel()
 	if err != nil {
 		return c.deadLetterFailure(req, err)
 	}
@@ -296,9 +300,9 @@ func (c *controlPlane) deadLetterRetry(ctx context.Context, req *hubpb.ControlRe
 		return controlRetry(req, RetryResult{Outcome: RetryNotFound})
 	}
 	p := c.app.processorByName(req.GetProcessor())
-	outcome, err := c.app.retryDeadLetter(ctx, c.app.handlerCtx, p, id)
+	outcome, err := c.app.retryDeadLetter(ctx, c.hubRun(), p, id)
 	if err != nil {
-		return c.deadLetterFailure(req, err)
+		return c.letterFailure(req, id, err)
 	}
 	return controlRetry(req, outcome)
 }
@@ -309,7 +313,7 @@ func (c *controlPlane) deadLetterRetryAll(ctx context.Context, req *hubpb.Contro
 		return refusal
 	}
 	p := c.app.processorByName(req.GetProcessor())
-	outcome, err := c.app.retryAllDeadLetters(ctx, c.app.handlerCtx, p)
+	outcome, err := c.app.retryAllDeadLetters(ctx, c.hubRun(), p)
 	if err != nil {
 		return c.deadLetterFailure(req, err)
 	}
@@ -341,9 +345,9 @@ func (c *controlPlane) deadLetterDiscard(ctx context.Context, req *hubpb.Control
 		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_NOT_FOUND,
 			"no dead letter "+id+" in processor "+req.GetProcessor())
 	}
-	deleted, err := c.app.discardDeadLetter(ctx, req.GetProcessor(), id)
+	deleted, err := c.app.discardDeadLetter(ctx, c.hubRun(), req.GetProcessor(), id)
 	if err != nil {
-		return c.deadLetterFailure(req, err)
+		return c.letterFailure(req, id, err)
 	}
 	if !deleted {
 		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_NOT_FOUND,
@@ -366,8 +370,28 @@ func (c *controlPlane) letterOf(ctx context.Context, req *hubpb.ControlRequest, 
 	return letter, nil
 }
 
-// deadLetterFailure is the refusal of a dead-letter store that failed or is not there.
+// hubRun is how the hub's dead-letter actions run: their transaction from the handlers' base
+// context, and a short wait for a letter that a retry on this instance holds.
+func (c *controlPlane) hubRun() adminRun {
+	return adminRun{txBase: c.app.handlerCtx, lockWait: c.app.hubLockWait}
+}
+
+// letterFailure is deadLetterFailure for an action on the letter id: LOCKED names it.
+func (c *controlPlane) letterFailure(req *hubpb.ControlRequest, id string, err error) *hubpb.ControlReply {
+	if errors.Is(err, errAdminBusy) {
+		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_LOCKED,
+			"dead letter "+id+" is being retried on this instance; try again")
+	}
+	return c.deadLetterFailure(req, err)
+}
+
+// deadLetterFailure is the refusal of a dead-letter store that failed or is not there, or LOCKED
+// for a letter that a retry on this instance held past the control's wait.
 func (c *controlPlane) deadLetterFailure(req *hubpb.ControlRequest, err error) *hubpb.ControlReply {
+	if errors.Is(err, errAdminBusy) {
+		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_LOCKED,
+			"a dead letter of processor "+req.GetProcessor()+" is being retried on this instance; try again")
+	}
 	if errors.Is(err, ErrUnsupported) {
 		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
 			"the message store has no dead-letter port")

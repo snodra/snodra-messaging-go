@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // ErrDeadLettersNotKept is the error of every [DeadLetters] call when the instance keeps no dead
@@ -18,12 +19,13 @@ var ErrDeadLettersNotKept = errors.New("snodra: dead letters are not kept")
 //
 // It works on any instance of the service, but only for the processors this instance runs (one
 // with an event handler in it, and the default processor when sagas run) once the app started:
-// a call naming another processor, or a letter of one, fails naming it and changes nothing.
-// Outside mode collection every call fails with [ErrDeadLettersNotKept].
+// a call naming another processor, or a letter of one, fails with an error wrapping [ErrInvalid]
+// that names it, and changes nothing. Outside mode collection (or without a message store) every
+// call fails with [ErrDeadLettersNotKept]. Any other error is the store's or the context's.
 //
 // Every call takes the caller's context and honours its cancellation; each store call outside a
-// retry's transaction is also bounded by the library's store-write bound. A retry runs the
-// letter's handlers on the calling goroutine.
+// retry's transaction is also bounded (5 s). A retry runs the letter's handlers on the calling
+// goroutine, in a transaction that also ends when the app's hard stop ends the handlers.
 //
 //   - [DeadLetters.Retry] runs the letter's processor's stage 1 (all its handlers for the type,
 //     under the processor's marker) once, in one transaction with the letter's deletion: handled
@@ -40,7 +42,9 @@ var ErrDeadLettersNotKept = errors.New("snodra: dead letters are not kept")
 //
 // A letter is applied at most once: the marker and the letter's deletion commit together, so of
 // two retries (two callers, or this one and the hub's control) one applies it and the other finds
-// it gone or handled; on one instance the retries of one letter also wait for each other.
+// it gone or handled; on one instance the retries and discards of one letter also wait for each
+// other. That wait is not re-entrant: a handler must not retry or discard the letter it is
+// handling, which would wait for itself until its context ends.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Processor control).
 type DeadLetters struct {
 	app *App
@@ -49,12 +53,13 @@ type DeadLetters struct {
 // DeadLetters is the administration of the instance's dead letters.
 func (a *App) DeadLetters() *DeadLetters { return &DeadLetters{app: a} }
 
-// RetryOutcome is what [DeadLetters.Retry] did with a letter.
+// RetryOutcome is what [DeadLetters.Retry] did with a letter. Its zero value is none of them: the
+// RetryResult returned with an error.
 type RetryOutcome int
 
 const (
 	// RetryRetried: stage 1 ran and committed together with the letter's deletion.
-	RetryRetried RetryOutcome = iota
+	RetryRetried RetryOutcome = iota + 1
 	// RetryDuplicate: the processor's marker existed already (stage 1 had run): the letter was
 	// deleted.
 	RetryDuplicate
@@ -168,7 +173,8 @@ func (d *DeadLetters) Count(ctx context.Context, processor string) (int64, error
 }
 
 // Retry retries the letter id once; see [RetryOutcome] and [DeadLetters]. The error is a store
-// failure, the caller's context ending, or a letter of a processor this instance does not run.
+// failure, the caller's context (or the app's hard stop) ending, or a letter of a processor this
+// instance does not run ([ErrInvalid]); with an error the result is the zero RetryResult.
 func (d *DeadLetters) Retry(ctx context.Context, id string) (RetryResult, error) {
 	a := d.app
 	letter, err := a.ownLetter(ctx, id)
@@ -182,7 +188,9 @@ func (d *DeadLetters) Retry(ctx context.Context, id string) (RetryResult, error)
 	if err != nil {
 		return RetryResult{}, err
 	}
-	return a.retryDeadLetter(ctx, ctx, p, id)
+	txBase, stop := a.untilHardStop(ctx)
+	defer stop()
+	return a.retryDeadLetter(ctx, adminRun{txBase: txBase}, p, id)
 }
 
 // RetryAll retries every letter of processor: per key in position order (the keys in the order
@@ -198,7 +206,9 @@ func (d *DeadLetters) RetryAll(ctx context.Context, processor string) (RetryAllR
 	if err != nil {
 		return RetryAllResult{}, err
 	}
-	return a.retryAllDeadLetters(ctx, ctx, p)
+	txBase, stop := a.untilHardStop(ctx)
+	defer stop()
+	return a.retryAllDeadLetters(ctx, adminRun{txBase: txBase}, p)
 }
 
 // Discard deletes the letter id without running anything; false when there was none.
@@ -208,7 +218,7 @@ func (d *DeadLetters) Discard(ctx context.Context, id string) (bool, error) {
 	if err != nil || letter == nil {
 		return false, err
 	}
-	return a.discardDeadLetter(ctx, letter.Processor, id)
+	return a.discardDeadLetter(ctx, adminRun{}, letter.Processor, id)
 }
 
 // deadLettersKept refuses every dead-letter call outside mode collection or without a message
@@ -252,13 +262,49 @@ func (a *App) runningProcessor(name string) (*processor, error) {
 			return p, nil
 		}
 	}
-	return nil, fmt.Errorf("snodra: processor %q does not run in this instance (no event handler in it, or the app has not started): use an instance that runs it", name)
+	return nil, fmt.Errorf("%w: processor %q does not run in this instance (no event handler in it, or the app has not started): use an instance that runs it",
+		ErrInvalid, name)
 }
 
-// storeCall bounds one store call made outside a handler's transaction, as the library bounds
-// its other writes: by the caller's context and at most the external-call lease.
+// adminStoreBound bounds each store call of the dead-letter, saga-failure and pause
+// administration made outside a handler's transaction: the bound of the library's other store
+// calls outside a transaction (a follow-up write, a lease release, closing a subscription), and
+// well inside the hub's 10 s for a control request, which a list and a count must fit together.
+const adminStoreBound = 5 * time.Second
+
+// hubLetterLockWait is the most a hub's control waits for a letter (or the letters of a
+// retry-all) that a retry on this instance holds; then it answers LOCKED, well inside the hub's
+// 10 s for the request.
+const hubLetterLockWait = 2 * time.Second
+
+// storeCall bounds one store call made outside a handler's transaction: by the caller's context
+// and at most adminStoreBound.
 func (a *App) storeCall(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, a.externalLease)
+	return context.WithTimeout(ctx, adminStoreBound)
+}
+
+// adminRun is how one administration call runs: txBase is the base of a retry's transaction
+// (the hub's control: the handlers' base context; the service's code: its context, ended by the
+// hard stop too), and lockWait the most it waits for a letter another retry holds (0: until its
+// context ends; the hub's control: a short bound, then errAdminBusy).
+type adminRun struct {
+	txBase   context.Context
+	lockWait time.Duration
+}
+
+// errAdminBusy is a hub control's wait for a letter that another retry on this instance holds,
+// given up after its bound.
+var errAdminBusy = errors.New("snodra: the dead letter is being retried on this instance")
+
+// untilHardStop is ctx, ended also by the app's hard stop (which ends the handlers' context):
+// what a retry started by the service's code runs its transaction and handlers in.
+func (a *App) untilHardStop(ctx context.Context) (context.Context, context.CancelFunc) {
+	merged, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(a.handlerCtx, func() { cancel(context.Cause(a.handlerCtx)) })
+	return merged, func() {
+		stop()
+		cancel(nil)
+	}
 }
 
 // keyLocks are in-process locks by key: the dead letters and the saga failures being retried or
@@ -269,8 +315,15 @@ type keyLocks struct {
 	held map[string]chan struct{}
 }
 
-// lock takes key, waiting while another holds it or until ctx ends; unlock lets it go.
-func (l *keyLocks) lock(ctx context.Context, key string) (unlock func(), err error) {
+// lock takes key, waiting while another holds it, until ctx ends or, when wait > 0, at most wait
+// (then errAdminBusy); unlock lets it go.
+func (l *keyLocks) lock(ctx context.Context, key string, wait time.Duration) (unlock func(), err error) {
+	var expired <-chan time.Time
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		expired = timer.C
+	}
 	for {
 		l.mu.Lock()
 		if l.held == nil {
@@ -291,6 +344,8 @@ func (l *keyLocks) lock(ctx context.Context, key string) (unlock func(), err err
 		l.mu.Unlock()
 		select {
 		case <-busy:
+		case <-expired:
+			return nil, errAdminBusy
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -301,9 +356,10 @@ func (l *keyLocks) lock(ctx context.Context, key string) (unlock func(), err err
 func letterLockKey(id string) string      { return "dead-letter\x00" + id }
 func sagaFailureLockKey(id string) string { return "saga-failure\x00" + id }
 
-// discardDeadLetter deletes the letter id of processor; false when it was gone.
-func (a *App) discardDeadLetter(ctx context.Context, processor, id string) (bool, error) {
-	unlock, err := a.adminLocks.lock(ctx, letterLockKey(id))
+// discardDeadLetter deletes the letter id of processor; false when it was gone. It waits for a
+// retry of the letter on this instance as run says.
+func (a *App) discardDeadLetter(ctx context.Context, run adminRun, processor, id string) (bool, error) {
+	unlock, err := a.adminLocks.lock(ctx, letterLockKey(id), run.lockWait)
 	if err != nil {
 		return false, err
 	}

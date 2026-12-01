@@ -85,8 +85,10 @@ type App struct {
 	// deadLetterKick asks the dead-letter sampler to look before its next tick.
 	deadLetterKick chan struct{}
 	// adminLocks are the dead letters and saga failures being retried or discarded on this
-	// instance, by the hub's control or the service's own code.
-	adminLocks keyLocks
+	// instance, by the hub's control or the service's own code; hubLockWait is the most the hub's
+	// control waits for one (hubLetterLockWait; a test shortens it).
+	adminLocks  keyLocks
+	hubLockWait time.Duration
 	// control answers the hub's processor controls, one at a time per processor, off the read
 	// loop.
 	control *controlPlane
@@ -190,6 +192,7 @@ func New(opts ...Option) (*App, error) {
 		sagaByName:     map[string]*sagaTypeRuntime{},
 		now:            time.Now,
 		externalLease:  externalCallLease,
+		hubLockWait:    hubLetterLockWait,
 		calls:          newPendingCalls(),
 		running:        newRunningRequests(),
 		subs:           newServedSubscriptions(cfg.maxSubscriptions, log),
@@ -838,8 +841,9 @@ const pausedByLocal = "local"
 // the pause is kept in the message store (by "local"), this instance stops consuming at once
 // without leaving the processor's subscription, and the others follow at their next control poll.
 // The status reports the processor paused. The records it would have read wait; the reset lock is
-// not touched. It fails naming the processor when this instance does not run it (or has not
-// started), and when the message store cannot keep the pause.
+// not touched. It fails with an error wrapping [ErrInvalid] that names the processor when this
+// instance does not run it (or has not started), and with the store's error when the message store
+// cannot keep the pause; the store write is bounded (5 s).
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Processor control).
 func (a *App) PauseProcessor(ctx context.Context, processor string) error {
 	return a.pauseLocally(ctx, processor, true)

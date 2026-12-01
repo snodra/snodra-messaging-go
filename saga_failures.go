@@ -17,11 +17,15 @@ import (
 // retries of one failure also wait for each other). A failure that fails again stays, with its
 // attempts increased and the new error. A discarded event keeps its marker: redelivering its
 // record does not apply it either. A retry of a saga type this service does not run (or before
-// the app started) fails naming it and writes nothing: the parked event keeps its error.
+// the app started) fails with an error wrapping [ErrInvalid] that names it, and writes nothing:
+// the parked event keeps its error. Any other error is the store's or the context's.
 //
 // Every call takes the caller's context and honours its cancellation; each store call outside a
-// retry's transaction is also bounded by the library's store-write bound. A retry runs the saga's
-// handlers on the calling goroutine.
+// retry's transaction is also bounded (5 s). A retry runs the saga's handlers on the calling
+// goroutine, in transactions that also end when the app's hard stop ends the handlers; a retry
+// ended so (or by its context) leaves the failure as it was. The per-failure wait is not
+// re-entrant: a saga handler must not retry or discard the failure being re-applied, which would
+// wait for itself until its context ends.
 type SagaFailures struct {
 	app *App
 }
@@ -95,7 +99,7 @@ func (f *SagaFailures) Discard(ctx context.Context, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	unlock, err := a.adminLocks.lock(ctx, sagaFailureLockKey(id))
+	unlock, err := a.adminLocks.lock(ctx, sagaFailureLockKey(id), 0)
 	if err != nil {
 		return false, err
 	}
@@ -113,7 +117,7 @@ func (f *SagaFailures) Discard(ctx context.Context, id string) (bool, error) {
 // retrySagaFailure re-applies the failure id when it is still parked; it reads the failure again
 // once the retries of id on this instance let it.
 func (a *App) retrySagaFailure(ctx context.Context, store SagaFailureStore, id string) (bool, error) {
-	unlock, err := a.adminLocks.lock(ctx, sagaFailureLockKey(id))
+	unlock, err := a.adminLocks.lock(ctx, sagaFailureLockKey(id), 0)
 	if err != nil {
 		return false, err
 	}
@@ -128,7 +132,10 @@ func (a *App) retrySagaFailure(ctx context.Context, store SagaFailureStore, id s
 	if err != nil {
 		return false, err
 	}
-	return a.sagaRuntime.reapply(ctx, typ, *failure)
+	// The saga's handlers run on the caller's context, ended also by the app's hard stop.
+	running, stop := a.untilHardStop(ctx)
+	defer stop()
+	return a.sagaRuntime.reapply(running, typ, *failure)
 }
 
 // sagaFailureStore is the message store's saga failures, refusing a context that ended.
@@ -154,5 +161,6 @@ func (a *App) runningSagaType(name, left string) (*sagaTypeRuntime, error) {
 			return typ, nil
 		}
 	}
-	return nil, fmt.Errorf("snodra: saga type %q does not run in this service (or the app has not started): %s", name, left)
+	return nil, fmt.Errorf("%w: saga type %q does not run in this service (or the app has not started): %s",
+		ErrInvalid, name, left)
 }

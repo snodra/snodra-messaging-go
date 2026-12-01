@@ -459,7 +459,7 @@ func TestAProcessorPausedLocallyStopsAndResumes(t *testing.T) {
 		t.Fatalf("the resume was not kept: %+v, %v", state, err)
 	}
 
-	if err := app.PauseProcessor(context.Background(), "billing"); err == nil || !strings.Contains(err.Error(), "billing") {
+	if err := app.PauseProcessor(context.Background(), "billing"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
 		t.Fatalf("a processor this instance does not run: %v", err)
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
