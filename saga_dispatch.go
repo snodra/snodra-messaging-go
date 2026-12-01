@@ -348,10 +348,12 @@ const minLeaseRenewal = 10 * time.Millisecond
 // keepLease renews the dispatch lease of sagaID every third of the lease (every 10 ms at the
 // least) until the returned stop is called, so the lease never runs out under a command's send
 // that is still running. It goes on after ctx ended (the relay stopping), for the relay's stop
-// wait (stopJoin) at most: a handler that ignores its context may still be running, and the relay
-// waits for it that long; then the send is abandoned and its lease expires. stop waits for the
-// renewals to end and may be called more than once. A lost lease is logged once; a failed renewal
-// is tried again at the next beat.
+// wait (stopJoin) at most: a handler that ignores its context may still be running. The send
+// itself ends at its own bound (sendSagaCommand), and Shutdown waits for the relay at most its
+// background budget; after stopJoin the lease is no longer renewed and expires one lease later,
+// so another instance may take the saga over while a send that outlived that is still running.
+// stop waits for the renewals to end and may be called more than once. A lost lease is logged
+// once; a failed renewal is tried again at the next beat.
 func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) {
 	lease := r.app.cfg.events.sagaLease
 	period := max(lease/3, minLeaseRenewal)
