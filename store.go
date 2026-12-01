@@ -656,7 +656,9 @@ type SagaStores struct {
 type SagaRepository interface {
 	// FindByID returns the instance, or nil when there is none.
 	FindByID(ctx context.Context, id string) (*Saga, error)
-	// FindLive returns the live (not ended) instances of typeName associated with key = value.
+	// FindLive returns the live (not ended) instances of typeName associated with key = value,
+	// oldest first: by CreatedAt, then by ID. The saga stage runs the instances one event
+	// matches in this order.
 	FindLive(ctx context.Context, typeName, key, value string) ([]Saga, error)
 	// Insert inserts a new instance; ErrConflict when its StartKey is held by a live instance.
 	Insert(ctx context.Context, saga Saga) error

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -164,6 +165,41 @@ func externalCallIdempotencyReturnsFirstResult(tb storeTB, store snodra.MessageS
 	}
 }
 
+// sagaFindLiveOrder checks FindLive's order: oldest first by CreatedAt, then by ID. The ids are
+// chosen against that order, so a store that sorts by id alone, or not at all, fails it.
+func sagaFindLiveOrder(tb storeTB, store snodra.MessageStore, typeName string, now time.Time) {
+	tb.Helper()
+	value := fresh("c")
+	instance := func(id string, createdAt time.Time) snodra.Saga {
+		return snodra.Saga{ID: id, Type: typeName, State: `{}`,
+			Associations: []snodra.SagaAssociation{{Key: "customerId", Value: value}},
+			CreatedAt: createdAt, UpdatedAt: createdAt}
+	}
+	newest := instance("a-"+fresh("saga"), now)
+	oldest := instance("z-"+fresh("saga"), now.Add(-2*time.Second))
+	tiedLater := instance("m-"+fresh("saga"), now.Add(-time.Second))
+	tiedFirst := instance("b-"+fresh("saga"), now.Add(-time.Second))
+	txctx, tx := beginStore(tb, store)
+	for _, saga := range []snodra.Saga{newest, tiedLater, oldest, tiedFirst} {
+		if err := store.Sagas().Sagas.Insert(txctx, saga); err != nil {
+			tb.Fatalf("insert %s: %v", saga.ID, err)
+		}
+	}
+	commitStore(tb, tx, txctx)
+	found, err := store.Sagas().Sagas.FindLive(context.Background(), typeName, "customerId", value)
+	if err != nil {
+		tb.Fatalf("find live: %v", err)
+	}
+	var got []string
+	for _, saga := range found {
+		got = append(got, saga.ID)
+	}
+	want := []string{oldest.ID, tiedFirst.ID, tiedLater.ID, newest.ID}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		tb.Fatalf("FindLive's order: %v, want oldest first (CreatedAt, then ID) %v", got, want)
+	}
+}
+
 // SagaPortsRoundTrip: each saga port writes what it reads back in a committed transaction; an
 // aborted one leaves nothing.
 func SagaPortsRoundTrip(tb testing.TB, store snodra.MessageStore) {
@@ -246,6 +282,7 @@ func sagaPortsRoundTrip(tb storeTB, store snodra.MessageStore) {
 	if got := find(rolledBack.ID); got != nil {
 		tb.Fatalf("a rolled-back insert: %+v", got)
 	}
+	sagaFindLiveOrder(tb, store, typeName+"-order", now)
 
 	routingKey := "o-1"
 	dispatch := snodra.SagaDispatch{
