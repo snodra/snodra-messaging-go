@@ -54,9 +54,8 @@ const maxDeadlinesPerStep = 10_000
 // (the polling pattern) fires once per interval.
 //
 // The dispatch expectations see what the saga sent since the last Given… step: the commands and
-// events of every When… step after it, in order. The other expectations look at the saga's
-// instances and deadlines as they are. An expectation needs a When… step after the last Given…
-// step; one before it fails the test.
+// events of every When… step after it, in order (none right after a Given… step). The other
+// expectations look at the saga's instances and deadlines as they are, after any step.
 type SagaFixture[S any] struct {
 	tb     testing.TB
 	name   string
@@ -68,8 +67,6 @@ type SagaFixture[S any] struct {
 	// observedFrom is where the observed dispatch entries start: the store's write mark at the
 	// end of the given phase.
 	observedFrom uint64
-	// acted is whether a When… step ran since the last Given… step.
-	acted bool
 }
 
 // NewSagaFixture builds the fixture of the saga name, defined by define as for
@@ -140,7 +137,6 @@ func (f *SagaFixture[S]) given() {
 		return
 	}
 	f.observedFrom = seam.StoreMark(f.store)
-	f.acted = false
 }
 
 // ---- when ---------------------------------------------------------------------------------------
@@ -155,9 +151,7 @@ func (f *SagaFixture[S]) WhenEvent(event snodra.Message) *SagaFixture[S] {
 // [snodra.MessageFrom] (the correlation id among them, the message id when absent).
 func (f *SagaFixture[S]) WhenEventWithHeaders(event snodra.Message, headers map[string]string) *SagaFixture[S] {
 	f.tb.Helper()
-	if f.deliver(event, headers) {
-		f.acted = true
-	}
+	f.deliver(event, headers)
 	return f
 }
 
@@ -199,9 +193,7 @@ func (f *SagaFixture[S]) WhenCommandFailed(command snodra.Message, reason snodra
 	id := "failed:" + sent.ID
 	headers := map[string]string{snodra.HeaderID: id, snodra.HeaderType: failed.MessageType(),
 		snodra.HeaderCorrelationID: correlation, snodra.HeaderSchemaVersion: "1"}
-	if f.deliverAs(id, failed, headers) {
-		f.acted = true
-	}
+	f.deliverAs(id, failed, headers)
 	return f
 }
 
@@ -238,7 +230,6 @@ func (f *SagaFixture[S]) WhenTimeElapses(d time.Duration) *SagaFixture[S] {
 		}
 	}
 	f.setClock(target)
-	f.acted = true
 	return f
 }
 
@@ -247,7 +238,7 @@ func (f *SagaFixture[S]) WhenTimeElapses(d time.Duration) *SagaFixture[S] {
 // ExpectActiveSagas expects count live (not ended) instances.
 func (f *SagaFixture[S]) ExpectActiveSagas(count int) *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectActiveSagas") {
+	if !f.expecting() {
 		return f
 	}
 	if live := len(f.live()); live != count {
@@ -259,7 +250,7 @@ func (f *SagaFixture[S]) ExpectActiveSagas(count int) *SagaFixture[S] {
 // ExpectAssociation expects some live instance associated with key = value.
 func (f *SagaFixture[S]) ExpectAssociation(key, value string) *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectAssociation") {
+	if !f.expecting() {
 		return f
 	}
 	var found []string
@@ -281,7 +272,7 @@ func (f *SagaFixture[S]) ExpectAssociation(key, value string) *SagaFixture[S] {
 // JSON payload; none when called without arguments.
 func (f *SagaFixture[S]) ExpectDispatchedCommands(commands ...snodra.Message) *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectDispatchedCommands") {
+	if !f.expecting() {
 		return f
 	}
 	f.expectDispatched(snodra.DispatchCommand, "commands", commands)
@@ -292,7 +283,7 @@ func (f *SagaFixture[S]) ExpectDispatchedCommands(commands ...snodra.Message) *S
 // and JSON payload; none when called without arguments.
 func (f *SagaFixture[S]) ExpectPublishedEvents(events ...snodra.Message) *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectPublishedEvents") {
+	if !f.expecting() {
 		return f
 	}
 	f.expectDispatched(snodra.DispatchEvent, "events", events)
@@ -302,7 +293,7 @@ func (f *SagaFixture[S]) ExpectPublishedEvents(events ...snodra.Message) *SagaFi
 // ExpectScheduledDeadline expects a deadline name scheduled to fire at exactly at.
 func (f *SagaFixture[S]) ExpectScheduledDeadline(name string, at time.Time) *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectScheduledDeadline") {
+	if !f.expecting() {
 		return f
 	}
 	scheduled := f.scheduled()
@@ -319,7 +310,7 @@ func (f *SagaFixture[S]) ExpectScheduledDeadline(name string, at time.Time) *Sag
 // cancelled.
 func (f *SagaFixture[S]) ExpectNoScheduledDeadlines() *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectNoScheduledDeadlines") {
+	if !f.expecting() {
 		return f
 	}
 	if scheduled := f.scheduled(); len(scheduled) > 0 {
@@ -331,7 +322,7 @@ func (f *SagaFixture[S]) ExpectNoScheduledDeadlines() *SagaFixture[S] {
 // ExpectSagaEnded expects the saga ended: it started at least one instance and none is live.
 func (f *SagaFixture[S]) ExpectSagaEnded() *SagaFixture[S] {
 	f.tb.Helper()
-	if !f.expecting("ExpectSagaEnded") {
+	if !f.expecting() {
 		return f
 	}
 	live, total := seam.LiveSagas(f.store)
@@ -351,22 +342,11 @@ func (f *SagaFixture[S]) ExpectSagaEnded() *SagaFixture[S] {
 func (f *SagaFixture[S]) fatalf(format string, args ...any) {
 	f.tb.Helper()
 	f.failed = true
-	f.tb.Fatalf(f.name+": "+format, args...)
+	f.tb.Fatalf("%s: %s", f.name, fmt.Sprintf(format, args...))
 }
 
-// expecting reports whether an expectation may run: the fixture has not failed, and a When… step
-// ran since the last Given… step.
-func (f *SagaFixture[S]) expecting(what string) bool {
-	f.tb.Helper()
-	if f.failed {
-		return false
-	}
-	if !f.acted {
-		f.fatalf("%s before any When… step: an expectation looks at what the When… steps after the last Given… step did", what)
-		return false
-	}
-	return true
-}
+// expecting reports whether an expectation may run: the fixture has not failed.
+func (f *SagaFixture[S]) expecting() bool { return !f.failed }
 
 // deliver delivers event with a fresh message id; false when the step failed.
 func (f *SagaFixture[S]) deliver(event snodra.Message, headers map[string]string) bool {

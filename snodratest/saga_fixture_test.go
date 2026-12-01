@@ -318,9 +318,9 @@ func TestAFailingHandlerFailsTheTestWithItsError(t *testing.T) {
 	}
 }
 
-// Each expectation that does not hold fails the test naming what it expected and what it found;
-// an expectation before any When… step, and a command failure of a command never sent, fail
-// clearly too.
+// Each expectation that does not hold fails the test naming what it expected and what it found; a
+// command failure of a command never sent, and time elapsing backwards, fail clearly too. A saga
+// name with a format verb in it is printed as it is.
 func TestAMismatchNamesWhatWasExpectedAndWhatWasFound(t *testing.T) {
 	placed := orderPlaced{OrderID: "o-1", Cents: 4200}
 	cases := []struct {
@@ -354,9 +354,6 @@ func TestAMismatchNamesWhatWasExpectedAndWhatWasFound(t *testing.T) {
 		{"never started", func(f *snodratest.SagaFixture[orderState]) {
 			f.WhenEvent(orderShipped{OrderID: "o-1"}).ExpectSagaEnded()
 		}, []string{"expected the saga to have ended but no instance was ever started"}},
-		{"before any When", func(f *snodratest.SagaFixture[orderState]) {
-			f.GivenEvents(placed).ExpectActiveSagas(1)
-		}, []string{"ExpectActiveSagas before any When… step"}},
 		{"command never sent", func(f *snodratest.SagaFixture[orderState]) {
 			f.GivenEvents(placed).WhenCommandFailed(shipOrder{OrderID: "o-1"}, snodra.SagaCommandFailedFailed, "")
 		}, []string{`no saga sent orders.ShipOrder {"orderId":"o-1"}`,
@@ -365,6 +362,14 @@ func TestAMismatchNamesWhatWasExpectedAndWhatWasFound(t *testing.T) {
 			f.WhenTimeElapses(-time.Second)
 		}, []string{"time cannot elapse backwards: -1s"}},
 	}
+	t.Run("a verb in the saga's name", func(t *testing.T) {
+		failures, completed := run(t, func(tb testing.TB) {
+			snodratest.NewSagaFixture(tb, "orders-100%d", orderSaga).WhenEvent(placed).ExpectActiveSagas(2)
+		})
+		if completed || len(failures) != 1 || failures[0] != "orders-100%d: expected 2 active sagas but found 1" {
+			t.Fatalf("completed %t, failures %q", completed, failures)
+		}
+	})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			failures, completed := run(t, func(tb testing.TB) { c.steps(snodratest.NewSagaFixture(tb, "orders", orderSaga)) })
@@ -391,4 +396,22 @@ func TestADefinitionErrorFailsTheFixture(t *testing.T) {
 	if completed || len(failures) != 1 || !strings.Contains(failures[0], "no start handler") {
 		t.Fatalf("completed %t, failures %q", completed, failures)
 	}
+}
+
+// An expectation reads the instances and deadlines after any step: right after a Given… step (where
+// the dispatch expectations see nothing yet), and after a Given… step that follows a When… step.
+func TestExpectationsReadTheStateAfterAGivenStep(t *testing.T) {
+	newOrderFixture(t).
+		GivenEvents(orderPlaced{OrderID: "o-1", Cents: 4200}).
+		ExpectActiveSagas(1).
+		ExpectAssociation("orderId", "o-1").
+		ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime.Add(payWithin)).
+		ExpectDispatchedCommands()
+	newOrderFixture(t).
+		WhenEvent(orderPlaced{OrderID: "o-1", Cents: 4200}).
+		GivenCurrentTime(snodratest.DefaultTime.Add(time.Minute)).
+		ExpectActiveSagas(1).
+		ExpectPublishedEvents().
+		WhenEvent(orderShipped{OrderID: "o-1"}).
+		ExpectSagaEnded()
 }
