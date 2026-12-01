@@ -1,0 +1,228 @@
+package snodra
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+)
+
+// IngressResult is what [AcceptExternal] did with an event from outside.
+type IngressResult int
+
+const (
+	// IngressAccepted: the event was applied now, or this service will never apply it (nobody
+	// handles it, or it is another version of its type). Answer the partner with a success.
+	IngressAccepted IngressResult = iota
+	// IngressDuplicate: an earlier call with the same source and dedupe key already applied it.
+	// Answer the partner with a success too.
+	IngressDuplicate
+)
+
+// String returns "ACCEPTED" or "DUPLICATE".
+func (r IngressResult) String() string {
+	switch r {
+	case IngressAccepted:
+		return "ACCEPTED"
+	case IngressDuplicate:
+		return "DUPLICATE"
+	}
+	return fmt.Sprintf("IngressResult(%d)", int(r))
+}
+
+// IngressMarkerPrefix is the prefix of the processed-event marker that remembers a finished
+// [AcceptExternal] call: "ingress:<source>:<dedupeKey>", next to the processors' and the sagas'
+// own markers.
+const IngressMarkerPrefix = "ingress:"
+
+// reservedSourceNames are the source names a dedupe id "<source>:<key>" would make collide with a
+// marker family of the library.
+var reservedSourceNames = []string{"failed", "ingress", "processor", "saga"}
+
+// IngressOption sets an optional part of one [AcceptExternal] call.
+type IngressOption func(*ingressConfig)
+
+// ingressConfig is what the [IngressOption]s of one call set.
+type ingressConfig struct {
+	headers map[string]string
+}
+
+// IngressHeaders are extra message headers the handlers and sagas see with the event (a saga's
+// association may read them). A non-blank "correlationId" among them is the event's correlation
+// id. The library's own headers (id, type, source, snodra-schema-version) replace any of the
+// same name.
+func IngressHeaders(headers map[string]string) IngressOption {
+	return func(c *ingressConfig) {
+		for name, value := range headers {
+			c.headers[name] = value
+		}
+	}
+}
+
+// AcceptExternal applies event, taken in from outside the suite (a partner's webhook, for
+// example), to this service once for source and dedupeKey: its event handlers, then its sagas,
+// synchronously, each in the transactions of an ordinary event; when it returns they have
+// committed. The event is never published to the event store. Verify the request first (see
+// [VerifyWebhook]) and decode its body into event.
+//
+// The event's id is the dedupe id "<source>:<dedupeKey>": use the partner's own delivery or event
+// id, stable across its retries, as dedupeKey. The handlers see that id as the message id and in
+// the "id" header, source in the "source" header, the event's type and the version of E's type,
+// and as the correlation id the "correlationId" header of [IngressHeaders], else the dedupe id.
+// The processors' and the sagas' markers are keyed by that id, so the same event is applied once
+// however often the partner sends it.
+//
+// It returns [IngressDuplicate] when an earlier call with the same source and dedupe key already
+// returned (the marker "ingress:<source>:<dedupeKey>" in the processed-event store, recorded after
+// the dispatch succeeded), else [IngressAccepted]. Two simultaneous deliveries of one key may both
+// dispatch; the markers make the second a no-op and only one of them is told IngressAccepted (with
+// a store that refuses the second marker while the first is written, the second gets that error).
+// An event nobody handles is IngressAccepted, logged at warn, with no marker: the partner must not
+// retry what this service will never use. An event of another version of its type than this
+// service's handlers and sagas consume is skipped: IngressAccepted, logged at info at most once a
+// minute per source, type and version.
+//
+// A handler failure is returned after the other processors and the sagas ran, and leaves no
+// marker: answer the partner with a server error, its retry is applied then. A blank source or
+// dedupeKey, and the reserved source names "failed", "ingress", "processor" and "saga" (they would
+// collide with the library's marker families), are refused with an error wrapping [ErrInvalid]
+// before anything runs. It needs a message store ([WithStore]) and a started app.
+func AcceptExternal[E Message](ctx context.Context, app *App, source, dedupeKey string, event E, opts ...IngressOption) (IngressResult, error) {
+	if app == nil {
+		return IngressAccepted, errors.New("snodra: AcceptExternal on a nil App")
+	}
+	if strings.TrimSpace(source) == "" {
+		return IngressAccepted, fmt.Errorf("%w: the source of an event from outside must not be blank", ErrInvalid)
+	}
+	for _, reserved := range reservedSourceNames {
+		if source == reserved {
+			return IngressAccepted, fmt.Errorf("%w: source '%s' is reserved (its markers would collide with the library's marker families %v): choose another name",
+				ErrInvalid, source, reservedSourceNames)
+		}
+	}
+	if strings.TrimSpace(dedupeKey) == "" {
+		return IngressAccepted, fmt.Errorf("%w: the dedupe key of an event from outside must not be blank", ErrInvalid)
+	}
+	cfg := ingressConfig{headers: map[string]string{}}
+	for _, o := range opts {
+		if o != nil {
+			o(&cfg)
+		}
+	}
+	if app.cfg.store == nil {
+		return IngressAccepted, errors.New("snodra: taking an event from outside needs a message store: set one with WithStore")
+	}
+	app.mu.Lock()
+	started := app.started
+	app.mu.Unlock()
+	if !started {
+		return IngressAccepted, errors.New("snodra: AcceptExternal before Start: the handlers and sagas it runs are fixed by Start")
+	}
+	typ, err := messageTypeOf[E]()
+	if err != nil {
+		return IngressAccepted, err
+	}
+	version, err := eventVersionOf(reflect.TypeFor[E](), typ)
+	if err != nil {
+		return IngressAccepted, err
+	}
+	payload, err := app.cfg.codec.Marshal(event)
+	if err != nil {
+		return IngressAccepted, fmt.Errorf("snodra: cannot encode the event %s: %w", typ, err)
+	}
+
+	dedupeID := source + ":" + dedupeKey
+	marker := IngressMarkerPrefix + dedupeID
+	markers := app.cfg.store.Processed()
+	if done, err := markers.Exists(ctx, marker); err != nil {
+		return IngressAccepted, fmt.Errorf("snodra: read the marker of the event %s: %w", dedupeID, err)
+	} else if done {
+		return IngressDuplicate, nil
+	}
+
+	headers := cfg.headers
+	correlation := headers[HeaderCorrelationID]
+	if strings.TrimSpace(correlation) == "" {
+		correlation = dedupeID
+	}
+	headers[HeaderCorrelationID] = correlation
+	headers[HeaderID] = dedupeID
+	headers[HeaderType] = typ
+	headers[HeaderSource] = source
+	headers[HeaderSchemaVersion] = formatVersion(version)
+
+	outcome, err := app.dispatchLocalEvent(ctx, typ, payload, dedupeID, correlation, validTraceparent(headers), headers)
+	if err != nil {
+		return IngressAccepted, err
+	}
+	switch outcome {
+	case localNoInterest:
+		app.log.Warn("an event from outside has no handler or saga in this service",
+			"source", source, "key", dedupeKey, "type", typ)
+		return IngressAccepted, nil
+	case localSkipped:
+		if app.ingressSkipped.due(source, typ, version, app.now()) {
+			app.log.Info("events from outside of another version of a type than this service consumes are skipped (logged once a minute per source, type and version)",
+				"source", source, "type", typ, "version", version, "first", dedupeKey)
+		} else if app.ingressSkipped.announceFull(source, typ, version) {
+			app.log.Info("too many distinct skipped event versions; further first skips are not reported")
+		}
+		return IngressAccepted, nil
+	}
+	recorded, err := markers.Record(ctx, ProcessedMarker{ID: marker, Type: typ, ProcessedAt: app.now()})
+	if err != nil {
+		return IngressAccepted, fmt.Errorf("snodra: record the marker of the event %s: %w", dedupeID, err)
+	}
+	if !recorded {
+		// A simultaneous delivery finished first; the dispatch above skipped everything by its
+		// markers.
+		return IngressDuplicate, nil
+	}
+	return IngressAccepted, nil
+}
+
+// ingressSkipInterval is how often a skipped version of one source and type is logged.
+const ingressSkipInterval = time.Minute
+
+// skipLimiter logs a skipped version at most once per [ingressSkipInterval] for each (source,
+// type, version), holding at most [maxSkippedVersions] keys: when the table is full a new key is
+// not added and one line says so.
+type skipLimiter struct {
+	mu        sync.Mutex
+	last      map[skipKey]time.Time
+	announced bool
+}
+
+// due reports whether (source, type, version) was not logged within the last interval before now;
+// it then counts as logged at now. A new key is never due once the table is full.
+func (l *skipLimiter) due(source, eventType string, version uint32, now time.Time) bool {
+	key := skipKey{source, eventType, version}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	before, known := l.last[key]
+	switch {
+	case !known && len(l.last) >= maxSkippedVersions:
+		return false
+	case known && now.Sub(before) < ingressSkipInterval:
+		return false
+	}
+	if l.last == nil {
+		l.last = map[skipKey]time.Time{}
+	}
+	l.last[key] = now
+	return true
+}
+
+// announceFull reports, once per limiter, that a new key was dropped because the table is full.
+func (l *skipLimiter) announceFull(source, eventType string, version uint32) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, known := l.last[skipKey{source, eventType, version}]; known || l.announced || len(l.last) < maxSkippedVersions {
+		return false
+	}
+	l.announced = true
+	return true
+}

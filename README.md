@@ -60,6 +60,11 @@ streams, permits, retries and timeouts.
   replayed, and a lapsed call is given up as unknown (or taken over with `ExternalIdempotent()`). `Retryable` and
   `UnknownOutcome` write the two reserved `Error.details` markers, which `IsRetryable` and `IsUnknownOutcome` read
   locally and from a hub; the saga relay owns the backoff.
+- **Events from outside**: `VerifyWebhook` checks a partner's webhook request, by the shared secret in
+  `X-Snodra-Webhook-Secret` or the HMAC-SHA256 of the raw body in `X-Snodra-Signature`, with the current or the
+  previous secret and in constant time. `AcceptExternal` applies the decoded event to the service's event handlers and
+  sagas, synchronously and once per `<source>:<dedupeKey>` (an `ingress:` marker recorded after success), and never
+  publishes it.
 - **Dead letters**: a record that exhausts its attempts is parked according to `DeadLetterMode`
   (`SNODRA_DEAD_LETTER_MODE`): `collection` keeps it in the message store's dead letters, with list, retry,
   retry-all and discard driven from the dashboard; `event-store` publishes it to the `<source>.dlt` source with the

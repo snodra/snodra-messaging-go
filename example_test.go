@@ -2,8 +2,12 @@ package snodra_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"time"
 
 	snodra "github.com/snodra/snodra-messaging-go"
@@ -181,4 +185,46 @@ func Example_credentials() {
 	)
 	// snippet:end
 	_, _ = app, err
+}
+
+// PaymentNotification is the body a payment provider posts to the service's webhook.
+type PaymentNotification struct {
+	DeliveryID string `json:"deliveryId"`
+	OrderID    string `json:"orderId"`
+}
+
+// PaymentConfirmed is the service's own event for it.
+type PaymentConfirmed struct {
+	OrderID string `json:"orderId"`
+}
+
+func (PaymentConfirmed) MessageType() string { return "orders.PaymentConfirmed" }
+
+func Example_webhook() {
+	var app *snodra.App
+	// snippet:begin webhook
+	secret, previous := os.Getenv("PAYMENTS_WEBHOOK_SECRET"), os.Getenv("PAYMENTS_WEBHOOK_PREVIOUS_SECRET")
+	http.HandleFunc("POST /payments/webhook", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil || !snodra.VerifyWebhook(secret, previous, r.Header, body) { // the raw bytes
+			http.Error(w, "unverified", http.StatusUnauthorized)
+			return
+		}
+		var n PaymentNotification
+		if err := json.Unmarshal(body, &n); err != nil {
+			http.Error(w, "unreadable", http.StatusBadRequest)
+			return
+		}
+		// IngressAccepted or IngressDuplicate: both are a success for the provider.
+		_, err = snodra.AcceptExternal(r.Context(), app, "payments", n.DeliveryID, PaymentConfirmed{OrderID: n.OrderID})
+		switch {
+		case errors.Is(err, snodra.ErrInvalid): // a blank delivery id
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		case err != nil: // a handler failed: the provider sends it again, and it is applied then
+			http.Error(w, "try again", http.StatusServiceUnavailable)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	// snippet:end
 }

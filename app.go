@@ -38,6 +38,8 @@ type App struct {
 
 	// skipped remembers the (processor, type, version) whose first skip was logged at info.
 	skipped skippedVersions
+	// ingressSkipped limits the log of the events from outside skipped for their version.
+	ingressSkipped skipLimiter
 
 	ready     chan struct{} // closed at the first RegisterAck
 	readyOnce sync.Once

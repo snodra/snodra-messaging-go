@@ -1,6 +1,10 @@
 package snodra
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
 
 // SagaCommandFailedReason says why a command a saga sent was given up on.
 type SagaCommandFailedReason string
@@ -71,7 +75,8 @@ func (r *sagaRelay) deliverNotice(ctx context.Context, entry SagaDispatch) {
 	}
 	headers := map[string]string{HeaderID: messageID, HeaderType: commandFailedTypeName, HeaderCorrelationID: correlation,
 		HeaderSchemaVersion: "1"}
-	if err := app.dispatchLocalEvent(ctx, commandFailedTypeName, payload, messageID, correlation, "", headers); err != nil {
+	outcome, err := app.dispatchLocalEvent(ctx, commandFailedTypeName, payload, messageID, correlation, "", headers)
+	if err != nil {
 		attempts := entry.NoticeAttempts + 1
 		if attempts >= app.cfg.events.sagaDispatchTries {
 			app.log.Error("gave up delivering a saga command failure notice", "saga", entry.SagaID,
@@ -85,56 +90,132 @@ func (r *sagaRelay) deliverNotice(ctx context.Context, entry SagaDispatch) {
 			"saga", entry.SagaID, "entry", entry.ID, "attempt", attempts, "next", next, "error", err)
 		return
 	}
+	if outcome == localNoInterest || outcome == localUnclaimed {
+		app.log.Error("a saga command failure notice reached no handler", "type", commandFailedTypeName,
+			"message", messageID)
+	}
 	_ = app.cfg.store.Sagas().Dispatch.ClearNotice(ctx, entry.ID)
 }
 
-// dispatchLocalEvent runs a local event through the ordinary event handlers and the saga stage,
-// each with its processed-event marker, exactly once. It is how a saga command's failure notice
-// reaches the service; the event is never published.
-func (a *App) dispatchLocalEvent(ctx context.Context, typeName string, payload []byte, messageID, correlation, trace string, headers map[string]string) error {
-	handled := false
+// localOutcome is what [App.dispatchLocalEvent] did with an event.
+type localOutcome int
+
+const (
+	// localHandled: an ordinary handler ran now, or the saga stage ran.
+	localHandled localOutcome = iota
+	// localDuplicate: every ordinary handler had run for this id already and no saga is
+	// interested: nothing was done.
+	localDuplicate
+	// localNoInterest: no ordinary handler and no saga wants the type: nothing was done and no
+	// marker written.
+	localNoInterest
+	// localUnclaimed: no ordinary handler, and the sagas interested in the type applied it to no
+	// instance.
+	localUnclaimed
+	// localSkipped: the event names another version of its type than every interested handler and
+	// saga consumes: nothing was done and no marker written.
+	localSkipped
+)
+
+// dispatchLocalEvent runs an event inside this service, never publishing it: the ordinary event
+// handlers of every processor (default first, each in its own transaction under its marker
+// processor:<name>:<messageID>), then the saga stage. It is how a saga command's failure notice
+// and an event from outside ([AcceptExternal]) reach the service.
+//
+// The event's version is its headers' [HeaderSchemaVersion] (absent reads as 1; a malformed one
+// is an error): the processors and the sagas that consume another version of the type are left
+// out, and when that leaves nothing of what wanted the type the outcome is localSkipped.
+//
+// A stage-1 failure does not hide the event from the other processors or from the sagas: it is
+// held until they ran and then returned (with any later failure joined to it). A repeat applies
+// nothing twice because the markers decide.
+func (a *App) dispatchLocalEvent(ctx context.Context, typeName string, payload []byte, messageID, correlation, trace string, headers map[string]string) (localOutcome, error) {
+	version, ok := headerVersion(headers, HeaderSchemaVersion)
+	if !ok {
+		return localNoInterest, fmt.Errorf("%w: the %s header %q of the event %s is not a version",
+			ErrInvalid, HeaderSchemaVersion, headers[HeaderSchemaVersion], messageID)
+	}
+	var stage1 []*processor
+	wanting := false
 	for _, p := range a.processors {
 		if len(p.handlers[typeName]) == 0 {
 			continue
 		}
-		txctx, tx, err := a.cfg.store.Begin(ctx)
-		if err != nil {
-			return err
+		wanting = true
+		if consumed, _ := a.registeredEventVersion(p, typeName); consumed == version {
+			stage1 = append(stage1, p)
 		}
-		marker := ProcessorMarker(p.name, messageID)
-		recorded, err := a.cfg.store.Processed().Record(txctx, ProcessedMarker{ID: marker, Type: typeName,
-			ProcessedAt: a.now(), Processor: p.name})
-		if err != nil {
-			_ = tx.Rollback(txctx)
-			return err
-		}
-		if recorded {
-			scope := eventHandling(messageID, typeName, headers)
-			scope.traceparent = trace
-			handlerCtx := withHandling(txctx, scope)
-			for _, handler := range p.handlers[typeName] {
-				if err := handler.call(handlerCtx, a.cfg.codec, payload); err != nil {
-					_ = tx.Rollback(txctx)
-					return err
-				}
-			}
-			if err := tx.Commit(txctx); err != nil {
-				return err
-			}
-		}
-		handled = true
 	}
-	if a.sagaRuntime != nil && a.sagaRuntime.interested(typeName) {
+	sagaInterested := a.sagaRuntime != nil && a.sagaRuntime.interested(typeName)
+	saga := sagaInterested
+	if consumed, known := a.sagaRuntime.eventVersion(typeName); saga && known && consumed != version {
+		saga = false
+	}
+	if len(stage1) == 0 && !saga {
+		if wanting || sagaInterested {
+			return localSkipped, nil
+		}
+		return localNoInterest, nil
+	}
+	ran := false
+	var failures []error
+	for _, p := range stage1 {
+		recorded, err := a.localStage1(ctx, p, typeName, payload, messageID, trace, headers)
+		if err != nil {
+			// Held until the other processors and the sagas ran.
+			failures = append(failures, err)
+			continue
+		}
+		ran = ran || recorded
+	}
+	reached := false
+	if saga {
 		msg := sagaMessage{id: messageID, typeName: typeName, correlationID: correlation,
 			traceparent: trace, headers: headers}
-		reached, err := a.sagaRuntime.process(ctx, msg, payload)
-		if err != nil {
-			return err
+		var err error
+		if reached, err = a.sagaRuntime.process(ctx, msg, payload); err != nil {
+			failures = append(failures, err)
 		}
-		handled = handled || reached
 	}
-	if !handled {
-		a.log.Error("a saga command failure notice reached no handler", "type", typeName, "message", messageID)
+	switch {
+	case len(failures) == 1:
+		return localHandled, failures[0]
+	case len(failures) > 1:
+		return localHandled, errors.Join(failures...)
+	case len(stage1) > 0 && !ran && !saga:
+		return localDuplicate, nil
+	case len(stage1) == 0 && !reached:
+		return localUnclaimed, nil
 	}
-	return nil
+	return localHandled, nil
+}
+
+// localStage1 runs processor p's handlers of the event in one transaction under its marker;
+// recorded is false when the marker existed already (nothing ran).
+func (a *App) localStage1(ctx context.Context, p *processor, typeName string, payload []byte, messageID, trace string, headers map[string]string) (recorded bool, err error) {
+	txctx, tx, err := a.cfg.store.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	marker := ProcessorMarker(p.name, messageID)
+	recorded, err = a.cfg.store.Processed().Record(txctx, ProcessedMarker{ID: marker, Type: typeName,
+		ProcessedAt: a.now(), Processor: p.name})
+	if err != nil || !recorded {
+		_ = tx.Rollback(txctx)
+		return false, err
+	}
+	scope := eventHandling(messageID, typeName, headers)
+	scope.traceparent = trace
+	handlerCtx := withHandling(txctx, scope)
+	for _, handler := range p.handlers[typeName] {
+		if err := handler.call(handlerCtx, a.cfg.codec, payload); err != nil {
+			_ = tx.Rollback(txctx)
+			return false, err
+		}
+	}
+	if err := tx.Commit(txctx); err != nil {
+		_ = tx.Rollback(txctx)
+		return false, err
+	}
+	return true, nil
 }
