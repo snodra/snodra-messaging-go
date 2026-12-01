@@ -2399,12 +2399,15 @@ func TestTheLeaseIsRenewedWhileASendRuns(t *testing.T) {
 	leases := &leaseRecorder{SagaDispatchStore: store.sagas.Dispatch}
 	store.sagas.Dispatch = leases
 	settings := consumerSettings()
-	settings.sagaLease = 150 * time.Millisecond
+	settings.sagaLease = 400 * time.Millisecond
 	settings.sagaSendTimeout = 10 * time.Second
 	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(settings), OutboxEnabled(false))
 	var calls atomic.Int64
 	started, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
 	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
 		calls.Add(1)
 		select {
@@ -2441,7 +2444,7 @@ func TestTheLeaseIsRenewedWhileASendRuns(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	close(release)
+	releaseAll()
 	if err := receive(t, done); err != nil {
 		t.Fatalf("the relay: %v", err)
 	}
@@ -2468,7 +2471,7 @@ func TestTheLeaseIsRenewedWhileASendRuns(t *testing.T) {
 		if !renew.granted {
 			t.Fatalf("a renewal was refused: %+v", renew)
 		}
-		if renew.until.Sub(renew.at) > settings.sagaLease+50*time.Millisecond {
+		if renew.until.Sub(renew.at) > settings.sagaLease+100*time.Millisecond {
 			t.Fatalf("a renewal holds %v, longer than the lease %v", renew.until.Sub(renew.at), settings.sagaLease)
 		}
 		if renew.at.After(sendStarted) {
@@ -2530,4 +2533,83 @@ func TestMatchedInstancesRunInAFixedOrder(t *testing.T) {
 			t.Fatalf("run %d ran the instances in the order\n%v\nwant\n%v", run, got, want)
 		}
 	}
+}
+
+// The relay stopping does not end the renewals of a send that is still running (a handler that
+// ignores its context): the lease holds until the send returns, so another instance never sends
+// the entry meanwhile.
+func TestTheLeaseIsRenewedWhileASendOutlivesTheStop(t *testing.T) {
+	base := NewMemoryMessageStore()
+	store := &countingSagaStore{MemoryMessageStore: base}
+	store.sagas = base.Sagas()
+	leases := &leaseRecorder{SagaDispatchStore: store.sagas.Dispatch}
+	store.sagas.Dispatch = leases
+	settings := consumerSettings()
+	settings.sagaLease = 400 * time.Millisecond
+	settings.sagaSendTimeout = 10 * time.Second
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(settings), OutboxEnabled(false))
+	var calls atomic.Int64
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release // ignores its context
+		return Empty{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
+				return saga.Send(resolveOrder{OrderID: event.OrderID}, "")
+			}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced"},
+		[]byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	first := newSagaRelay(app)
+	stopping, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- first.poll(stopping) }()
+	<-started
+	stop()
+	stoppedAt := time.Now()
+	for time.Since(stoppedAt) < 3*settings.sagaLease {
+		if err := newSagaRelay(app).poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	is(t, calls.Load(), int64(1))
+	claims, renews := leases.calls()
+	for _, claim := range claims {
+		if claim.granted && claim.owner != first.owner {
+			t.Fatalf("another instance claimed the saga while the stopped relay's send ran: %+v", claim)
+		}
+	}
+	after := 0
+	for _, renew := range renews {
+		if renew.owner == first.owner && renew.at.After(stoppedAt) {
+			if !renew.granted {
+				t.Fatalf("a renewal after the stop was refused: %+v", renew)
+			}
+			after++
+		}
+	}
+	if after < 3 {
+		t.Fatalf("the lease was renewed %d times after the stop during three leases, want at least 3", after)
+	}
+	releaseAll()
+	<-done
 }

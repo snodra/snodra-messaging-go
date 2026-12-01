@@ -305,6 +305,7 @@ func (r *sagaRelay) dispatchCommand(ctx context.Context, entry SagaDispatch) boo
 		"saga-id":            entry.SagaID,
 	}
 	stopKeeping := r.keepLease(ctx, entry.SagaID)
+	defer stopKeeping()
 	err := sendSagaCommand(sendCtx, app, entry, headers, versions, wait, bound)
 	stopKeeping()
 	if err == nil {
@@ -339,11 +340,14 @@ const minLeaseRenewal = 10 * time.Millisecond
 
 // keepLease renews the dispatch lease of sagaID every third of the lease (every 10 ms at the
 // least) until the returned stop is called, so the lease never runs out under a command's send
-// that is still running. stop waits for the renewals to end. A lost lease is logged once; a
-// failed renewal is tried again at the next beat.
+// that is still running. It goes on after ctx ended (the relay stopping): a handler that ignores
+// its context may still be running, and the relay waits for it. stop waits for the renewals to
+// end and may be called more than once. A lost lease is logged once; a failed renewal is tried
+// again at the next beat.
 func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) {
 	lease := r.app.cfg.events.sagaLease
 	period := max(lease/3, minLeaseRenewal)
+	renewCtx := context.WithoutCancel(ctx)
 	done, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -354,11 +358,9 @@ func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) 
 			select {
 			case <-done:
 				return
-			case <-ctx.Done():
-				return
 			case <-ticker.C:
 			}
-			write, cancel := r.app.storeCall(ctx)
+			write, cancel := r.app.storeCall(renewCtx)
 			renewed, err := r.app.cfg.store.Sagas().Dispatch.RenewLease(write, sagaID, r.owner, r.app.now().Add(lease))
 			cancel()
 			switch {
@@ -370,8 +372,9 @@ func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) 
 			}
 		}
 	}()
+	var once sync.Once
 	return func() {
-		close(done)
+		once.Do(func() { close(done) })
 		<-ended
 	}
 }
