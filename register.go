@@ -343,7 +343,7 @@ func (a *App) freezeProcessors() {
 		})...)
 	}
 	for _, name := range names {
-		p := newProcessor(a.cfg.service, name, a.cfg.events.source, a.eventHandlers[name])
+		p := newProcessor(a.cfg.subscriptionPrefix(), name, a.cfg.events.source, a.eventHandlers[name])
 		if name == DefaultProcessor {
 			p.addEventTypes(a.sagaEventTypes())
 		}

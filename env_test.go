@@ -1,6 +1,7 @@
 package snodra
 
 import (
+	"context"
 	"math"
 	"strings"
 	"testing"
@@ -26,7 +27,12 @@ func clearEnv(t *testing.T) {
 		"SNODRA_EVENTS_SOURCE", "SNODRA_OUTBOX_ENABLED", "SNODRA_OUTBOX_POLL_INTERVAL_MS",
 		"SNODRA_OUTBOX_BATCH_SIZE", "SNODRA_OUTBOX_MAX_ATTEMPTS", "SNODRA_OUTBOX_LEASE_MS",
 		"SNODRA_CONSUMER_ENABLED", "SNODRA_CONSUMER_MAX_ATTEMPTS", "SNODRA_DEAD_LETTER_MODE",
+		"SNODRA_EVENTS_DEAD_LETTER_MODE", "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", "SNODRA_EVENTS_SUBSCRIPTION_PREFIX",
 		"SNODRA_STORE_INIT_SCHEMA",
+		"SNODRA_SAGAS_ENABLED", "SNODRA_SAGAS_MAX_ATTEMPTS",
+		"SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS", "SNODRA_SAGAS_RELAY_LEASE_MS", "SNODRA_SAGAS_RELAY_MAX_ATTEMPTS",
+		"SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS", "SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS", "SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS",
+		"SNODRA_DEADLINES_POLL_INTERVAL_MS", "SNODRA_DEADLINES_LEASE_MS", "SNODRA_EXTERNAL_CALLS_LEASE_MS",
 	} {
 		t.Setenv(name, "")
 	}
@@ -313,7 +319,7 @@ func TestFromEnvEventSettings(t *testing.T) {
 	is(t, app.cfg.events.batch, 100)
 	is(t, app.cfg.events.outboxAttempts, 10)
 	is(t, app.cfg.events.lease, 120*time.Second)
-	is(t, app.cfg.events.sendTimeout, 40*time.Second)
+	is(t, app.cfg.events.sendTimeout, 45*time.Second)
 	is(t, app.cfg.events.consumerEnabled, true)
 	is(t, app.cfg.events.consumerTries, 5)
 	is(t, app.cfg.events.deadLetterMode, DeadLetterModeCollection)
@@ -327,7 +333,7 @@ func TestFromEnvEventSettings(t *testing.T) {
 	t.Setenv("SNODRA_OUTBOX_LEASE_MS", "60000")
 	t.Setenv("SNODRA_CONSUMER_ENABLED", "false")
 	t.Setenv("SNODRA_CONSUMER_MAX_ATTEMPTS", "2")
-	t.Setenv("SNODRA_DEAD_LETTER_MODE", "log")
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_MODE", "log")
 	t.Setenv("SNODRA_STORE_INIT_SCHEMA", "false")
 	app, err = New(FromEnv())
 	is(t, err, nil)
@@ -342,10 +348,244 @@ func TestFromEnvEventSettings(t *testing.T) {
 	is(t, app.cfg.events.deadLetterMode, DeadLetterModeLog)
 	is(t, app.cfg.events.storeInitSchema, false)
 
-	// The lease must outlast one send (40 s).
+	// The lease must outlast one send (45 s).
 	t.Setenv("SNODRA_OUTBOX_LEASE_MS", "1000")
 	_, err = New(FromEnv())
 	if err == nil || !strings.Contains(err.Error(), "SNODRA_OUTBOX_LEASE_MS") {
 		t.Fatalf("got %v, want an error naming SNODRA_OUTBOX_LEASE_MS", err)
 	}
+}
+
+// wantEnvError asserts that New(FromEnv()) fails naming the variable.
+func wantEnvError(t *testing.T, name string) {
+	t.Helper()
+	_, err := New(FromEnv())
+	if err == nil || !strings.Contains(err.Error(), name) {
+		t.Fatalf("got %v, want an error naming %s", err, name)
+	}
+}
+
+func TestTheDeadLetterModeIsReadFromItsEventsName(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_MODE", " LOG ")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.deadLetterMode, DeadLetterModeLog)
+
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_MODE", "topic")
+	wantEnvError(t, "SNODRA_EVENTS_DEAD_LETTER_MODE")
+}
+
+func TestTheOldDeadLetterModeNameIsNotRead(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_DEAD_LETTER_MODE", "log")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.deadLetterMode, DeadLetterModeCollection)
+
+	// Not even a value that would not parse reaches New.
+	t.Setenv("SNODRA_DEAD_LETTER_MODE", "nonsense")
+	_, err = New(FromEnv())
+	is(t, err, nil)
+}
+
+func TestDeadLetterRetentionIsReadAndBounded(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.deadLetterRetention, 30*24*time.Hour)
+
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", "1000")
+	app, err = New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.deadLetterRetention, time.Second)
+
+	for _, v := range []string{"999", "0", "-1", "a week"} {
+		t.Setenv("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", v)
+		wantEnvError(t, "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS")
+	}
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", "")
+
+	app, err = New(Service("orders-service"), Hubs("hub:7000"), DeadLetterRetention(48*time.Hour))
+	is(t, err, nil)
+	is(t, app.cfg.events.deadLetterRetention, 48*time.Hour)
+	// At least 1 s, whatever the mode.
+	for _, mode := range []string{DeadLetterModeCollection, DeadLetterModeLog} {
+		_, err = New(Service("orders-service"), Hubs("hub:7000"), DeadLetterMode(mode), DeadLetterRetention(999*ms))
+		if err == nil || !strings.Contains(err.Error(), "DeadLetterRetention") {
+			t.Fatalf("mode %s: got %v, want an error naming DeadLetterRetention", mode, err)
+		}
+	}
+}
+
+func TestEverySagaRelayDeadlineAndExternalCallVariableIsRead(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		value   string
+		got     func(*App) any
+		want    any
+		invalid []string
+	}{
+		{"SNODRA_SAGAS_ENABLED", "false", func(a *App) any { return !a.cfg.events.sagasDisabled }, false, []string{"maybe"}},
+		{"SNODRA_SAGAS_MAX_ATTEMPTS", "3", func(a *App) any { return a.cfg.events.sagaAttempts }, 3, []string{"0", "-1", "x"}},
+		{"SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS", "250", func(a *App) any { return a.cfg.events.sagaPoll }, 250 * ms, []string{"0", "-1", "x"}},
+		{"SNODRA_SAGAS_RELAY_LEASE_MS", "60000", func(a *App) any { return a.cfg.events.sagaLease }, time.Minute, []string{"0", "-1", "x"}},
+		{"SNODRA_SAGAS_RELAY_MAX_ATTEMPTS", "4", func(a *App) any { return a.cfg.events.sagaDispatchTries }, 4, []string{"0", "-1", "x"}},
+		{"SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS", "2000", func(a *App) any { return a.cfg.events.sagaDispatchWait }, 2 * s, []string{"-1", "x"}},
+		{"SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS", "60000", func(a *App) any { return a.cfg.events.sagaDispatchMax }, time.Minute, []string{"-1", "x"}},
+		{"SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS", "30000", func(a *App) any { return a.cfg.events.sagaSendTimeout }, 30 * s, []string{"0", "-1", "x"}},
+		{"SNODRA_DEADLINES_POLL_INTERVAL_MS", "2000", func(a *App) any { return a.cfg.events.deadlinePoll }, 2 * s, []string{"0", "-1", "x"}},
+		{"SNODRA_DEADLINES_LEASE_MS", "45000", func(a *App) any { return a.cfg.events.deadlineLease }, 45 * s, []string{"0", "-1", "x"}},
+		{"SNODRA_EXTERNAL_CALLS_LEASE_MS", "60000", func(a *App) any { return a.externalLease }, time.Minute, []string{"0", "-1", "x"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+			t.Setenv(c.name, c.value)
+			app, err := New(FromEnv())
+			is(t, err, nil)
+			is(t, c.got(app), c.want)
+			for _, v := range c.invalid {
+				t.Setenv(c.name, v)
+				wantEnvError(t, c.name)
+			}
+		})
+	}
+	// A backoff of 0 is allowed: the attempts follow each other without a wait.
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS", "0")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.sagaDispatchWait, time.Duration(0))
+}
+
+func TestTheSagaRelayDeadlineAndExternalCallOptions(t *testing.T) {
+	base := []Option{Service("orders-service"), Hubs("hub:7000")}
+	app, err := New(append(base, SagasEnabled(false), SagaMaxAttempts(2),
+		SagaRelay(SagaRelayConfig{PollInterval: 100 * ms, MaxAttempts: 3, SendTimeout: 20 * s}),
+		Deadlines(0, 10*s), ExternalCallLease(time.Minute))...)
+	is(t, err, nil)
+	e := app.cfg.events
+	is(t, e.sagasDisabled, true)
+	is(t, e.sagaAttempts, 2)
+	// A zero field keeps its default.
+	is(t, e.sagaPoll, 100*ms)
+	is(t, e.sagaLease, 30*s)
+	is(t, e.sagaDispatchTries, 3)
+	is(t, e.sagaDispatchWait, s)
+	is(t, e.sagaDispatchMax, 5*time.Minute)
+	is(t, e.sagaSendTimeout, 20*s)
+	is(t, e.deadlinePoll, s)
+	is(t, e.deadlineLease, 10*s)
+	is(t, app.externalLease, time.Minute)
+
+	for what, option := range map[string]Option{
+		"SagaMaxAttempts":   SagaMaxAttempts(0),
+		"SagaRelay":         SagaRelay(SagaRelayConfig{Lease: -s}),
+		"Deadlines":         Deadlines(-s, 0),
+		"ExternalCallLease": ExternalCallLease(0),
+	} {
+		_, err := New(append(base, option)...)
+		if err == nil || !strings.Contains(err.Error(), what) {
+			t.Fatalf("%s: got %v, want an error naming it", what, err)
+		}
+	}
+	_, err = New(append(base, SagaRelay(SagaRelayConfig{MaxAttempts: -1}))...)
+	if err == nil || !strings.Contains(err.Error(), "SagaRelay") {
+		t.Fatalf("got %v, want an error naming SagaRelay", err)
+	}
+}
+
+func TestDefaultsAreTheDocumentedOnes(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	e := app.cfg.events
+	is(t, e.deadLetterMode, DeadLetterModeCollection)
+	is(t, e.deadLetterRetention, 30*24*time.Hour)
+	is(t, app.cfg.subscriptionPrefix(), "orders-service")
+	is(t, e.sendTimeout, 45*s)
+	is(t, e.lease, 2*time.Minute)
+	is(t, e.sagasDisabled, false)
+	is(t, e.sagaAttempts, 5)
+	is(t, e.sagaPoll, 500*ms)
+	is(t, e.sagaLease, 30*s)
+	is(t, e.sagaDispatchTries, 10)
+	is(t, e.sagaDispatchWait, s)
+	is(t, e.sagaDispatchMax, 5*time.Minute)
+	is(t, e.sagaSendTimeout, time.Minute)
+	is(t, e.deadlinePoll, s)
+	is(t, e.deadlineLease, 30*s)
+	is(t, app.externalLease, 5*time.Minute)
+}
+
+func TestAnOutboxLeaseAtOrBelow45SecondsIsRefused(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	for _, v := range []string{"40000", "45000"} {
+		t.Setenv("SNODRA_OUTBOX_LEASE_MS", v)
+		_, err := New(FromEnv())
+		if err == nil || !strings.Contains(err.Error(), "SNODRA_OUTBOX_LEASE_MS") || !strings.Contains(err.Error(), "45s") {
+			t.Fatalf("SNODRA_OUTBOX_LEASE_MS=%s: got %v, want an error naming it and the 45s send", v, err)
+		}
+	}
+	t.Setenv("SNODRA_OUTBOX_LEASE_MS", "45001")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.lease, 45001*ms)
+}
+
+func TestTheSubscriptionPrefixNamesTheSubscriptions(t *testing.T) {
+	names := func(app *App) []string {
+		is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }), nil)
+		is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor("billing")), nil)
+		app.freezeProcessors()
+		var out []string
+		for _, p := range app.processors {
+			out = append(out, p.subscription.Name)
+		}
+		return out
+	}
+
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, strings.Join(names(app), ","), "orders-service.default,orders-service.billing")
+
+	t.Setenv("SNODRA_EVENTS_SUBSCRIPTION_PREFIX", " orders-v2 ")
+	app, err = New(FromEnv())
+	is(t, err, nil)
+	is(t, strings.Join(names(app), ","), "orders-v2.default,orders-v2.billing")
+
+	// An option after FromEnv wins; a blank prefix is refused.
+	app, err = New(FromEnv(), SubscriptionPrefix("orders-v3"))
+	is(t, err, nil)
+	is(t, strings.Join(names(app), ","), "orders-v3.default,orders-v3.billing")
+	_, err = New(Service("orders-service"), Hubs("hub:7000"), SubscriptionPrefix(" "))
+	if err == nil || !strings.Contains(err.Error(), "SubscriptionPrefix") {
+		t.Fatalf("got %v, want an error naming SubscriptionPrefix", err)
+	}
+}
+
+func TestSagasTurnedOffAreNotRun(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_SAGAS_ENABLED", "false")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+	}), nil)
+	// No saga is recorded: nothing needs a store, and no processor, relay or scheduler runs.
+	is(t, len(app.sagaTypes), 0)
+	is(t, app.checkEventStartup(), nil)
+	app.freezeProcessors()
+	is(t, len(app.processors), 0)
 }

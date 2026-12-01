@@ -84,6 +84,10 @@ func (a *App) addSaga(typ *sagaTypeRuntime, err error) error {
 		a.regErrs = append(a.regErrs, err)
 		return err
 	}
+	if a.cfg.events.sagasDisabled {
+		// SagasEnabled(false): the saga is not recorded, so nothing of it runs or needs a store.
+		return nil
+	}
 	a.sagaByName[typ.name] = typ
 	a.sagaTypes = append(a.sagaTypes, typ)
 	return nil

@@ -174,7 +174,7 @@ func (p *publisher) connection(ctx context.Context, address string) (*pubConn, e
 	if existing, ok := p.conns[address]; ok && !existing.conn.IsClosed() {
 		return existing, nil
 	}
-	conn, err := p.store.dial(ctx, address, storeConnection)
+	conn, err := p.store.dialNode(ctx, address, storeConnection)
 	if err != nil {
 		return nil, err
 	}

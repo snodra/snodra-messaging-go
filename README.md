@@ -77,13 +77,19 @@ streams, permits, retries and timeouts.
   is committed after the dispatch. A record that keeps failing is retried, then logged and skipped: never a dead letter,
   never a stopped source.
 - **Dead letters**: a record that exhausts its attempts is parked according to `DeadLetterMode`
-  (`SNODRA_DEAD_LETTER_MODE`): `collection` keeps it in the message store's dead letters, with list, retry,
+  (`SNODRA_EVENTS_DEAD_LETTER_MODE`): `collection` keeps it in the message store's dead letters for
+  `DeadLetterRetention` (`SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS`, 30 days), with list, retry,
   retry-all and discard driven from the dashboard or from the service's own code (`App.DeadLetters`: `List`, `Get`,
   `Count`, `Retry`, `RetryAll`, `Discard`, the same code); `event-store` publishes it to the `<source>.dlt` source with the
   six `snodra-dlt-*` headers, when the store declares `native-dead-letter`; `log` logs it and moves on.
 - **Add-ons**: Kafka and RabbitMQ Streams for the event store; MongoDB and SQL (PostgreSQL, MySQL) for the outbox, the
   markers, the dead letters, the processor control, the external calls and the saga records; in-memory stores for
   tests. Each add-on is a module of its own, and `snodratest` is the add-on kit.
+- **Settings**: every setting is an option and a `SNODRA_*` variable that `FromEnv` reads, with the shared defaults:
+  the hub connection, the events (`SubscriptionPrefix`, the outbox relay, the consumer, the dead letters), the sagas
+  (`SagasEnabled`, `SagaMaxAttempts`, `SagaRelay`), the deadlines (`Deadlines`) and the idempotent calls
+  (`ExternalCallLease`). Each add-on's `FromEnv` reads its connection and, for the message stores, the retentions;
+  the RabbitMQ Streams one also a password file, a load balancer and the CA files (TLS needs one).
 - **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown.
 - **Credentials and identity**: a token (static, or a file read again), an OAuth2 JWT (renewed) or a client
   certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
@@ -146,7 +152,17 @@ return app.Run(ctx) // connects to every hub, serves until ctx ends, then shuts 
 ```
 
 A message is a Go type with a `MessageType() string` method; its payload is JSON by default (see `snodra.Codec`).
-Settings are options, and `snodra.FromEnv()` reads the `SNODRA_*` variables; options given after it win.
+Settings are options, and `snodra.FromEnv()` reads the `SNODRA_*` variables; options given after it win:
+
+```go
+app, err := snodra.New(
+	snodra.Service("orders-service"),
+	snodra.FromEnv(),                       // the SNODRA_* variables
+	snodra.SubscriptionPrefix("orders-v2"), // options after FromEnv win
+	snodra.SagaRelay(snodra.SagaRelayConfig{SendTimeout: 30 * time.Second}),
+	snodra.ExternalCallLease(10*time.Minute),
+)
+```
 
 ## Documentation
 

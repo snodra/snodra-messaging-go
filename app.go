@@ -79,7 +79,7 @@ type App struct {
 	// and what a store implementing StoreLifecycle gets.
 	now       func() time.Time
 	outboxSeq atomic.Int64
-	// externalLease is an idempotent call's lease (externalCallLease), which also bounds each of
+	// externalLease is an idempotent call's lease (ExternalCallLease), which also bounds each of
 	// its record's writes; a test shortens it.
 	externalLease time.Duration
 	// deadLetterKick asks the dead-letter sampler to look before its next tick.
@@ -191,7 +191,7 @@ func New(opts ...Option) (*App, error) {
 		resetHandlers:  map[string][]*resetHandler{},
 		sagaByName:     map[string]*sagaTypeRuntime{},
 		now:            time.Now,
-		externalLease:  externalCallLease,
+		externalLease:  cfg.events.externalLease,
 		hubLockWait:    hubLetterLockWait,
 		calls:          newPendingCalls(),
 		running:        newRunningRequests(),

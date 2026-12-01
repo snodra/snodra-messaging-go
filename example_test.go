@@ -187,6 +187,19 @@ func Example_credentials() {
 	_, _ = app, err
 }
 
+func Example_settings() {
+	// snippet:begin settings
+	app, err := snodra.New(
+		snodra.Service("orders-service"),
+		snodra.FromEnv(),                       // the SNODRA_* variables
+		snodra.SubscriptionPrefix("orders-v2"), // options after FromEnv win
+		snodra.SagaRelay(snodra.SagaRelayConfig{SendTimeout: 30 * time.Second}),
+		snodra.ExternalCallLease(10*time.Minute),
+	)
+	// snippet:end
+	_, _ = app, err
+}
+
 // PaymentNotification is the body a payment provider posts to the service's webhook.
 type PaymentNotification struct {
 	DeliveryID string `json:"deliveryId"`

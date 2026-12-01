@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -440,5 +441,37 @@ func closeSubscription(t *testing.T, sub snodra.EventSubscription) {
 	defer cancel()
 	if err := sub.Close(ctx); err != nil {
 		t.Fatalf("closing the subscription: %v", err)
+	}
+}
+
+// Through a load balancer a connection to a stream's leader is opened through the configured
+// hosts until it lands on that node, as the broker advertises it; a node never reached fails
+// after the tries.
+func TestALoadBalancerIsConnectedThroughUntilItLandsOnTheNode(t *testing.T) {
+	broker := rabbitBroker(t)
+	source := broker.stream(t)
+	settings := broker.storeSettings()
+	settings.ManagementURL = ""
+	settings.LoadBalancer = true
+	store, err := New(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Publish(t.Context(), event(source, "balanced-1", nil)); err != nil {
+		t.Fatalf("publishing through the load balancer: %v", err)
+	}
+	sub := subscribe(t, store, snodra.SubscriptionSpec{Name: uniqueName("orders-service.balanced"), Source: source})
+	if got := readDeliveries(t, sub, 1, 30*time.Second); len(got) != 1 || got[0].Headers[snodra.HeaderID] != "balanced-1" {
+		t.Fatalf("the deliveries through the load balancer: %+v", got)
+	}
+
+	connection, err := store.dialNode(t.Context(), "10.255.255.1:5552", storeConnection)
+	if err == nil {
+		_ = connection.Close()
+		t.Fatal("a node the load balancer never leads to was reached")
+	}
+	if !errors.Is(err, snodra.ErrFailed) || !strings.Contains(err.Error(), "load balancer") {
+		t.Fatalf("got %v, want ErrFailed naming the load balancer", err)
 	}
 }

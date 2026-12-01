@@ -44,6 +44,7 @@ import (
 	"context"
 	stdSQL "database/sql"
 	"errors"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -148,12 +149,22 @@ type Config struct {
 	// FailedRetention keeps what failed for good this long (default 30 days): saga entries given
 	// up on and parked saga failures.
 	FailedRetention time.Duration
+
+	// envErr is what FromEnv could not read; New fails with it.
+	envErr error
 }
 
 // FromEnv returns a Config from the environment: SNODRA_STORE_SQL_URL (required),
-// SNODRA_STORE_SQL_DRIVER (optional), SNODRA_STORE_SQL_NOTIFY (true or false, default true) and
-// SNODRA_STORE_SQL_PURGE_INTERVAL_MS (milliseconds, default 60000; 0 turns the purge off). The
-// other fields keep their defaults; set them on the returned value.
+// SNODRA_STORE_SQL_DRIVER (optional), SNODRA_STORE_SQL_NOTIFY (true or false, default true),
+// SNODRA_STORE_SQL_PURGE_INTERVAL_MS (milliseconds, default 60000; 0 turns the purge off) and the
+// retentions in milliseconds, each positive: SNODRA_OUTBOX_RETENTION_MS (OutboxRetention),
+// SNODRA_IDEMPOTENCY_RETENTION_MS (ProcessedRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS
+// (ExternalCallRetention), SNODRA_SAGAS_ENDED_RETENTION_MS (SagaEndedRetention),
+// SNODRA_SAGAS_DISPATCH_RETENTION_MS (SagaDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS
+// (FailedRetention) and SNODRA_DEADLINES_RETENTION_MS (DeadlineRetention). A retention variable
+// that is not set keeps the field's default, and one that does not parse makes New fail with
+// snodra.ErrInvalid, naming the variable. The other fields keep their defaults; set them on the
+// returned value.
 func FromEnv() Config {
 	config := Config{URL: strings.TrimSpace(os.Getenv("SNODRA_STORE_SQL_URL"))}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("SNODRA_STORE_SQL_DRIVER"))) {
@@ -177,7 +188,55 @@ func FromEnv() Config {
 			}
 		}
 	}
+	config.envErr = readRetentions(&config)
 	return config
+}
+
+// retention is one retention setting: its Config field, the variable FromEnv reads it from (the
+// same name in every Snodra library), its value and where it is kept.
+type retention struct {
+	field, name string
+	value       time.Duration
+	target      *time.Duration
+}
+
+// retentionFields are config's retentions, in a stable order.
+func retentionFields(config *Config) []retention {
+	all := []retention{
+		{"OutboxRetention", "SNODRA_OUTBOX_RETENTION_MS", 0, &config.OutboxRetention},
+		{"ProcessedRetention", "SNODRA_IDEMPOTENCY_RETENTION_MS", 0, &config.ProcessedRetention},
+		{"ExternalCallRetention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS", 0, &config.ExternalCallRetention},
+		{"SagaEndedRetention", "SNODRA_SAGAS_ENDED_RETENTION_MS", 0, &config.SagaEndedRetention},
+		{"SagaDispatchRetention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS", 0, &config.SagaDispatchRetention},
+		{"DeadlineRetention", "SNODRA_DEADLINES_RETENTION_MS", 0, &config.DeadlineRetention},
+		{"FailedRetention", "SNODRA_SAGAS_FAILED_RETENTION_MS", 0, &config.FailedRetention},
+	}
+	for i := range all {
+		all[i].value = *all[i].target
+	}
+	return all
+}
+
+// retentionVariables are config's retentions by variable, with their values.
+func retentionVariables(config Config) []retention {
+	return retentionFields(&config)
+}
+
+// readRetentions reads the retention variables that are set into config: each a positive number
+// of milliseconds. A value that does not parse is an error naming its variable.
+func readRetentions(config *Config) error {
+	for _, r := range retentionFields(config) {
+		value := strings.TrimSpace(os.Getenv(r.name))
+		if value == "" {
+			continue
+		}
+		milliseconds, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+			return invalidf("needs %s to be a positive number of milliseconds, got %q", r.name, value)
+		}
+		*r.target = time.Duration(milliseconds) * time.Millisecond
+	}
+	return nil
 }
 
 // Store is the SQL message store. Construct it with New. Every reference to one Store is that
@@ -211,6 +270,9 @@ var (
 // operation opens the pool, and a bad URL, driver or pool size fails here with
 // snodra.ErrInvalid.
 func New(config Config) (*Store, error) {
+	if config.envErr != nil {
+		return nil, config.envErr
+	}
 	url := strings.TrimSpace(config.URL)
 	if url == "" {
 		return nil, invalidf("needs a database URL (Config.URL, SNODRA_STORE_SQL_URL)")
@@ -275,20 +337,9 @@ func New(config Config) (*Store, error) {
 	if settings.FailedRetention == 0 {
 		settings.FailedRetention = DefaultFailedRetention
 	}
-	for _, retention := range []struct {
-		name  string
-		value time.Duration
-	}{
-		{"OutboxRetention", settings.OutboxRetention},
-		{"ProcessedRetention", settings.ProcessedRetention},
-		{"ExternalCallRetention", settings.ExternalCallRetention},
-		{"SagaEndedRetention", settings.SagaEndedRetention},
-		{"SagaDispatchRetention", settings.SagaDispatchRetention},
-		{"DeadlineRetention", settings.DeadlineRetention},
-		{"FailedRetention", settings.FailedRetention},
-	} {
+	for _, retention := range retentionVariables(settings) {
 		if retention.value < 0 {
-			return nil, invalidf("needs a %s of at least 0, has %v", retention.name, retention.value)
+			return nil, invalidf("needs a %s (%s) of at least 0, has %v", retention.field, retention.name, retention.value)
 		}
 	}
 	settings.Driver = driver

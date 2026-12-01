@@ -121,7 +121,7 @@ func newSubscription(ctx context.Context, store *EventStore, spec snodra.Subscri
 		if err != nil {
 			return nil, joinError(ctx, err)
 		}
-		target, err := store.dial(ctx, address, storeConnection)
+		target, err := store.dialNode(ctx, address, storeConnection)
 		if err != nil {
 			return nil, joinError(ctx, err)
 		}

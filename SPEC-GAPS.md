@@ -466,14 +466,10 @@ settled; where an entry is settled its behaviour is the specification. The code 
 - **Specification:** [message-store-add-ons.md, The stores](https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/#the-stores)
   says a claim holds the entries "under a lease" and that a failed attempt counts, but it does not say how long one
   publish may take, how much of the lease a send must leave free, or how long a lease must be.
-- **This library:** one publish gets 40 s; a send without an answer in 40 s counts as a failed send, and a batch stops
-  one send timeout before its lease ends, so the lease must be longer than 40 s (`New` refuses a shorter one). The
-  references make the same choice with their own values: Kotlin's timeout is 45 s
-  (`snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/events/OutboxPublisher.kt:197`)
-  and it refuses a lease not longer than that
-  (`snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/config/SnodraMessagingProperties.kt:334`);
-  Rust's is 40 s (`snodra-messaging-rs/src/events/publisher.rs:38`, `OUTBOX_SEND_TIMEOUT`). The values appear in the
-  `SNODRA_OUTBOX_LEASE_MS` documentation and in `outbox.go`.
+- **This library:** one publish gets 45 s; a send without an answer in 45 s counts as a failed send, and a batch stops
+  one send timeout before its lease ends, so the lease must be longer than 45 s (`New` refuses
+  `SNODRA_OUTBOX_LEASE_MS` at or below 45000). The value appears in the `SNODRA_OUTBOX_LEASE_MS` documentation and in
+  `outbox.go` (`outboxSendTimeout`).
 - **Question:** should the specification fix the send timeout and the lease's lower bound, or leave them to each
   library?
 
@@ -488,7 +484,7 @@ settled; where an entry is settled its behaviour is the specification. The code 
   `event-store` publishes it to `<source>.dlt`, and `log` logs and acknowledges it. A payload its handler cannot decode
   is not retried and becomes a `HANDLER_FAILED` letter with error type `InvalidMessage`. No further decision is needed.
 - **This library:** five invocations, one second apart (`SNODRA_CONSUMER_MAX_ATTEMPTS`); the exhaustion check is
-  `consumer.go:356` and `parkFailed` (`consumer.go:369-394`) switches on `SNODRA_DEAD_LETTER_MODE` (`env.go:63`); the
+  `consumer.go:356` and `parkFailed` (`consumer.go:369-394`) switches on `SNODRA_EVENTS_DEAD_LETTER_MODE` (`env.go`); the
   undecodable payload path is `consumer.go:351-354`. The references use the same count and wait (Kotlin
   `EventConsumer.kt`: `maxAttempts` 5 from
   `snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/config/SnodraMessagingProperties.kt:314`

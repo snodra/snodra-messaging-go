@@ -104,6 +104,9 @@ type Conn struct {
 	metadataHandler func(stream string, code uint16)
 	closeHandler    func(error)
 	tune            chan tuneFrame
+	// advertised is the node the connection landed on, as the broker advertises it in its open
+	// response ("host:port"); "" when the broker named none.
+	advertised string
 }
 
 // Dial connects and runs the protocol handshake. A context that ends stops it.
@@ -173,6 +176,31 @@ func clientTLS(config *tls.Config, address string) *tls.Config {
 		}
 	}
 	return cloned
+}
+
+// Advertised is the node the connection landed on as the broker advertises it ("host:port", the
+// advertised_host and advertised_port of its open response), the address a stream's leader is
+// named by in the metadata; "" when the broker named none.
+func (c *Conn) Advertised() string { return c.advertised }
+
+// advertisedNode reads the advertised host and port from an open response's connection
+// properties; "" when either is missing or the properties do not parse.
+func advertisedNode(content []byte) string {
+	d := &decoder{buf: content}
+	n := d.u32()
+	if d.err != nil || n > 1<<10 {
+		return ""
+	}
+	properties := make(map[string]string, n)
+	for i := uint32(0); i < n; i++ {
+		key := d.str()
+		properties[key] = d.str()
+	}
+	host, port := properties["advertised_host"], properties["advertised_port"]
+	if d.finish() != nil || host == "" || port == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // SetDeliverHandler sets what receives a deliver frame.
@@ -318,6 +346,7 @@ func (c *Conn) handshake(ctx context.Context) error {
 	if frame.Code != CodeOK {
 		return &ResponseError{Command: "open", Code: frame.Code}
 	}
+	c.advertised = advertisedNode(frame.Content)
 	if c.heartbeat() > 0 {
 		go c.heartbeatLoop()
 	}

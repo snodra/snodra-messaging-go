@@ -57,8 +57,16 @@ type eventSettings struct {
 	sagaParallelism   int
 	deadlinePoll      time.Duration
 	deadlineLease     time.Duration
-	resubscribeMin    time.Duration // after a subscription failed, before subscribing again
-	resubscribeMax    time.Duration // the cap of that wait, and what counts as a stable subscription
+	// sagasDisabled turns the sagas off (SagasEnabled(false)): a registered saga is not recorded,
+	// so no saga stage, dispatch relay or deadline scheduler runs and nothing of it needs a store.
+	sagasDisabled bool
+	// subscriptionPrefix is the first part of every processor's subscription name; "" is the
+	// service name.
+	subscriptionPrefix string
+	// externalLease is an idempotent call's lease, which also bounds its record's writes.
+	externalLease  time.Duration
+	resubscribeMin time.Duration // after a subscription failed, before subscribing again
+	resubscribeMax time.Duration // the cap of that wait, and what counts as a stable subscription
 	// deadLetterMode is where a record that exhausts its attempts goes: a letter in the message
 	// store ("collection", the default). The event store's dead-letter source and logging arrive
 	// with the remaining modes.
@@ -71,7 +79,7 @@ type eventSettings struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 }
 
-// defaultEventSettings are the shipped defaults, the reference libraries' values.
+// defaultEventSettings are the shipped defaults, the values FromEnv documents.
 func defaultEventSettings() eventSettings {
 	return eventSettings{
 		source:              DefaultEventsSource,
@@ -81,7 +89,7 @@ func defaultEventSettings() eventSettings {
 		batch:               100,
 		outboxAttempts:      10,
 		lease:               120 * time.Second,
-		sendTimeout:         40 * time.Second,
+		sendTimeout:         outboxSendTimeout,
 		consumerTries:       5,
 		consumerBackoff:     time.Second,
 		sagaAttempts:        5,
@@ -99,10 +107,10 @@ func defaultEventSettings() eventSettings {
 		sagaParallelism:     4,
 		deadlinePoll:        time.Second,
 		deadlineLease:       30 * time.Second,
+		externalLease:       externalCallLease,
 		resubscribeMin:      time.Second,
 		resubscribeMax:      30 * time.Second,
 		deadLetterMode:      DeadLetterModeCollection,
-		// The references keep a letter for 30 days (snodra.messaging.events.dead-letter.retention).
 		deadLetterRetention: 30 * 24 * time.Hour,
 		storeInitSchema:     true,
 		sleep:               sleepCtx,
@@ -125,9 +133,9 @@ type eventConfig struct {
 }
 
 // InProcessor runs the event handler in the named processor: its own subscription
-// "<service>.<name>", its own stage-1 markers ("processor:<name>:<eventId>") and its own
-// read of the events, so one event type handled in two processors reaches both and a failure in
-// one does not affect the other. A name matches [a-z0-9][a-z0-9-]{0,47} (at most 48 characters)
+// "<prefix>.<name>" (the prefix is [SubscriptionPrefix], the service name by default), its own
+// stage-1 markers ("processor:<name>:<eventId>") and its own read of the events, so one event
+// type handled in two processors reaches both and a failure in one does not affect the other. A name matches [a-z0-9][a-z0-9-]{0,47} (at most 48 characters)
 // and is never "default", where handlers registered without this option run. Every instance of
 // the service that runs the handler reads the processor's subscription; the instances share its
 // segments.

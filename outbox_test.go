@@ -363,9 +363,9 @@ func (blockingPublisher) Publish(ctx context.Context, _ OutgoingEvent) error {
 }
 
 // A send that gets no answer within the send timeout is a failed send (ErrFailed), so the relay
-// counts an attempt and retries it; the shipped timeout is 40 s.
+// counts an attempt and retries it; the shipped timeout is 45 s.
 func TestRelaySendTimeoutIsAFailedSend(t *testing.T) {
-	is(t, defaultEventSettings().sendTimeout, 40*time.Second)
+	is(t, defaultEventSettings().sendTimeout, 45*time.Second)
 	settings := relaySettings()
 	settings.sendTimeout = 5 * time.Millisecond
 	relay := testRelay(t, NewMemoryMessageStore(), blockingPublisher{}, settings, nil)

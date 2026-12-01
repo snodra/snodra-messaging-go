@@ -43,7 +43,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,16 +106,74 @@ type Config struct {
 	// FailedRetention keeps what failed for good this long (default 30 days): saga entries given
 	// up on and parked saga failures.
 	FailedRetention time.Duration
+
+	// envErr is what FromEnv could not read; New and NewWithClient fail with it.
+	envErr error
 }
 
 // FromEnv returns a Config from the environment: SNODRA_STORE_MONGO_URI and
-// SNODRA_STORE_MONGO_DATABASE, both required. The retentions keep their defaults; set them on the
-// returned value.
+// SNODRA_STORE_MONGO_DATABASE, both required, and the retentions in milliseconds, each positive:
+// SNODRA_OUTBOX_RETENTION_MS (OutboxRetention), SNODRA_IDEMPOTENCY_RETENTION_MS
+// (ProcessedRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS (ExternalCallRetention),
+// SNODRA_SAGAS_ENDED_RETENTION_MS (SagaEndedRetention), SNODRA_SAGAS_DISPATCH_RETENTION_MS
+// (SagaDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS (FailedRetention) and
+// SNODRA_DEADLINES_RETENTION_MS (DeadlineRetention). A variable that is not set keeps the
+// field's default; a value that does not parse makes New fail with snodra.ErrInvalid, naming the
+// variable.
 func FromEnv() Config {
-	return Config{
+	config := Config{
 		URI:      strings.TrimSpace(os.Getenv("SNODRA_STORE_MONGO_URI")),
 		Database: strings.TrimSpace(os.Getenv("SNODRA_STORE_MONGO_DATABASE")),
 	}
+	config.envErr = readRetentions(&config)
+	return config
+}
+
+// retention is one retention setting: its Config field, the variable FromEnv reads it from (the
+// same name in every Snodra library), its value and where it is kept.
+type retention struct {
+	field, name string
+	value       time.Duration
+	target      *time.Duration
+}
+
+// retentionFields are config's retentions, in a stable order.
+func retentionFields(config *Config) []retention {
+	all := []retention{
+		{"OutboxRetention", "SNODRA_OUTBOX_RETENTION_MS", 0, &config.OutboxRetention},
+		{"ProcessedRetention", "SNODRA_IDEMPOTENCY_RETENTION_MS", 0, &config.ProcessedRetention},
+		{"ExternalCallRetention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS", 0, &config.ExternalCallRetention},
+		{"SagaEndedRetention", "SNODRA_SAGAS_ENDED_RETENTION_MS", 0, &config.SagaEndedRetention},
+		{"SagaDispatchRetention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS", 0, &config.SagaDispatchRetention},
+		{"DeadlineRetention", "SNODRA_DEADLINES_RETENTION_MS", 0, &config.DeadlineRetention},
+		{"FailedRetention", "SNODRA_SAGAS_FAILED_RETENTION_MS", 0, &config.FailedRetention},
+	}
+	for i := range all {
+		all[i].value = *all[i].target
+	}
+	return all
+}
+
+// retentionVariables are config's retentions by variable, with their values.
+func retentionVariables(config Config) []retention {
+	return retentionFields(&config)
+}
+
+// readRetentions reads the retention variables that are set into config: each a positive number
+// of milliseconds. A value that does not parse is an error naming its variable.
+func readRetentions(config *Config) error {
+	for _, r := range retentionFields(config) {
+		value := strings.TrimSpace(os.Getenv(r.name))
+		if value == "" {
+			continue
+		}
+		milliseconds, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+			return invalidf("needs %s to be a positive number of milliseconds, got %q", r.name, value)
+		}
+		*r.target = time.Duration(milliseconds) * time.Millisecond
+	}
+	return nil
 }
 
 // Store is the MongoDB message store. Construct it with [New] or [NewWithClient]. Every reference
@@ -140,6 +200,9 @@ var (
 // [Store.Close] disconnects. It does not reach the server: [Store.InitSchema] or the first
 // operation connects, and a bad URI or a missing database fails here with snodra.ErrInvalid.
 func New(config Config) (*Store, error) {
+	if config.envErr != nil {
+		return nil, config.envErr
+	}
 	uri := strings.TrimSpace(config.URI)
 	if uri == "" {
 		return nil, invalidf("needs a connection string (Config.URI, SNODRA_STORE_MONGO_URI)")
@@ -174,6 +237,9 @@ func New(config Config) (*Store, error) {
 // it, so the store keeps working after Close for as long as the client does. config.URI is
 // ignored. A nil client or an empty database is snodra.ErrInvalid.
 func NewWithClient(client *mongo.Client, database string, config Config) (*Store, error) {
+	if config.envErr != nil {
+		return nil, config.envErr
+	}
 	if client == nil {
 		return nil, invalidf("needs a MongoDB client")
 	}
@@ -219,23 +285,13 @@ func settingsOf(config Config, database string) (Config, error) {
 	if settings.FailedRetention == 0 {
 		settings.FailedRetention = DefaultFailedRetention
 	}
-	for _, retention := range []struct {
-		name  string
-		value time.Duration
-	}{
-		{"OutboxRetention", settings.OutboxRetention},
-		{"ProcessedRetention", settings.ProcessedRetention},
-		{"ExternalCallRetention", settings.ExternalCallRetention},
-		{"SagaEndedRetention", settings.SagaEndedRetention},
-		{"SagaDispatchRetention", settings.SagaDispatchRetention},
-		{"DeadlineRetention", settings.DeadlineRetention},
-		{"FailedRetention", settings.FailedRetention},
-	} {
+	for _, retention := range retentionVariables(settings) {
 		if retention.value < 0 {
-			return Config{}, invalidf("needs a %s of at least 0, has %v", retention.name, retention.value)
+			return Config{}, invalidf("needs a %s (%s) of at least 0, has %v", retention.field, retention.name, retention.value)
 		}
 		if seconds := retention.value / time.Second; seconds > 1<<31-1 {
-			return Config{}, invalidf("needs a %s of at most %d seconds, has %v", retention.name, int64(1<<31-1), retention.value)
+			return Config{}, invalidf("needs a %s (%s) of at most %d seconds, has %v",
+				retention.field, retention.name, int64(1<<31-1), retention.value)
 		}
 	}
 	return settings, nil

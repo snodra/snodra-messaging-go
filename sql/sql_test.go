@@ -3,6 +3,7 @@ package sql
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -259,5 +260,52 @@ func TestMySQLDSNKeepsMatchedRowSemantics(t *testing.T) {
 	}
 	if !config.ParseTime {
 		t.Fatal("the MySQL DSN does not parse times")
+	}
+}
+
+// The retentions are read from the variables every library reads; a value that is not a
+// positive number of milliseconds fails New, naming the variable.
+func TestTheRetentionVariablesAreRead(t *testing.T) {
+	t.Setenv("SNODRA_STORE_SQL_URL", "postgres://user:password@127.0.0.1:1/db")
+	defaults := map[string]time.Duration{}
+	store, err := New(FromEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range retentionVariables(store.settings) {
+		defaults[c.name] = c.value
+	}
+	_ = store.Close()
+	for name, want := range map[string]time.Duration{
+		"SNODRA_OUTBOX_RETENTION_MS":         DefaultOutboxRetention,
+		"SNODRA_IDEMPOTENCY_RETENTION_MS":    DefaultProcessedRetention,
+		"SNODRA_EXTERNAL_CALLS_RETENTION_MS": DefaultExternalCallRetention,
+		"SNODRA_SAGAS_ENDED_RETENTION_MS":    DefaultSagaEndedRetention,
+		"SNODRA_SAGAS_DISPATCH_RETENTION_MS": DefaultSagaDispatchRetention,
+		"SNODRA_SAGAS_FAILED_RETENTION_MS":   DefaultFailedRetention,
+		"SNODRA_DEADLINES_RETENTION_MS":      DefaultDeadlineRetention,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if defaults[name] != want {
+				t.Fatalf("the default: %v, want %v", defaults[name], want)
+			}
+			t.Setenv(name, "90000")
+			store, err := New(FromEnv())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			for _, c := range retentionVariables(store.settings) {
+				if c.name == name && c.value != 90*time.Second {
+					t.Fatalf("%s: %v, want 90s", name, c.value)
+				}
+			}
+			for _, invalid := range []string{"0", "-1", "a week"} {
+				t.Setenv(name, invalid)
+				if _, err := New(FromEnv()); !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), name) {
+					t.Fatalf("%s=%s: got %v, want ErrInvalid naming it", name, invalid, err)
+				}
+			}
+		})
 	}
 }

@@ -368,3 +368,23 @@ func selfSignedCertificate(t *testing.T, host string) tls.Certificate {
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
+
+// The open response's connection properties name the node a connection landed on, which a
+// connection through a load balancer is compared with.
+func TestTheOpenResponseNamesTheAdvertisedNode(t *testing.T) {
+	properties := (&encoder{}).u32(3).str("advertised_host").str("node-2").str("advertised_port").str("5552").
+		str("other").str("x").buf
+	if got := advertisedNode(properties); got != "node-2:5552" {
+		t.Fatalf("got %q, want node-2:5552", got)
+	}
+	for name, content := range map[string][]byte{
+		"no properties":    (&encoder{}).u32(0).buf,
+		"no port":          (&encoder{}).u32(1).str("advertised_host").str("node-2").buf,
+		"a short response": {0, 0, 0, 2},
+		"nothing":          nil,
+	} {
+		if got := advertisedNode(content); got != "" {
+			t.Fatalf("%s: got %q, want none", name, got)
+		}
+	}
+}

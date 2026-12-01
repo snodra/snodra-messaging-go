@@ -5,9 +5,9 @@
 // created by the infrastructure); a source that is a plain stream (the dead-letter stream
 // `snodra.events.dlt`) is read and written as one partition. A segment is the partition stream's
 // suffix after `<source>-` (`3`), `0` for a plain stream; a position is the offset in decimal.
-// A subscription is a single active consumer named `<service>.<processor>` on every partition,
-// with the `snodra-member` property telling its instances apart to the management API. The
-// stored offset is the next offset to read.
+// A subscription is a single active consumer named `<prefix>.<processor>` (the prefix is the
+// service name by default) on every partition, with the `snodra-member` property telling its
+// instances apart to the management API. The stored offset is the next offset to read.
 //
 // The layout on the wire is the one every official Snodra library writes
 // (https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#rabbitmq-streams-wire-rules):
@@ -22,7 +22,7 @@
 //     partitions in the broker's order. The pinned values for 6 partitions are `order-1` -> 0,
 //     `order-2` -> 2, `customer-123` -> 5, `order-7` -> 3 (a signed modulo gets it wrong) and
 //     `""` -> 4;
-//   - a processor's subscription is the consumer name `<service>.<processor>` on every
+//   - a processor's subscription is the consumer name `<prefix>.<processor>` on every
 //     partition, with `single-active-consumer=true`, `name`, `super-stream=<source>` (absent on
 //     a plain stream) and `snodra-member=<a random id per instance>`;
 //   - the offset stored per partition under the consumer name is the next offset to read (the
@@ -55,6 +55,7 @@ package rabbitmq
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -107,16 +108,33 @@ type Config struct {
 	// Username and Password authenticate (default "guest").
 	Username string
 	Password string
-	// TLS connects with TLS; nil connects in the clear.
+	// PasswordFile is a file holding the password, read once by New and trimmed at both ends; it
+	// wins over Password. A file that cannot be read or is empty fails New.
+	PasswordFile string
+	// TLS connects with TLS; nil connects in the clear. The nodes are verified against
+	// TLSCAFile, or against the RootCAs set here: TLS with neither fails New, so the store never
+	// connects to a node it cannot verify against a CA the service names.
 	TLS *tls.Config
+	// TLSCAFile is a PEM file of the CA certificates the nodes' certificates are verified
+	// against, read once by New; it needs TLS.
+	TLSCAFile string
+	// LoadBalancer says the hosts are a load balancer in front of the nodes: a connection to a
+	// stream's leader is opened through the hosts until it lands on that node, as the broker
+	// advertises it, instead of to the node directly.
+	LoadBalancer bool
 	// ManagementURL is the management API's root (`http://rabbitmq:15672`, no credentials in
 	// it). Setting it declares `replay`; Open asks it once. An https URL is verified against
-	// the system roots: there is no separate management CA setting here (the stream
-	// connection's TLS configuration is Config.TLS).
+	// ManagementCAFile, else the system roots.
 	ManagementURL string
 	// ManagementUsername and ManagementPassword authenticate to it (default: the stream user's).
 	ManagementUsername string
 	ManagementPassword string
+	// ManagementPasswordFile is a file holding the management password, read once by New and
+	// trimmed; it wins over ManagementPassword.
+	ManagementPasswordFile string
+	// ManagementCAFile is a PEM file of the CA certificates an https management API is verified
+	// against, read once by New.
+	ManagementCAFile string
 	// ManagementTimeout is the longest one management API request waits (default 5 s).
 	ManagementTimeout time.Duration
 	// ConfirmTimeout is the longest a publish waits for its confirm (default 30 s).
@@ -129,21 +147,51 @@ type Config struct {
 	// OffsetStoreInterval is how often it stores its offset, whichever comes first (default
 	// 5 s).
 	OffsetStoreInterval time.Duration
+
+	// envErr is what FromEnv could not read; New fails with it.
+	envErr error
 }
 
-// FromEnv returns a Config from the environment: SNODRA_RABBITMQ_HOSTS (`host[:port]` entries,
-// comma separated, default `rabbitmq`), SNODRA_RABBITMQ_PORT, SNODRA_RABBITMQ_VIRTUAL_HOST,
-// SNODRA_RABBITMQ_USERNAME, SNODRA_RABBITMQ_PASSWORD, SNODRA_RABBITMQ_TLS (`true`) and
-// SNODRA_RABBITMQ_MANAGEMENT_URL. The other fields keep their defaults; set them on the returned
-// value.
+// Format prints the configuration for every verb that reaches a Formatter, never a password.
+func (c Config) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "rabbitmq.Config{Hosts: %v, Port: %d, VirtualHost: %s, Username: %s, Password: <hidden>, "+
+		"PasswordFile: %s, TLS: %t, TLSCAFile: %s, LoadBalancer: %t, ManagementURL: %s, ManagementUsername: %s, "+
+		"ManagementPassword: <hidden>, ManagementPasswordFile: %s, ManagementCAFile: %s}",
+		c.Hosts, c.Port, c.VirtualHost, c.Username, c.PasswordFile, c.TLS != nil, c.TLSCAFile, c.LoadBalancer,
+		c.ManagementURL, c.ManagementUsername, c.ManagementPasswordFile, c.ManagementCAFile)
+}
+
+// FromEnv returns a Config from the environment:
+//
+//   - SNODRA_RABBITMQ_HOSTS: Hosts, `host[:port]` entries, comma separated (default `rabbitmq`)
+//   - SNODRA_RABBITMQ_PORT: Port
+//   - SNODRA_RABBITMQ_VIRTUAL_HOST: VirtualHost
+//   - SNODRA_RABBITMQ_USERNAME, SNODRA_RABBITMQ_PASSWORD, SNODRA_RABBITMQ_PASSWORD_FILE:
+//     Username, Password, PasswordFile
+//   - SNODRA_RABBITMQ_TLS: TLS (1.2 or later) when true; SNODRA_RABBITMQ_TLS_CA_FILE: TLSCAFile
+//   - SNODRA_RABBITMQ_LOAD_BALANCER: LoadBalancer
+//   - SNODRA_RABBITMQ_MANAGEMENT_URL, SNODRA_RABBITMQ_MANAGEMENT_USERNAME,
+//     SNODRA_RABBITMQ_MANAGEMENT_PASSWORD, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE,
+//     SNODRA_RABBITMQ_MANAGEMENT_CA_FILE: the management API's fields
+//
+// A flag is true, 1, yes, false, 0 or no, in any letter case. A value that does not parse makes
+// New fail with snodra.ErrInvalid, naming the variable. The other fields keep their defaults;
+// set them on the returned value.
 func FromEnv() Config {
+	get := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
 	config := Config{
-		VirtualHost:   os.Getenv("SNODRA_RABBITMQ_VIRTUAL_HOST"),
-		Username:      os.Getenv("SNODRA_RABBITMQ_USERNAME"),
-		Password:      os.Getenv("SNODRA_RABBITMQ_PASSWORD"),
-		ManagementURL: os.Getenv("SNODRA_RABBITMQ_MANAGEMENT_URL"),
+		VirtualHost:            get("SNODRA_RABBITMQ_VIRTUAL_HOST"),
+		Username:               get("SNODRA_RABBITMQ_USERNAME"),
+		Password:               os.Getenv("SNODRA_RABBITMQ_PASSWORD"),
+		PasswordFile:           get("SNODRA_RABBITMQ_PASSWORD_FILE"),
+		TLSCAFile:              get("SNODRA_RABBITMQ_TLS_CA_FILE"),
+		ManagementURL:          get("SNODRA_RABBITMQ_MANAGEMENT_URL"),
+		ManagementUsername:     get("SNODRA_RABBITMQ_MANAGEMENT_USERNAME"),
+		ManagementPassword:     os.Getenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD"),
+		ManagementPasswordFile: get("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE"),
+		ManagementCAFile:       get("SNODRA_RABBITMQ_MANAGEMENT_CA_FILE"),
 	}
-	for _, host := range strings.Split(os.Getenv("SNODRA_RABBITMQ_HOSTS"), ",") {
+	for _, host := range strings.Split(get("SNODRA_RABBITMQ_HOSTS"), ",") {
 		if host = strings.TrimSpace(host); host != "" {
 			config.Hosts = append(config.Hosts, host)
 		}
@@ -151,13 +199,68 @@ func FromEnv() Config {
 	if len(config.Hosts) == 0 {
 		config.Hosts = []string{"rabbitmq"}
 	}
-	if port, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SNODRA_RABBITMQ_PORT"))); err == nil && port > 0 {
+	fail := func(err error) {
+		if config.envErr == nil {
+			config.envErr = err
+		}
+	}
+	if value := get("SNODRA_RABBITMQ_PORT"); value != "" {
+		port, err := strconv.Atoi(value)
+		if err != nil || port < 1 || port > 65535 {
+			fail(fmt.Errorf("%w: SNODRA_RABBITMQ_PORT must be a port from 1 to 65535, got %q", snodra.ErrInvalid, value))
+		}
 		config.Port = port
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("SNODRA_RABBITMQ_TLS")), "true") {
+	if on, err := envFlag("SNODRA_RABBITMQ_TLS", get("SNODRA_RABBITMQ_TLS")); err != nil {
+		fail(err)
+	} else if on {
 		config.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
+	if on, err := envFlag("SNODRA_RABBITMQ_LOAD_BALANCER", get("SNODRA_RABBITMQ_LOAD_BALANCER")); err != nil {
+		fail(err)
+	} else {
+		config.LoadBalancer = on
+	}
 	return config
+}
+
+// envFlag reads a flag: true, 1 or yes, false, 0 or no, in any letter case; empty is false.
+func envFlag(name, value string) (bool, error) {
+	switch strings.ToLower(value) {
+	case "true", "1", "yes":
+		return true, nil
+	case "", "false", "0", "no":
+		return false, nil
+	}
+	return false, fmt.Errorf("%w: %s must be true or false, got %q", snodra.ErrInvalid, name, value)
+}
+
+// readSecret is file's content trimmed at both ends. A file that cannot be read or is empty is
+// snodra.ErrInvalid naming setting and the file, never its content.
+func readSecret(file, setting string) (string, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s %s cannot be read: %w", snodra.ErrInvalid, setting, file, err)
+	}
+	secret := strings.TrimSpace(string(content))
+	if secret == "" {
+		return "", fmt.Errorf("%w: %s %s is empty: it must hold the password", snodra.ErrInvalid, setting, file)
+	}
+	return secret, nil
+}
+
+// readCAs reads a PEM file of CA certificates. A file that cannot be read or holds no
+// certificate is snodra.ErrInvalid naming setting and the file.
+func readCAs(file, setting string) (*x509.CertPool, error) {
+	content, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s %s cannot be read: %w", snodra.ErrInvalid, setting, file, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(content) {
+		return nil, fmt.Errorf("%w: %s %s holds no PEM certificate", snodra.ErrInvalid, setting, file)
+	}
+	return pool, nil
 }
 
 // EventStore is the RabbitMQ Streams event store. Construct it with New or Open.
@@ -217,6 +320,9 @@ func Open(ctx context.Context, config Config) (*EventStore, error) {
 }
 
 func validateConfig(config *Config) error {
+	if config.envErr != nil {
+		return config.envErr
+	}
 	if len(config.Hosts) == 0 {
 		config.Hosts = []string{"rabbitmq"}
 	}
@@ -247,8 +353,18 @@ func validateConfig(config *Config) error {
 	if config.Username == "" {
 		config.Username = "guest"
 	}
+	if config.PasswordFile != "" {
+		password, err := readSecret(config.PasswordFile, "the RabbitMQ password file (Config.PasswordFile, SNODRA_RABBITMQ_PASSWORD_FILE)")
+		if err != nil {
+			return err
+		}
+		config.Password = password
+	}
 	if config.Password == "" {
 		config.Password = "guest"
+	}
+	if err := validateTLS(config); err != nil {
+		return err
 	}
 	if config.ConfirmTimeout < 0 {
 		return fmt.Errorf("%w: the RabbitMQ confirm timeout must be positive", snodra.ErrInvalid)
@@ -280,6 +396,14 @@ func validateConfig(config *Config) error {
 	if config.ManagementUsername == "" {
 		config.ManagementUsername = config.Username
 	}
+	if config.ManagementPasswordFile != "" {
+		password, err := readSecret(config.ManagementPasswordFile,
+			"the RabbitMQ management password file (Config.ManagementPasswordFile, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE)")
+		if err != nil {
+			return err
+		}
+		config.ManagementPassword = password
+	}
 	if config.ManagementPassword == "" {
 		config.ManagementPassword = config.Password
 	}
@@ -295,6 +419,32 @@ func validateConfig(config *Config) error {
 			return fmt.Errorf("%w: the RabbitMQ management URL carries credentials; use ManagementUsername and ManagementPassword", snodra.ErrInvalid)
 		}
 	}
+	return nil
+}
+
+// validateTLS refuses TLS that verifies against no CA the service names, and a CA file without
+// TLS; it reads the CA file into a copy of the TLS configuration.
+func validateTLS(config *Config) error {
+	if config.TLS == nil {
+		if config.TLSCAFile != "" {
+			return fmt.Errorf("%w: the RabbitMQ CA file (Config.TLSCAFile, SNODRA_RABBITMQ_TLS_CA_FILE) needs TLS (Config.TLS, SNODRA_RABBITMQ_TLS=true)",
+				snodra.ErrInvalid)
+		}
+		return nil
+	}
+	if config.TLSCAFile == "" {
+		if config.TLS.RootCAs == nil {
+			return fmt.Errorf("%w: RabbitMQ TLS needs the nodes' CA (Config.TLSCAFile, SNODRA_RABBITMQ_TLS_CA_FILE, or Config.TLS.RootCAs): the nodes are verified against it, never against no CA",
+				snodra.ErrInvalid)
+		}
+		return nil
+	}
+	pool, err := readCAs(config.TLSCAFile, "the RabbitMQ CA file (Config.TLSCAFile, SNODRA_RABBITMQ_TLS_CA_FILE)")
+	if err != nil {
+		return err
+	}
+	config.TLS = config.TLS.Clone()
+	config.TLS.RootCAs = pool
 	return nil
 }
 
@@ -408,6 +558,31 @@ func (s *EventStore) dial(ctx context.Context, addr, name string) (*streamwire.C
 	return connection, nil
 }
 
+// loadBalancerTries is how many connections through a load balancer are opened to reach one
+// node.
+const loadBalancerTries = 32
+
+// dialNode opens one connection to the node at address, a stream's leader as the broker
+// advertises it: directly, or with a load balancer through the hosts until a connection lands on
+// that node.
+func (s *EventStore) dialNode(ctx context.Context, address, name string) (*streamwire.Conn, error) {
+	if !s.config.LoadBalancer {
+		return s.dial(ctx, address, name)
+	}
+	for range loadBalancerTries {
+		connection, err := s.dialAny(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if connection.Advertised() == address {
+			return connection, nil
+		}
+		_ = connection.Close()
+	}
+	return nil, fmt.Errorf("%w: the load balancer did not lead to the node %s in %d connections",
+		snodra.ErrFailed, address, loadBalancerTries)
+}
+
 // dialAny opens one connection to the first host that answers.
 func (s *EventStore) dialAny(ctx context.Context, name string) (*streamwire.Conn, error) {
 	var last error
@@ -510,11 +685,22 @@ func newManagement(config Config) (*management, error) {
 	if config.ManagementURL == "" {
 		return nil, nil
 	}
+	client := &http.Client{Timeout: config.ManagementTimeout}
+	if config.ManagementCAFile != "" {
+		pool, err := readCAs(config.ManagementCAFile,
+			"the RabbitMQ management CA file (Config.ManagementCAFile, SNODRA_RABBITMQ_MANAGEMENT_CA_FILE)")
+		if err != nil {
+			return nil, err
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+		client.Transport = transport
+	}
 	return &management{
 		url:      strings.TrimRight(config.ManagementURL, "/"),
 		username: config.ManagementUsername,
 		password: config.ManagementPassword,
 		vhost:    config.VirtualHost,
-		client:   &http.Client{Timeout: config.ManagementTimeout},
+		client:   client,
 	}, nil
 }

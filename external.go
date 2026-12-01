@@ -17,10 +17,10 @@ const (
 	// idempotencyKeyHeader is the header a saga's command carries and an idempotent adapter uses
 	// by default: the caller's key for one external call.
 	idempotencyKeyHeader = "idempotency-key"
-	// externalCallLease bounds one adapter call: a record still IN_PROGRESS past it belongs to a
-	// call that crashed, and its outcome is unknown. It also bounds the record's writes: the
-	// writes before the body together (boundedBegin), and the settlement after it
-	// (runIdempotentCall).
+	// externalCallLease is the default of an adapter call's lease ([ExternalCallLease],
+	// SNODRA_EXTERNAL_CALLS_LEASE_MS): a record still IN_PROGRESS past it belongs to a call that
+	// crashed, and its outcome is unknown. The lease also bounds the record's writes: the writes
+	// before the body together (boundedBegin), and the settlement after it (runIdempotentCall).
 	externalCallLease = 5 * time.Minute
 	// externalFollowUpBound bounds the one write after a settlement that could not be made (the
 	// record marked UNKNOWN), as the saga relay bounds its lease release: best effort, and the

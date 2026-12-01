@@ -9,7 +9,8 @@ import (
 )
 
 // DefaultProcessor is the processor of the event handlers registered without [InProcessor]. Its
-// subscription is "<service>.default" and its stage-1 markers are "processor:default:<eventId>".
+// subscription is "<prefix>.default" (the prefix is [SubscriptionPrefix], the service name by
+// default) and its stage-1 markers are "processor:default:<eventId>".
 const DefaultProcessor = "default"
 
 // processorName is the shape a processor's name has: a lower-case letter or digit, then up to 47
@@ -17,10 +18,12 @@ const DefaultProcessor = "default"
 var processorName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 
 // ProcessorSubscription is the name a processor's subscription has on the event store:
-// "<service>.<processor>". Every instance of the service joins it, so they share the processor's
-// segments.
-func ProcessorSubscription(service, processor string) string {
-	return service + "." + processor
+// "<prefix>.<processor>", where prefix is [SubscriptionPrefix] (SNODRA_EVENTS_SUBSCRIPTION_PREFIX),
+// the service name by default. Every instance of the service joins it, so they share the
+// processor's segments. A changed prefix is a new subscription, which an event store starts from
+// its earliest position.
+func ProcessorSubscription(prefix, processor string) string {
+	return prefix + "." + processor
 }
 
 // ProcessorMarker is the id of the stage-1 marker a processor records for the event with id
@@ -102,12 +105,12 @@ func (p *processor) addEventTypes(types []string) {
 	sort.Strings(p.eventTypes)
 }
 
-// newProcessor builds a processor of name reading source for service, with handlers by type. It
-// keeps the handler order and sorts the types.
-func newProcessor(service, name, source string, handlers map[string][]*eventHandler) *processor {
+// newProcessor builds a processor of name reading source under the subscription prefix, with
+// handlers by type. It keeps the handler order and sorts the types.
+func newProcessor(prefix, name, source string, handlers map[string][]*eventHandler) *processor {
 	p := &processor{
 		name:         name,
-		subscription: SubscriptionSpec{Name: ProcessorSubscription(service, name), Source: source},
+		subscription: SubscriptionSpec{Name: ProcessorSubscription(prefix, name), Source: source},
 		handlers:     handlers,
 		eventTypes:   make([]string, 0, len(handlers)),
 		run:          newProcessorRuntime(),

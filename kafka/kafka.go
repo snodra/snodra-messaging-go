@@ -2,8 +2,9 @@
 //
 // On Kafka a source is a topic, a segment one of its partitions (the partition number in
 // decimal) and a position an offset (in decimal); a subscription's name is its consumer group,
-// `<service>.<processor>`. The layout on the wire is the one every official Snodra library
-// writes (https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#kafka-wire-rules):
+// `<prefix>.<processor>` (the prefix is the service name by default). The layout on the wire is
+// the one every official Snodra library writes
+// (https://snodra.damoreira.com/docs/library-authors/event-store-add-ons/#kafka-wire-rules):
 //
 //   - one record per event: the value is the event's JSON payload, the key the event's key (an
 //     empty key is a key; an event without one has no record key), and every header a record
@@ -12,7 +13,7 @@
 //     murmur2 of the key's bytes (seed 0x9747b28c), masked positive and taken modulo the
 //     partitions. One key therefore lands on one partition whatever the publishing library is,
 //     and its events keep their order there;
-//   - a processor reads in the consumer group `<service>.<processor>`, on the classic group
+//   - a processor reads in the consumer group `<prefix>.<processor>`, on the classic group
 //     protocol with the `range` assignor, so the members of every official library meet in one
 //     group;
 //   - the group's committed offset is the next one to read: acknowledging the record at offset N

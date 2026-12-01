@@ -100,7 +100,7 @@ func (a *admin) now(ctx context.Context) ([]nowPart, error) {
 			_ = seed.Close()
 			return nil, err
 		}
-		connection, err := a.store.dial(ctx, address, storeConnection)
+		connection, err := a.store.dialNode(ctx, address, storeConnection)
 		if err != nil {
 			_ = seed.Close()
 			return nil, err
@@ -273,7 +273,7 @@ func (a *admin) Apply(ctx context.Context, ranges []snodra.ReplayRange) error {
 		if err != nil {
 			return err
 		}
-		connection, err := a.store.dial(ctx, address, storeConnection)
+		connection, err := a.store.dialNode(ctx, address, storeConnection)
 		if err != nil {
 			return err
 		}
@@ -390,7 +390,7 @@ func bounds(ctx context.Context, store *EventStore, address, stream string) (fir
 
 // readChunk reads one chunk at spec, or reports silence within quiet.
 func readChunk(ctx context.Context, store *EventStore, address, stream string, spec streamwire.OffsetSpec) (streamwire.ChunkHeader, bool, error) {
-	connection, err := store.dial(ctx, address, storeConnection)
+	connection, err := store.dialNode(ctx, address, storeConnection)
 	if err != nil {
 		return streamwire.ChunkHeader{}, false, err
 	}
@@ -430,7 +430,7 @@ func offsetAt(ctx context.Context, store *EventStore, part nowPart, timestampMs 
 	if err != nil {
 		return 0, err
 	}
-	connection, err := store.dial(ctx, address, storeConnection)
+	connection, err := store.dialNode(ctx, address, storeConnection)
 	if err != nil {
 		return 0, err
 	}

@@ -210,7 +210,8 @@ func (Delivery) subscriptionEvent() {}
 // events of Source (competing instances), and each Name receives every event (one subscription
 // per processor).
 type SubscriptionSpec struct {
-	// Name is "<service>.<processor>": the name the event store knows the subscription by.
+	// Name is "<prefix>.<processor>", the prefix being the service name unless
+	// snodra.SubscriptionPrefix sets one: the name the event store knows the subscription by.
 	Name string
 	// Source is the source read.
 	Source string

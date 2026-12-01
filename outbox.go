@@ -13,11 +13,13 @@ import (
 
 // The relay's send timeout is a specification gap: the pages say a lease holds a claimed batch
 // and that a send may fail, not how long one send may take nor how much of the lease it must
-// leave free. Go follows the reference implementations (Kotlin OutboxPublisher.SEND_TIMEOUT 45 s,
-// Rust OUTBOX_SEND_TIMEOUT 40 s) with 40 s and stops a batch one send timeout before its lease
-// ends.
+// leave free. One send gets outboxSendTimeout, a batch stops one send timeout before its lease
+// ends, and New refuses a lease that is not longer than one send.
 //
 // TODO(spec-gap): SG-32 (the send timeout, the lease margin and the lease's lower bound).
+
+// outboxSendTimeout is the longest one publish of the relay may take.
+const outboxSendTimeout = 45 * time.Second
 
 // outboxRelay publishes one service's outbox to its event store. Every instance runs one unless
 // configured off; several instances compete for the entries without a leader, each holding what

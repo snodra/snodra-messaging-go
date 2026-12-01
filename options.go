@@ -313,7 +313,7 @@ func OutboxEnabled(on bool) Option {
 	}
 }
 
-// DeadLetterMode says where a record its processor cannot handle goes (SNODRA_DEAD_LETTER_MODE):
+// DeadLetterMode says where a record its processor cannot handle goes (SNODRA_EVENTS_DEAD_LETTER_MODE):
 // [DeadLetterModeCollection] (the default: park it in the message store's dead letters),
 // [DeadLetterModeEventStore] (publish it to the event store's dead-letter source, which needs an
 // event store with [CapabilityNativeDeadLetter]) or [DeadLetterModeLog] (log it and skip it).
@@ -331,6 +331,152 @@ func DeadLetterMode(mode string) Option {
 	}
 }
 
+// DeadLetterRetention is how long a letter parked in the message store's dead letters (mode
+// [DeadLetterModeCollection]) is kept: its ExpireAt is the park time plus this, and the store's
+// retention removes it then, which also unblocks its key (SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS).
+// The default is 30 days; it must be at least 1 s.
+func DeadLetterRetention(d time.Duration) Option {
+	return func(c *config) error {
+		if d < time.Second {
+			return fmt.Errorf("snodra: DeadLetterRetention must be at least 1s, got %v", d)
+		}
+		c.events.deadLetterRetention = d
+		return nil
+	}
+}
+
+// SubscriptionPrefix is the first part of every event processor's subscription name,
+// "<prefix>.<processor>", the default processor included (SNODRA_EVENTS_SUBSCRIPTION_PREFIX); on
+// Kafka it is the consumer group. The default is the service name. Changing it on a running
+// deployment makes new subscriptions, which start from the earliest position. It must not be
+// blank.
+func SubscriptionPrefix(prefix string) Option {
+	return func(c *config) error {
+		prefix = strings.TrimSpace(prefix)
+		if prefix == "" {
+			return errors.New("snodra: SubscriptionPrefix needs a non-empty prefix")
+		}
+		c.events.subscriptionPrefix = prefix
+		return nil
+	}
+}
+
+// SagasEnabled turns the sagas on (the default) or off (SNODRA_SAGAS_ENABLED). Off, a saga
+// registered with [HandleSaga] is not recorded: no saga stage, dispatch relay or deadline
+// scheduler runs, and it needs no store.
+func SagasEnabled(on bool) Option {
+	return func(c *config) error {
+		c.events.sagasDisabled = !on
+		return nil
+	}
+}
+
+// SagaMaxAttempts is the attempts of one saga event, the first included, on a version conflict, a
+// start-key duplicate or a handler error, before the event is parked as a saga failure
+// (SNODRA_SAGAS_MAX_ATTEMPTS). A handler error is tried at most twice, a quick pause apart, within
+// this count. The default is 5; it must be at least 1.
+func SagaMaxAttempts(n int) Option {
+	return func(c *config) error {
+		if n < 1 {
+			return fmt.Errorf("snodra: SagaMaxAttempts must be at least 1, got %d", n)
+		}
+		c.events.sagaAttempts = n
+		return nil
+	}
+}
+
+// SagaRelayConfig is the saga dispatch relay's settings ([SagaRelay]); a zero field keeps its
+// default.
+type SagaRelayConfig struct {
+	// PollInterval is how often the relay looks for sagas with a due entry
+	// (SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS, default 500 ms).
+	PollInterval time.Duration
+	// Lease is how long one relay holds a saga's dispatch order before another instance may take
+	// it over (SNODRA_SAGAS_RELAY_LEASE_MS, default 30 s); each claim also covers the send bound
+	// and the hub's guard.
+	Lease time.Duration
+	// InitialBackoff is the wait before a command's second attempt, doubling per attempt
+	// (SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS, default 1 s).
+	InitialBackoff time.Duration
+	// MaxBackoff caps one wait between attempts (SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, default
+	// 5 min).
+	MaxBackoff time.Duration
+	// SendTimeout is the longest one command send is waited for; one with no answer by then is
+	// retried as a transient failure (SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS, default 1 min).
+	SendTimeout time.Duration
+	// MaxAttempts is the sends of one command, the first included, before it fails as EXHAUSTED,
+	// and the deliveries of one failure notice (SNODRA_SAGAS_RELAY_MAX_ATTEMPTS, default 10).
+	MaxAttempts int
+}
+
+// SagaRelay sets the saga dispatch relay: its poll, lease, backoff, send bound and attempts. A
+// zero field keeps its default; a negative one is refused.
+func SagaRelay(r SagaRelayConfig) Option {
+	return func(c *config) error {
+		for _, d := range []struct {
+			name  string
+			value time.Duration
+		}{
+			{"PollInterval", r.PollInterval}, {"Lease", r.Lease}, {"InitialBackoff", r.InitialBackoff},
+			{"MaxBackoff", r.MaxBackoff}, {"SendTimeout", r.SendTimeout},
+		} {
+			if d.value < 0 {
+				return fmt.Errorf("snodra: SagaRelay: %s must not be negative, got %v", d.name, d.value)
+			}
+		}
+		if r.MaxAttempts < 0 {
+			return fmt.Errorf("snodra: SagaRelay: MaxAttempts must not be negative, got %d", r.MaxAttempts)
+		}
+		set := func(target *time.Duration, value time.Duration) {
+			if value > 0 {
+				*target = value
+			}
+		}
+		set(&c.events.sagaPoll, r.PollInterval)
+		set(&c.events.sagaLease, r.Lease)
+		set(&c.events.sagaDispatchWait, r.InitialBackoff)
+		set(&c.events.sagaDispatchMax, r.MaxBackoff)
+		set(&c.events.sagaSendTimeout, r.SendTimeout)
+		if r.MaxAttempts > 0 {
+			c.events.sagaDispatchTries = r.MaxAttempts
+		}
+		return nil
+	}
+}
+
+// Deadlines sets the saga deadline scheduler: how often it looks for due deadlines
+// (SNODRA_DEADLINES_POLL_INTERVAL_MS, default 1 s) and how long a claimed deadline stays the
+// claiming instance's before it may fire again (SNODRA_DEADLINES_LEASE_MS, default 30 s). A zero
+// keeps its default; a negative value is refused.
+func Deadlines(pollInterval, lease time.Duration) Option {
+	return func(c *config) error {
+		if pollInterval < 0 || lease < 0 {
+			return fmt.Errorf("snodra: Deadlines: the poll interval and the lease must not be negative, got %v and %v",
+				pollInterval, lease)
+		}
+		if pollInterval > 0 {
+			c.events.deadlinePoll = pollInterval
+		}
+		if lease > 0 {
+			c.events.deadlineLease = lease
+		}
+		return nil
+	}
+}
+
+// ExternalCallLease is how long an idempotent handler's call may stay IN_PROGRESS before its
+// outcome counts as unknown (a crash in the middle of the call); it also bounds the record's own
+// writes (SNODRA_EXTERNAL_CALLS_LEASE_MS). The default is 5 minutes; it must be positive.
+func ExternalCallLease(d time.Duration) Option {
+	return func(c *config) error {
+		if d <= 0 {
+			return fmt.Errorf("snodra: ExternalCallLease must be positive, got %v", d)
+		}
+		c.events.externalLease = d
+		return nil
+	}
+}
+
 // ConsumerEnabled says whether the instances read their event processors' subscriptions
 // (SNODRA_CONSUMER_ENABLED). On by default; a tool that only publishes turns it off.
 func ConsumerEnabled(on bool) Option {
@@ -338,6 +484,15 @@ func ConsumerEnabled(on bool) Option {
 		c.events.consumerEnabled = on
 		return nil
 	}
+}
+
+// subscriptionPrefix is the first part of every processor's subscription name: the configured
+// prefix, else the service name.
+func (c *config) subscriptionPrefix() string {
+	if c.events.subscriptionPrefix != "" {
+		return c.events.subscriptionPrefix
+	}
+	return c.service
 }
 
 // withEventSettings replaces the event side's settings (tests).
@@ -459,12 +614,43 @@ func (c *config) validateEvents() error {
 		return fmt.Errorf("snodra: an unknown dead-letter mode %q (collection, event-store or log)",
 			c.events.deadLetterMode)
 	}
-	if c.events.deadLetterMode == DeadLetterModeCollection && c.events.deadLetterRetention < time.Second {
+	if c.events.deadLetterRetention < time.Second {
 		return fmt.Errorf("snodra: the dead-letter retention must be at least 1s, got %v",
 			c.events.deadLetterRetention)
 	}
+	if err := c.validateSagaSettings(); err != nil {
+		return err
+	}
 	if c.events.sleep == nil {
 		c.events.sleep = sleepCtx
+	}
+	return nil
+}
+
+// validateSagaSettings checks the settings of the sagas, the relay, the deadlines and the
+// idempotent calls: every interval, lease and bound positive, every count at least 1, a backoff not
+// negative.
+func (c *config) validateSagaSettings() error {
+	e := c.events
+	if e.sagaAttempts < 1 || e.sagaDispatchTries < 1 {
+		return fmt.Errorf("snodra: the saga attempts and the relay's attempts must be at least 1, got %d and %d",
+			e.sagaAttempts, e.sagaDispatchTries)
+	}
+	for _, d := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"the saga relay's poll interval", e.sagaPoll}, {"the saga relay's lease", e.sagaLease},
+		{"the saga relay's send timeout", e.sagaSendTimeout}, {"the deadline poll interval", e.deadlinePoll},
+		{"the deadline lease", e.deadlineLease}, {"the external-call lease", e.externalLease},
+	} {
+		if d.value <= 0 {
+			return fmt.Errorf("snodra: %s must be positive, got %v", d.name, d.value)
+		}
+	}
+	if e.sagaDispatchWait < 0 || e.sagaDispatchMax < 0 {
+		return fmt.Errorf("snodra: the saga relay's backoffs must not be negative, got %v and %v",
+			e.sagaDispatchWait, e.sagaDispatchMax)
 	}
 	return nil
 }

@@ -56,13 +56,30 @@ const defaultHubAddress = "static://snodra-server:7000"
 //   - SNODRA_OUTBOX_ENABLED: [OutboxEnabled], true or false (default true)
 //   - SNODRA_OUTBOX_POLL_INTERVAL_MS, SNODRA_OUTBOX_BATCH_SIZE, SNODRA_OUTBOX_MAX_ATTEMPTS,
 //     SNODRA_OUTBOX_LEASE_MS: the relay's poll interval (200), batch size (100), sends of one
-//     entry (10) and claim lease (120000); the lease must be longer than a send (40 s)
+//     entry (10) and claim lease (120000); the lease must be longer than a send (45 s)
 //   - SNODRA_CONSUMER_ENABLED: [ConsumerEnabled], true or false (default true)
 //   - SNODRA_CONSUMER_MAX_ATTEMPTS: the handler invocations per record, the first included
 //     (default 5)
-//   - SNODRA_DEAD_LETTER_MODE: [DeadLetterMode], collection (the default), event-store or log
+//   - SNODRA_EVENTS_DEAD_LETTER_MODE: [DeadLetterMode], collection (the default), event-store or
+//     log
+//   - SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS: [DeadLetterRetention] in milliseconds, at least
+//     1000 (default 2592000000, 30 days)
+//   - SNODRA_EVENTS_SUBSCRIPTION_PREFIX: [SubscriptionPrefix] (default the service name)
 //   - SNODRA_STORE_INIT_SCHEMA: whether Start prepares the message store's schema, true (the
 //     default) or false when the service applies it itself
+//   - SNODRA_SAGAS_ENABLED: [SagasEnabled], true or false (default true)
+//   - SNODRA_SAGAS_MAX_ATTEMPTS: [SagaMaxAttempts], at least 1 (default 5)
+//   - SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS, SNODRA_SAGAS_RELAY_LEASE_MS,
+//     SNODRA_SAGAS_RELAY_MAX_ATTEMPTS, SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS,
+//     SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS: [SagaRelay] (500,
+//     30000, 10, 1000, 300000 and 60000); the backoffs may be 0, the rest must be at least 1
+//   - SNODRA_DEADLINES_POLL_INTERVAL_MS, SNODRA_DEADLINES_LEASE_MS: [Deadlines] in milliseconds,
+//     at least 1 (default 1000 and 30000)
+//   - SNODRA_EXTERNAL_CALLS_LEASE_MS: [ExternalCallLease] in milliseconds, at least 1 (default
+//     300000, 5 minutes)
+//
+// The retentions of the outbox, the markers, the sagas, the deadlines and the external calls are
+// the message store's: its add-on's FromEnv reads them.
 //
 // The credential kinds (token, JWT, client certificate) exclude each other.
 func FromEnv() Option {
@@ -144,7 +161,52 @@ func (c *config) applyEnv(getenv func(string) string) error {
 	if err := c.applyEventsEnv(get); err != nil {
 		return err
 	}
+	if err := c.applySagasEnv(get); err != nil {
+		return err
+	}
 	return c.applySendEnv(get)
+}
+
+// applySagasEnv reads the settings of the sagas, their relay, the deadlines and the idempotent
+// calls.
+func (c *config) applySagasEnv(get func(string) (string, bool)) error {
+	if v, ok := get("SNODRA_SAGAS_ENABLED"); ok {
+		on, err := envFlag("SNODRA_SAGAS_ENABLED", v)
+		if err != nil {
+			return err
+		}
+		c.events.sagasDisabled = !on
+	}
+	for _, count := range []struct {
+		name   string
+		target *int
+	}{
+		{"SNODRA_SAGAS_MAX_ATTEMPTS", &c.events.sagaAttempts},
+		{"SNODRA_SAGAS_RELAY_MAX_ATTEMPTS", &c.events.sagaDispatchTries},
+	} {
+		if err := envCount(get, count.name, count.target); err != nil {
+			return err
+		}
+	}
+	for _, d := range []struct {
+		name   string
+		target *time.Duration
+		min    time.Duration
+	}{
+		{"SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS", &c.events.sagaPoll, time.Millisecond},
+		{"SNODRA_SAGAS_RELAY_LEASE_MS", &c.events.sagaLease, time.Millisecond},
+		{"SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS", &c.events.sagaDispatchWait, 0},
+		{"SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS", &c.events.sagaDispatchMax, 0},
+		{"SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS", &c.events.sagaSendTimeout, time.Millisecond},
+		{"SNODRA_DEADLINES_POLL_INTERVAL_MS", &c.events.deadlinePoll, time.Millisecond},
+		{"SNODRA_DEADLINES_LEASE_MS", &c.events.deadlineLease, time.Millisecond},
+		{"SNODRA_EXTERNAL_CALLS_LEASE_MS", &c.events.externalLease, time.Millisecond},
+	} {
+		if err := envMillis(get, d.name, d.min, d.target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyEventsEnv reads the event side's settings: the source, the relay and the consumer.
@@ -170,8 +232,21 @@ func (c *config) applyEventsEnv(get func(string) (string, bool)) error {
 	if err := flag("SNODRA_CONSUMER_ENABLED", &c.events.consumerEnabled); err != nil {
 		return err
 	}
-	if v, ok := get("SNODRA_DEAD_LETTER_MODE"); ok {
-		c.events.deadLetterMode = strings.ToLower(v)
+	if v, ok := get("SNODRA_EVENTS_DEAD_LETTER_MODE"); ok {
+		mode := strings.ToLower(v)
+		switch mode {
+		case DeadLetterModeCollection, DeadLetterModeEventStore, DeadLetterModeLog:
+			c.events.deadLetterMode = mode
+		default:
+			return fmt.Errorf("snodra: SNODRA_EVENTS_DEAD_LETTER_MODE must be %s, %s or %s, got %q",
+				DeadLetterModeCollection, DeadLetterModeEventStore, DeadLetterModeLog, v)
+		}
+	}
+	if err := envMillis(get, "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", time.Second, &c.events.deadLetterRetention); err != nil {
+		return err
+	}
+	if v, ok := get("SNODRA_EVENTS_SUBSCRIPTION_PREFIX"); ok {
+		c.events.subscriptionPrefix = v
 	}
 	if err := flag("SNODRA_STORE_INIT_SCHEMA", &c.events.storeInitSchema); err != nil {
 		return err
@@ -431,6 +506,41 @@ func envNumber(name, v string, limit int64) (int64, error) {
 		return 0, fmt.Errorf("snodra: %s must be a non-negative integer of at most %d, got %q", name, limit, v)
 	}
 	return n, nil
+}
+
+// envCount reads the variable name, when set, into target: an integer of at least 1.
+func envCount(get func(string) (string, bool), name string, target *int) error {
+	v, ok := get(name)
+	if !ok {
+		return nil
+	}
+	n, err := envNumber(name, v, math.MaxInt32)
+	if err != nil {
+		return err
+	}
+	if n < 1 {
+		return fmt.Errorf("snodra: %s must be at least 1, got %q", name, v)
+	}
+	*target = int(n)
+	return nil
+}
+
+// envMillis reads the variable name, when set, into target: a number of milliseconds of at
+// least min.
+func envMillis(get func(string) (string, bool), name string, min time.Duration, target *time.Duration) error {
+	v, ok := get(name)
+	if !ok {
+		return nil
+	}
+	n, err := envNumber(name, v, math.MaxInt64/int64(time.Millisecond))
+	if err != nil {
+		return err
+	}
+	if d := time.Duration(n) * time.Millisecond; d >= min {
+		*target = d
+		return nil
+	}
+	return fmt.Errorf("snodra: %s must be at least %d, got %q", name, min.Milliseconds(), v)
 }
 
 // envPairs reads "key=value,key=value"; blanks around entries and a trailing comma are
