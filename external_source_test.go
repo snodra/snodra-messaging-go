@@ -125,7 +125,7 @@ func (tr *printerTranslator) translate(record ExternalRecord) (*TranslatedEvent,
 		EventID string `json:"eventId"`
 	}
 	if err := json.Unmarshal(record.Payload, &body); err != nil {
-		return nil, fmt.Errorf("%w: the record is not JSON: %v", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: the record is not JSON: %w", ErrInvalid, err)
 	}
 	switch body.Status {
 	case "ignore":
@@ -455,7 +455,9 @@ func TestAReservedSourceNameIsRefused(t *testing.T) {
 		"no translator":      ExternalSource("printer", topic, nil),
 		"a name with spaces": ExternalSource(" printer", topic, tr.translate),
 	} {
-		refused(why, opt)
+		if err := refused(why, opt); !strings.Contains(err.Error(), "external source") {
+			t.Fatalf("%s: the refusal does not name the external source: %v", why, err)
+		}
 	}
 	err := refused("a name twice", ExternalSource("printer", topic, tr.translate), ExternalSource("printer", topic, tr.translate))
 	if !strings.Contains(err.Error(), "twice") {
