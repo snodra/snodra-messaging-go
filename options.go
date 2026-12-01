@@ -42,6 +42,8 @@ type config struct {
 	eventStore EventStore
 	// events is the event side's settings: source, relay, consumer and store schema.
 	events eventSettings
+	// sources are the partners' sources read into local events ([ExternalSource]), in order.
+	sources []externalSource
 
 	jwksURL, issuer string // the callers' tokens are verified against them; "": no token is an identity
 	rolesClaim      string // where a token's roles are; "": roles
@@ -401,6 +403,9 @@ func (c *config) validate() error {
 	}
 	if err := c.validateEvents(); err != nil {
 		return err
+	}
+	if len(c.sources) > 0 && c.store == nil {
+		return fmt.Errorf("snodra: the external source '%s' needs a message store, which keeps its markers: set one with WithStore", c.sources[0].name)
 	}
 	return c.validateCredentials()
 }

@@ -40,6 +40,9 @@ type App struct {
 	skipped skippedVersions
 	// ingressSkipped limits the log of the events from outside skipped for their version.
 	ingressSkipped skipLimiter
+	// sourcesStopped are the external sources a panic stopped (StoppedSources).
+	sourcesMu      sync.Mutex
+	sourcesStopped map[string]struct{}
 
 	ready     chan struct{} // closed at the first RegisterAck
 	readyOnce sync.Once
@@ -428,7 +431,8 @@ func (a *App) prepareStore(ctx context.Context) error {
 }
 
 // startBackground starts what runs beside the hub connections until Shutdown: the message store's
-// own work, one outbox relay, and one consumer per processor with event handlers.
+// own work, one outbox relay, one consumer per processor with event handlers, and one reader per
+// external source (which needs no event store).
 func (a *App) startBackground() {
 	if a.cfg.store == nil {
 		return
@@ -441,6 +445,7 @@ func (a *App) startBackground() {
 			return lifecycle.Background(ctx)
 		})
 	}
+	a.startSources()
 	if a.cfg.eventStore != nil {
 		if settings.consumerEnabled {
 			// The control poller reads first: a persisted pause must reach the consumer before it

@@ -65,6 +65,11 @@ streams, permits, retries and timeouts.
   previous secret and in constant time. `AcceptExternal` applies the decoded event to the service's event handlers and
   sagas, synchronously and once per `<source>:<dedupeKey>` (an `ingress:` marker recorded after success), and never
   publishes it.
+- **Partner topics**: `ExternalSource(name, provider, translate)` reads a partner's own topic into the service's events,
+  with the Kafka module's `kafka.NewExternalSource` (its own consumer group, `<service>.external.<name>`, from the
+  earliest offset). Each record is translated and dispatched locally to the event handlers and sagas, never
+  republished, once per `<name>:<dedupeKey>` or `<name>:<partition>:<offset>`, and its offset is committed after the
+  dispatch. A record that keeps failing is retried, then logged and skipped: never a dead letter, never a stopped source.
 - **Dead letters**: a record that exhausts its attempts is parked according to `DeadLetterMode`
   (`SNODRA_DEAD_LETTER_MODE`): `collection` keeps it in the message store's dead letters, with list, retry,
   retry-all and discard driven from the dashboard; `event-store` publishes it to the `<source>.dlt` source with the
@@ -87,7 +92,7 @@ go get github.com/snodra/snodra-messaging-go@latest
 go get github.com/snodra/snodra-messaging-go/observability@latest   # optional: OpenTelemetry
 
 # One event store and one message store, when the service publishes or handles events:
-go get github.com/snodra/snodra-messaging-go/kafka@latest           # Kafka event store
+go get github.com/snodra/snodra-messaging-go/kafka@latest           # Kafka event store, and partner topics
 go get github.com/snodra/snodra-messaging-go/rabbitmq@latest        # RabbitMQ Streams event store
 go get github.com/snodra/snodra-messaging-go/mongo@latest           # MongoDB message store
 go get github.com/snodra/snodra-messaging-go/sql@latest             # SQL message store (PostgreSQL, MySQL)
@@ -100,7 +105,7 @@ modules of a release share its version. Each add-on depends on the core and on i
 
 | Add-on | Module | Holds |
 |---|---|---|
-| Kafka event store | `github.com/snodra/snodra-messaging-go/kafka` | Events, in ordered partitions |
+| Kafka event store | `github.com/snodra/snodra-messaging-go/kafka` | Events, in ordered partitions; it also reads a partner's topic (`NewExternalSource`) |
 | RabbitMQ Streams event store | `github.com/snodra/snodra-messaging-go/rabbitmq` | Events, in partitioned streams |
 | MongoDB message store | `github.com/snodra/snodra-messaging-go/mongo` | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared collections |
 | SQL message store | `github.com/snodra/snodra-messaging-go/sql` | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared V1 tables |

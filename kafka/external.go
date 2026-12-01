@@ -1,0 +1,112 @@
+package kafka
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	snodra "github.com/snodra/snodra-messaging-go"
+)
+
+// ExternalSourceConfig is a partner's Kafka topic read into the service's own events.
+type ExternalSourceConfig struct {
+	// Topic is the partner's topic. It is required. The source never creates it.
+	Topic string
+	// GroupID is the consumer group the source reads in; empty is "<service>.external.<name>".
+	GroupID string
+	// BootstrapServers is the partner's cluster, `host:port` entries separated by commas; empty
+	// is the service's own Kafka, SNODRA_KAFKA_BOOTSTRAP (default `kafka:19092`), as FromEnv
+	// reads it.
+	BootstrapServers string
+	// Options are extra franz-go options for the source's clients, for the connection to the
+	// partner's cluster (TLS, SASL, a logger). The service's event store's options are not taken
+	// over. The source sets the group, the topic, the reset offset (the earliest, for a new
+	// group), the group protocol and the commit behavior itself, after these.
+	Options []kgo.Opt
+	// MaxPollRecords is the most records one poll hands the source (default 100, at least 1).
+	MaxPollRecords int
+}
+
+// ExternalSource is a partner's Kafka topic as a source of the core
+// (snodra.ExternalSourceProvider, passed to snodra.ExternalSource under the same name): a
+// subscription of its own over the topic, in its own consumer group, whatever the service's own
+// event store is. The records are read as the event store reads a processor's: the partition in
+// decimal is the segment, the offset in decimal the position, a new group starts at the
+// earliest offset, and an offset is committed (the next one to read) only after the core
+// dispatched the record, ignored it or gave it up. Translating, retrying and the dedupe id
+// ("<name>:<partition>:<offset>" by default) are the core's.
+//
+// Its clients connect on the first Subscribe. Close it after the app shut down.
+type ExternalSource struct {
+	name  string
+	topic string
+	group string
+	store *EventStore
+}
+
+// NewExternalSource reads cfg.Topic as the source name of the service service. A blank name,
+// a blank topic, no service and no group id, or a setting the Kafka clients refuse fail with
+// snodra.ErrInvalid. The reserved source names are refused by snodra.New, through
+// snodra.ExternalSource.
+func NewExternalSource(name, service string, cfg ExternalSourceConfig) (*ExternalSource, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("%w: an external Kafka source needs a name", snodra.ErrInvalid)
+	}
+	topic := strings.TrimSpace(cfg.Topic)
+	if topic == "" {
+		return nil, fmt.Errorf("%w: external Kafka source '%s': the topic must not be blank", snodra.ErrInvalid, name)
+	}
+	group := strings.TrimSpace(cfg.GroupID)
+	if group == "" {
+		service = strings.TrimSpace(service)
+		if service == "" {
+			return nil, fmt.Errorf("%w: external Kafka source '%s' needs the service's name for its consumer group, or a group id",
+				snodra.ErrInvalid, name)
+		}
+		group = service + ".external." + name
+	}
+	bootstrap := strings.TrimSpace(cfg.BootstrapServers)
+	if bootstrap == "" {
+		bootstrap = FromEnv().BootstrapServers
+	}
+	store, err := New(Config{BootstrapServers: bootstrap, Options: cfg.Options, MaxPollRecords: cfg.MaxPollRecords})
+	if err != nil {
+		return nil, fmt.Errorf("external Kafka source '%s': %w", name, err)
+	}
+	return &ExternalSource{name: name, topic: topic, group: group, store: store}, nil
+}
+
+// Name is the source's name.
+func (s *ExternalSource) Name() string { return s.name }
+
+// Source is the partner's topic.
+func (s *ExternalSource) Source() string { return s.topic }
+
+// Subscription is the consumer group the source reads in.
+func (s *ExternalSource) Subscription() string { return s.group }
+
+// Subscribe joins the source's consumer group as one more instance. A failure wraps
+// snodra.ErrFailed (the core subscribes again after a backoff); a context that is done is
+// returned as-is.
+func (s *ExternalSource) Subscribe(ctx context.Context) (snodra.EventSubscription, error) {
+	sub, err := s.store.Subscribe(ctx, snodra.SubscriptionSpec{Name: s.group, Source: s.topic})
+	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: subscribing %s to the partner topic %s: %w", snodra.ErrFailed, s.group, s.topic, err)
+	}
+	return sub, nil
+}
+
+// Close releases the source's clients; the subscriptions are left by the core. It is
+// idempotent.
+func (s *ExternalSource) Close() error { return s.store.Close() }
+
+// String names the source, its topic, its group and its servers, never an option.
+func (s *ExternalSource) String() string {
+	return fmt.Sprintf("kafka.ExternalSource(name=%s, topic=%s, group=%s, bootstrap=%s)", s.name, s.topic, s.group, s.store.bootstrap)
+}

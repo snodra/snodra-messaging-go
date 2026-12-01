@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -106,14 +107,8 @@ func AcceptExternal[E Message](ctx context.Context, app *App, source, dedupeKey 
 	if app == nil {
 		return 0, errors.New("snodra: AcceptExternal on a nil App")
 	}
-	if strings.TrimSpace(source) == "" {
-		return 0, fmt.Errorf("%w: the source must not be blank", ErrIngressRefused)
-	}
-	for _, reserved := range reservedSourceNames {
-		if source == reserved {
-			return 0, fmt.Errorf("%w: source '%s' is reserved (its markers would collide with the library's marker families %v): choose another name",
-				ErrIngressRefused, source, reservedSourceNames)
-		}
+	if err := checkSourceName(source); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrIngressRefused, err)
 	}
 	if strings.TrimSpace(dedupeKey) == "" {
 		return 0, fmt.Errorf("%w: the dedupe key must not be blank", ErrIngressRefused)
@@ -145,47 +140,42 @@ func AcceptExternal[E Message](ctx context.Context, app *App, source, dedupeKey 
 	if err != nil {
 		return 0, fmt.Errorf("snodra: cannot encode the event %s: %w", typ, err)
 	}
+	return app.acceptExternal(ctx, source, dedupeKey, typ, version, payload, cfg.headers)
+}
 
+// acceptExternal is [AcceptExternal] once the event is described: its type name, the version of
+// its type, its encoded payload and the caller's extra headers (which it may change). The source
+// and the dedupe key are checked already.
+func (a *App) acceptExternal(ctx context.Context, source, dedupeKey, typ string, version uint32, payload []byte, extra map[string]string) (IngressResult, error) {
 	dedupeID := source + ":" + dedupeKey
 	marker := IngressMarkerPrefix + dedupeID
-	markers := app.cfg.store.Processed()
+	markers := a.cfg.store.Processed()
 	if done, err := markers.Exists(ctx, marker); err != nil {
 		return 0, fmt.Errorf("snodra: read the marker of the event %s: %w", dedupeID, err)
 	} else if done {
 		return IngressDuplicate, nil
 	}
 
-	headers := cfg.headers
-	correlation := headers[HeaderCorrelationID]
-	if strings.TrimSpace(correlation) == "" {
-		correlation = dedupeID
-	}
-	headers[HeaderCorrelationID] = correlation
-	headers[HeaderID] = dedupeID
-	headers[HeaderType] = typ
-	headers[HeaderSource] = source
-	headers[HeaderUserID] = "" // no caller: never one a partner names
-	headers[HeaderSchemaVersion] = formatVersion(version)
-
-	outcome, err := app.dispatchLocalEvent(ctx, typ, payload, dedupeID, correlation, validTraceparent(headers), headers)
+	headers, correlation := externalEventHeaders(extra, dedupeID, typ, source, version)
+	outcome, err := a.dispatchLocalEvent(ctx, typ, payload, dedupeID, correlation, validTraceparent(headers), headers)
 	if err != nil {
 		return 0, err
 	}
 	switch outcome {
 	case localNoInterest:
-		app.log.Warn("an event from outside has no handler or saga in this service",
+		a.log.Warn("an event from outside has no handler or saga in this service",
 			"source", source, "key", dedupeKey, "type", typ)
 		return IngressAccepted, nil
 	case localSkipped:
-		if app.ingressSkipped.due(source, typ, version, app.now()) {
-			app.log.Info("events from outside of another version of a type than this service consumes are skipped (logged once a minute per source, type and version)",
+		if a.ingressSkipped.due(source, typ, version, a.now()) {
+			a.log.Info("events from outside of another version of a type than this service consumes are skipped (logged once a minute per source, type and version)",
 				"source", source, "type", typ, "version", version, "first", dedupeKey)
-		} else if app.ingressSkipped.announceFull(source, typ, version) {
-			app.log.Info("too many distinct skipped event versions; further first skips are not reported")
+		} else if a.ingressSkipped.announceFull(source, typ, version) {
+			a.log.Info("too many distinct skipped event versions; further first skips are not reported")
 		}
 		return IngressAccepted, nil
 	}
-	recorded, err := markers.Record(ctx, ProcessedMarker{ID: marker, Type: typ, ProcessedAt: app.now()})
+	recorded, err := markers.Record(ctx, ProcessedMarker{ID: marker, Type: typ, ProcessedAt: a.now()})
 	if err != nil {
 		return 0, fmt.Errorf("snodra: record the marker of the event %s: %w", dedupeID, err)
 	}
@@ -195,6 +185,42 @@ func AcceptExternal[E Message](ctx context.Context, app *App, source, dedupeKey 
 		return IngressDuplicate, nil
 	}
 	return IngressAccepted, nil
+}
+
+// checkSourceName refuses a blank source name and the reserved ones.
+func checkSourceName(source string) error {
+	if strings.TrimSpace(source) == "" {
+		return errors.New("the source must not be blank")
+	}
+	if slices.Contains(reservedSourceNames, source) {
+		return fmt.Errorf("source '%s' is reserved (its markers would collide with the library's marker families %v): choose another name",
+			source, reservedSourceNames)
+	}
+	return nil
+}
+
+// externalEventHeaders are the headers the handlers and sagas see with an event from outside of
+// type typ, at version, whose dedupe id is dedupeID, taken in from source: the given ones (a
+// partner's record headers, or the caller's IngressHeaders; changed in place), then the library's
+// own, which replace any of the same name. correlation is the given non-blank correlationId, else
+// the dedupe id. An event from outside has no caller: the userId header is empty, so nothing a
+// partner sends can name the user its handlers' published events act for.
+func externalEventHeaders(given map[string]string, dedupeID, typ, source string, version uint32) (headers map[string]string, correlation string) {
+	headers = given
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	correlation = headers[HeaderCorrelationID]
+	if strings.TrimSpace(correlation) == "" {
+		correlation = dedupeID
+	}
+	headers[HeaderCorrelationID] = correlation
+	headers[HeaderID] = dedupeID
+	headers[HeaderType] = typ
+	headers[HeaderSource] = source
+	headers[HeaderUserID] = "" // no caller: never one a partner names
+	headers[HeaderSchemaVersion] = formatVersion(version)
+	return headers, correlation
 }
 
 // ingressSkipInterval is how often a skipped version of one source and type is logged.
