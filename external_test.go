@@ -1536,6 +1536,15 @@ func (b *blockingExternalCalls) Succeed(ctx context.Context, key, owner, reply s
 	return b.ExternalCallStore.Succeed(ctx, key, owner, reply, now)
 }
 
+// MarkUnknown refuses a context that has ended, as a database driver does, whatever the store
+// under it does.
+func (b *blockingExternalCalls) MarkUnknown(ctx context.Context, key, owner string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return b.ExternalCallStore.MarkUnknown(ctx, key, owner, now)
+}
+
 type blockingExternalStore struct {
 	*MemoryMessageStore
 	calls *blockingExternalCalls
@@ -1610,6 +1619,46 @@ func TestABlockedSettlementGivesUpWithinTheLease(t *testing.T) {
 	}
 	if !IsUnknownOutcome(err) {
 		t.Fatalf("the unrecorded success: %v, want unknown outcome", err)
+	}
+	// The follow-up write has a bound of its own, so the record says UNKNOWN although the success
+	// write used up the settlement's whole bound.
+	record, err := store.ExternalCalls().Find(context.Background(), "job-1")
+	if err != nil || record == nil || record.Status != ExternalCallUnknown || record.Owner != "" {
+		t.Fatalf("the record after the blocked settlement: %+v, %v", record, err)
+	}
+}
+
+// A command whose record could not be written within the bound made no external call: the caller
+// gets the retryable marker (a saga relay tries again rather than compensating), no record is
+// left, and the retry runs the body.
+func TestABlockedBeginWriteIsRetryable(t *testing.T) {
+	store := newBlockingExternalStore()
+	store.calls.blockInserts.Store(1)
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app.externalLease = 200 * time.Millisecond
+	var bodies atomic.Int64
+	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if elapsed := time.Since(began); elapsed > 5*time.Second {
+		t.Fatalf("the blocked begin held the call %v", elapsed)
+	}
+	if !IsRetryable(err) || !strings.Contains(err.Error(), "within") {
+		t.Fatalf("the blocked begin: %v, want the retryable marker", err)
+	}
+	if bodies.Load() != 0 {
+		t.Fatalf("the body ran %d times", bodies.Load())
+	}
+	if record, err := store.ExternalCalls().Find(context.Background(), "job-1"); err != nil || record != nil {
+		t.Fatalf("a record after the blocked begin: %+v, %v", record, err)
+	}
+	receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	if err != nil || receipt.Ticket != 1 || bodies.Load() != 1 {
+		t.Fatalf("the retry: %+v, %v, bodies %d", receipt, err, bodies.Load())
 	}
 }
 

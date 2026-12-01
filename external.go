@@ -19,8 +19,13 @@ const (
 	idempotencyKeyHeader = "idempotency-key"
 	// externalCallLease bounds one adapter call: a record still IN_PROGRESS past it belongs to a
 	// call that crashed, and its outcome is unknown. It also bounds the record's writes: the
-	// writes before the body together, and the settlement after it (see externalWriteBound).
+	// writes before the body together (boundedBegin), and the settlement after it
+	// (runIdempotentCall).
 	externalCallLease = 5 * time.Minute
+	// externalFollowUpBound bounds the one write after a settlement that could not be made (the
+	// record marked UNKNOWN), as the saga relay bounds its lease release: best effort, and the
+	// record's lease decides when it fails too.
+	externalFollowUpBound = 5 * time.Second
 	// externalRetryableMarker and externalUnknownOutcomeMarker are the two reserved
 	// Error.details values; the bytes are part of the protocol.
 	externalRetryableMarker      = `{"snodra":"retryable"}`
@@ -160,9 +165,12 @@ func idempotentOnly(cfg handlerConfig, name string) error {
 // The records are written in short writes of their own, outside the caller's transaction and
 // after the body even when the caller's context was cancelled meanwhile: a rolled-back or
 // cancelled caller never forgets a call that happened. The writes wait at most the lease
-// (5 minutes): the ones before the body together, then the settlement; a write before the body
-// that cannot be made in time fails the call, a settlement that cannot is an unrecorded success. The handler needs a message store (Start
-// refuses one without) and is registered like [HandleCommand] (guards apply, Shared is refused).
+// (5 minutes): the ones before the body together, then the settlement. When the writes before the
+// body cannot be made in time, nothing ran and the call fails with [Retryable]; when the
+// settlement cannot, the call is an unrecorded success.
+//
+// The handler needs a message store (Start refuses one without) and is registered like
+// [HandleCommand] (guards apply, Shared is refused).
 func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
 	if app == nil {
 		return errors.New("snodra: registration on a nil App")
@@ -343,15 +351,17 @@ func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAda
 // boundedBegin is beginExternalCall with its writes bounded by the lease: a store that cannot
 // answer (a pool whose every connection is held by a transaction waiting for this write, for
 // example) fails the attempt instead of holding it until the caller's context ends. A record
-// inserted after a longer wait would have lapsed already. The attempt fails like any store
-// failure before the body: a HANDLER_ERROR for a command, a failed attempt (retried) for an event.
+// inserted after a longer wait would have lapsed already. The body did not run, so the call fails
+// with [Retryable] (a saga relay tries again rather than compensating; an event's attempt is
+// retried in any case). Only the bound's own expiry is retryable: a store error before it, or the
+// caller's context ending, is returned as it is.
 func (a *App) boundedBegin(ctx context.Context, calls ExternalCallStore, adapter idempotentAdapter, key string, partnerIdempotent bool) (string, []byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, a.externalLease)
 	defer cancel()
 	owner, replay, err := a.beginExternalCall(bounded, calls, adapter, key, partnerIdempotent)
 	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
-		return "", nil, fmt.Errorf("snodra: the idempotent %s could not write the record of the call with key %q within %v: %w",
-			adapter, key, a.externalLease, err)
+		return "", nil, Retryable(fmt.Errorf("snodra: the idempotent %s could not write the record of the call with key %q within %v: %w",
+			adapter, key, a.externalLease, err))
 	}
 	return owner, replay, err
 }
@@ -494,7 +504,11 @@ func (a *App) unrecordedExternalCall(ctx context.Context, calls ExternalCallStor
 			"the call with key %q (%s) ran but its outcome could not be recorded; a repeat is safe because the partner de-duplicates by the key: %w",
 			key, adapter, cause))
 	}
-	if ok, err := calls.MarkUnknown(ctx, key, owner, a.now()); err != nil || !ok {
+	// The settlement's bound may be used up already (the success write waited it out): the
+	// follow-up gets a short bound of its own, detached from the caller's cancellation too.
+	followUp, cancel := context.WithTimeout(context.WithoutCancel(ctx), externalFollowUpBound)
+	defer cancel()
+	if ok, err := calls.MarkUnknown(followUp, key, owner, a.now()); err != nil || !ok {
 		a.log.Warn("could not mark the unrecorded external call unknown",
 			adapter.kind, adapter.name, "key", key, "marked", ok, "error", err)
 	}
