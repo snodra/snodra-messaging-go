@@ -245,6 +245,16 @@ func (s *EventStore) Publish(ctx context.Context, event snodra.OutgoingEvent) er
 // yields the first assignment (an empty one when the instance holds no partition), within
 // snodra.FirstAssignmentWithin of joining when the source exists.
 func (s *EventStore) Subscribe(ctx context.Context, spec snodra.SubscriptionSpec) (snodra.EventSubscription, error) {
+	sub, err := s.subscribe(ctx, spec, kgo.NewOffset().AtStart())
+	if err != nil {
+		return nil, err // never a typed nil in the interface
+	}
+	return sub, nil
+}
+
+// subscribe is Subscribe with the offset a group without a committed offset starts at: the
+// earliest for a processor, the configured one for a partner's topic (ExternalSource).
+func (s *EventStore) subscribe(ctx context.Context, spec snodra.SubscriptionSpec, reset kgo.Offset) (*subscription, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -282,7 +292,7 @@ func (s *EventStore) Subscribe(ctx context.Context, spec snodra.SubscriptionSpec
 		kgo.ClientID(subscription.clientID),
 		kgo.ConsumerGroup(spec.Name),
 		kgo.ConsumeTopics(spec.Source),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.ConsumeResetOffset(reset),
 		// The classic group protocol with the range assignor: the members of every official
 		// library meet in one group.
 		kgo.GroupProtocol("consumer"),

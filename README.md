@@ -67,9 +67,10 @@ streams, permits, retries and timeouts.
   publishes it.
 - **Partner topics**: `ExternalSource(name, provider, translate)` reads a partner's own topic into the service's events,
   with the Kafka module's `kafka.NewExternalSource` (its own consumer group, `<service>.external.<name>`, from the
-  earliest offset). Each record is translated and dispatched locally to the event handlers and sagas, never
-  republished, once per `<name>:<dedupeKey>` or `<name>:<partition>:<offset>`, and its offset is committed after the
-  dispatch. A record that keeps failing is retried, then logged and skipped: never a dead letter, never a stopped source.
+  earliest offset or, with `StartLatest`, the latest). Each record is translated and dispatched locally to the event
+  handlers and sagas, never republished, once per `<name>:<dedupeKey>` or `<name>:<partition>:<offset>`, and its offset
+  is committed after the dispatch. A record that keeps failing is retried, then logged and skipped: never a dead letter,
+  never a stopped source.
 - **Dead letters**: a record that exhausts its attempts is parked according to `DeadLetterMode`
   (`SNODRA_DEAD_LETTER_MODE`): `collection` keeps it in the message store's dead letters, with list, retry,
   retry-all and discard driven from the dashboard; `event-store` publishes it to the `<source>.dlt` source with the

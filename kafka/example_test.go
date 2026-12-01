@@ -28,14 +28,16 @@ func (PostcardPrinted) MessageType() string { return "orders.PostcardPrinted" }
 
 func Example_partnerTopic() {
 	// snippet:begin partner-topic
-	printer, err := kafka.NewExternalSource("printer", "orders-service", kafka.ExternalSourceConfig{
+	const service = "orders-service" // the app's own name: the source's group is built from it
+	printer, err := kafka.NewExternalSource("printer", service, kafka.ExternalSourceConfig{
 		Topic: "printer.events", // group "orders-service.external.printer", SNODRA_KAFKA_BOOTSTRAP's cluster
+		// StartAt: kafka.StartLatest, // a new group skips what the topic already holds
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer func() { _ = printer.Close() }() // after the app shut down
-	app, err := snodra.New(snodra.FromEnv(), snodra.WithStore(snodra.NewMemoryMessageStore()),
+	app, err := snodra.New(snodra.FromEnv(), snodra.Service(service), snodra.WithStore(snodra.NewMemoryMessageStore()),
 		snodra.ExternalSource("printer", printer, func(r snodra.ExternalRecord) (*snodra.TranslatedEvent, error) {
 			var n PrinterNotification
 			if err := json.Unmarshal(r.Payload, &n); err != nil {
