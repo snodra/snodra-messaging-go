@@ -427,6 +427,26 @@ func processedMarkerRecordsOnce(tb storeTB, store snodra.MessageStore) {
 		tb.Fatal("the purge did not keep the recent marker")
 	}
 	rollbackStore(tb, tx, txctx)
+
+	// Outside any transaction the store records in one of its own, as the ingress records its
+	// marker after the dispatch: committed at once, then a duplicate. The marker carries no
+	// processor, source, segment or position.
+	alone := storeMarker(now)
+	alone.ID = "ingress:conformance:" + fresh("delivery")
+	if !recordStoreMarker(tb, processed, context.Background(), alone) {
+		tb.Fatal("a marker recorded outside a transaction was a duplicate")
+	}
+	if !existsStoreMarker(tb, processed, alone.ID) {
+		tb.Fatal("a marker recorded outside a transaction is not committed")
+	}
+	if recordStoreMarker(tb, processed, context.Background(), alone) {
+		tb.Fatal("a second record outside a transaction is not a duplicate")
+	}
+	txctx, tx = beginStore(tb, store)
+	if recordStoreMarker(tb, processed, txctx, alone) {
+		tb.Fatal("a record in a transaction of a marker recorded outside one is not a duplicate")
+	}
+	rollbackStore(tb, tx, txctx)
 }
 
 // concurrentRelaysPublishEachEntryOnce runs the check for a testing.TB or a recorder.
@@ -658,7 +678,8 @@ func RolledBackHandlerLeavesNoProcessedMarker(tb testing.TB, store snodra.Messag
 
 // ProcessedMarkerRecordsOnce: a marker records once: a second record of its id (in a later
 // transaction, whatever else it carries) is false, until a purge past its time removes it. A
-// purge keeps the markers recorded after its bound.
+// purge keeps the markers recorded after its bound. Outside any transaction a marker without a
+// processor or a position records once and is committed at once, and a second record is false.
 func ProcessedMarkerRecordsOnce(tb testing.TB, store snodra.MessageStore) {
 	processedMarkerRecordsOnce(tb, store)
 }

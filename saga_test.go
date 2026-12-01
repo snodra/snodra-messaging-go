@@ -679,6 +679,63 @@ func TestASagaCommandFailureNoticeIsRetried(t *testing.T) {
 	}
 }
 
+// A failing ordinary handler of the notice does not keep it from the saga: the saga receives it on
+// the first delivery, and the retry the failure causes does not apply it to the saga again.
+func TestAFailingNoticeHandlerDoesNotHoldTheNoticeFromTheSaga(t *testing.T) {
+	app, _, _ := sagaTestApp(t)
+	settings := app.cfg.events
+	settings.sagaDispatchTries = 3
+	settings.sagaDispatchWait = time.Millisecond
+	settings.sagaDispatchMax = 5 * time.Millisecond
+	app.cfg.events = settings
+	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+		return Empty{}, errors.New("the command fails")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var noticeAttempts, inSaga atomic.Int64
+	if err := HandleEvent(app, func(context.Context, SagaCommandFailed) error {
+		if noticeAttempts.Add(1) == 1 {
+			return errors.New("the ordinary handler fails once")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
+				return saga.Send(resolveOrder{OrderID: event.OrderID}, "")
+			}))
+		d.OnCommandFailed(CommandFailed(func(context.Context, *SagaContext, *sagaState, SagaCommandFailed) error {
+			inSaga.Add(1)
+			return nil
+		}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	app.freezeProcessors()
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced"},
+		[]byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	relay := newSagaRelay(app)
+	if err := relay.poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The first delivery: the ordinary handler failed, the saga got the notice all the same.
+	is(t, noticeAttempts.Load(), int64(1))
+	is(t, inSaga.Load(), int64(1))
+	time.Sleep(10 * time.Millisecond)
+	if err := relay.poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The retry ran the ordinary handler again; the saga's marker kept the notice from it.
+	is(t, noticeAttempts.Load(), int64(2))
+	is(t, inSaga.Load(), int64(1))
+}
+
 // L4-SAGA-DISPATCH: a command through the hub carries the entry's id and the saga's id, the
 // handled event's correlation and trace, and no authorization or caller identity; a type the
 // service handles itself still goes to the hub when every request does.
