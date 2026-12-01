@@ -314,6 +314,7 @@ func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAda
 		return nil, err
 	}
 	if replay != nil {
+		a.tel.externalCall(adapter.name, externalReplayed)
 		return replay, nil
 	}
 	result, err := callIdempotentBody(a, adapter, body)
@@ -345,6 +346,7 @@ func runIdempotentCall[R any](a *App, ctx context.Context, adapter idempotentAda
 		}
 		return nil, a.unrecordedExternalCall(settle, calls, adapter, key, owner, partnerIdempotent, cause)
 	}
+	a.tel.externalCall(adapter.name, externalSucceeded)
 	return reply, nil
 }
 
@@ -427,12 +429,15 @@ func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, ad
 			}
 			return "", []byte(reply), nil
 		case ExternalCallFailed:
+			a.tel.externalCall(adapter.name, externalFailed)
 			return "", nil, errors.New(externalStoredMessage(record))
 		case ExternalCallUnknown:
+			a.tel.externalCall(adapter.name, externalUnknown)
 			return "", nil, UnknownOutcome(fmt.Errorf(
 				"the outcome of the call with key %q is unknown: an earlier call of the %s did not finish and the external system may have acted", key, adapter))
 		case ExternalCallInProgress:
 			if record.LeaseUntil.After(now) {
+				a.tel.externalCall(adapter.name, externalRetryable)
 				return "", nil, Retryable(fmt.Errorf("the call with key %q is already in progress (%s)", key, adapter))
 			}
 			if partnerIdempotent {
@@ -450,6 +455,7 @@ func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, ad
 				return "", nil, err
 			}
 			if expired {
+				a.tel.externalCall(adapter.name, externalUnknown)
 				return "", nil, UnknownOutcome(fmt.Errorf(
 					"the outcome of the call with key %q is unknown: an earlier call of the %s did not finish and the external system may have acted", key, adapter))
 			}
@@ -463,6 +469,8 @@ func (a *App) beginExternalCall(ctx context.Context, calls ExternalCallStore, ad
 
 // settleExternalFailure records a body's failure: reset for a retryable one, UNKNOWN for an
 // unknown outcome, FAILED for anything else. Its own errors are logged and never mask the body's.
+// The call is counted retryable or failed once its write was made (whether or not the record was
+// still this call's), and unknown in any case.
 func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore, adapter idempotentAdapter, key, owner string, bodyErr error) {
 	now := a.now()
 	switch {
@@ -472,12 +480,16 @@ func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore
 			a.log.Warn("could not reset the external call after a retryable failure",
 				adapter.kind, adapter.name, "key", key, "reset", ok, "error", err)
 		}
+		if err == nil {
+			a.tel.externalCall(adapter.name, externalRetryable)
+		}
 	case IsUnknownOutcome(bodyErr):
 		ok, err := calls.MarkUnknown(ctx, key, owner, now)
 		if err != nil || !ok {
 			a.log.Warn("could not mark the external call unknown",
 				adapter.kind, adapter.name, "key", key, "marked", ok, "error", err)
 		}
+		a.tel.externalCall(adapter.name, externalUnknown)
 	default:
 		// The stored message is the handler's own text. Unlike Kotlin's `describe`, Go does not
 		// prefix an exception class name; the replay returns the text unchanged.
@@ -490,6 +502,9 @@ func (a *App) settleExternalFailure(ctx context.Context, calls ExternalCallStore
 			a.log.Warn("could not record the external call's failure",
 				adapter.kind, adapter.name, "key", key, "failed", ok, "error", err)
 		}
+		if err == nil {
+			a.tel.externalCall(adapter.name, externalFailed)
+		}
 	}
 }
 
@@ -500,6 +515,7 @@ func (a *App) unrecordedExternalCall(ctx context.Context, calls ExternalCallStor
 	a.log.Error("the external call ran but its outcome could not be recorded",
 		adapter.kind, adapter.name, "key", key, "error", cause)
 	if partnerIdempotent {
+		a.tel.externalCall(adapter.name, externalRetryable)
 		return Retryable(fmt.Errorf(
 			"the call with key %q (%s) ran but its outcome could not be recorded; a repeat is safe because the partner de-duplicates by the key: %w",
 			key, adapter, cause))
@@ -512,6 +528,7 @@ func (a *App) unrecordedExternalCall(ctx context.Context, calls ExternalCallStor
 		a.log.Warn("could not mark the unrecorded external call unknown",
 			adapter.kind, adapter.name, "key", key, "marked", ok, "error", err)
 	}
+	a.tel.externalCall(adapter.name, externalUnknown)
 	return UnknownOutcome(fmt.Errorf(
 		"the call with key %q (%s) ran but its outcome could not be recorded", key, adapter))
 }

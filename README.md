@@ -88,8 +88,11 @@ streams, permits, retries and timeouts.
 - **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `observability` module:
   the hub client's metrics, the outbox (`snodra.outbox.published`, `.pending`, `.oldest.age`), the consumed events
   and their handling time (`snodra.events.consumed`, `snodra.event.handler.duration`), the event processors
-  (`snodra.processor.state`, `snodra.processor.lag`) and the dead letters (`snodra.dead.letters`); a handled request's
-  server span, whose trace context the requests and events it sends carry.
+  (`snodra.processor.state`, `snodra.processor.lag`), the dead letters (`snodra.dead.letters`), the sagas
+  (`snodra.sagas.started`, `.ended`, `.active`, `snodra.saga.events`, `snodra.saga.dispatch.pending`,
+  `snodra.saga.command.failures`), their deadlines (`snodra.deadlines.fired`, `.due`) and the idempotent handlers'
+  calls (`snodra.external.calls`); a handled request's server span, whose trace context the requests and events it
+  sends carry.
 - **Checked by tests anyone can run**: the 39 checks of the conformance runner, the event-store and message-store
   kits on every add-on, and an interop run in which one saga continues across services on shared stores.
 

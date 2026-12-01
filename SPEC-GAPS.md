@@ -361,7 +361,11 @@ settled; where an entry is settled its behaviour is the specification. The code 
   and `snodra.events.consumed` (`processor`, `type`, `outcome`), the histogram `snodra.event.handler.duration`
   (seconds; `processor`, `type`) and the gauges `snodra.outbox.pending`, `snodra.outbox.oldest.age` (seconds),
   `snodra.processor.state` (`processor`, `state`), `snodra.processor.lag` (`processor`, `segment`) and
-  `snodra.dead.letters` (`processor`) (the `observability` module, `observability/observability.go`). The
+  `snodra.dead.letters` (`processor`); for the sagas, the counters `snodra.sagas.started` and `snodra.sagas.ended`
+  (`type`), `snodra.saga.events` (`type`, `outcome`), `snodra.deadlines.fired` (`name`), `snodra.external.calls`
+  (`handler`, the handled message's type; `outcome`) and `snodra.saga.command.failures` (`type`, `reason`), and the
+  gauges `snodra.sagas.active` (`type`), `snodra.saga.dispatch.pending` and `snodra.deadlines.due` (`name`) (the
+  `observability` module, `observability/observability.go`). The
   instrumentation scope is the Go import path of that module, `github.com/snodra/snodra-messaging-go/observability`
   (by Go convention the scope is the instrumenting package's import path); a handled request gets a server span named
   after its message type, a child of its valid `traceparent`; the three hub-client counters are synchronous, exported

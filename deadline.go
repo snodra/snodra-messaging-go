@@ -14,10 +14,13 @@ import (
 type deadlineScheduler struct {
 	app   *App
 	owner string
+	// seen are the deadline names counted overdue once, for the gauge (each keeps its series, at 0
+	// when none of its deadlines is overdue any more).
+	seen map[string]struct{}
 }
 
 func newDeadlineScheduler(app *App) *deadlineScheduler {
-	return &deadlineScheduler{app: app, owner: uuid.New()}
+	return &deadlineScheduler{app: app, owner: uuid.New(), seen: map[string]struct{}{}}
 }
 
 func (s *deadlineScheduler) run(ctx context.Context) {
@@ -37,8 +40,9 @@ func (s *deadlineScheduler) run(ctx context.Context) {
 	}
 }
 
-// poll claims and fires due deadlines until none is due. A firing that fails leaves its claim to
-// expire and fires again after the lease, so a deadline fires at least once.
+// poll claims and fires due deadlines until none is due (at most a batch). A firing that fails
+// leaves its claim to expire and fires again after the lease, so a deadline fires at least once.
+// Then, for an Instrumentation that asked for it, it counts the deadlines still overdue.
 func (s *deadlineScheduler) poll(ctx context.Context) {
 	for n := 0; n < s.app.cfg.events.sagaBatch; n++ {
 		if ctx.Err() != nil {
@@ -53,13 +57,30 @@ func (s *deadlineScheduler) poll(ctx context.Context) {
 			return
 		}
 		if deadline == nil {
-			return
+			break
 		}
 		if err := s.apply(ctx, *deadline); err != nil && ctx.Err() == nil {
 			s.app.log.Warn("firing a deadline failed; its claim will lapse and it will fire again",
 				"saga", deadline.SagaType, "deadline", deadline.ID, "name", deadline.Name, "error", err)
 		}
 	}
+	if ctx.Err() == nil && s.app.tel.wantsSagaCount() {
+		s.countOverdue(ctx)
+	}
+}
+
+// countOverdue counts the SCHEDULED deadlines past their due time per name, for the gauge. A
+// failed count is logged and keeps the last one.
+func (s *deadlineScheduler) countOverdue(ctx context.Context) {
+	counts, err := s.app.cfg.store.Sagas().Deadlines.CountOverdueByName(ctx, s.app.now())
+	if err != nil {
+		if ctx.Err() == nil {
+			s.app.log.Warn("counting the overdue deadlines failed, keeping the last count", "error", err)
+		}
+		return
+	}
+	due := withSeen(counts, s.seen)
+	s.app.sagaCount.due.Store(&due)
 }
 
 // apply retries one claimed deadline like an event: conflicts up to the stage's attempts with its
@@ -73,9 +94,13 @@ func (s *deadlineScheduler) apply(ctx context.Context, claimed SagaDeadline) err
 	made, conflicts, failures := 0, 0, 0
 	for {
 		made++
-		fired, err := s.fire(ctx, typ, claimed)
+		fired, ended, err := s.fire(ctx, typ, claimed)
 		if err == nil {
 			if fired {
+				if ended {
+					s.app.tel.sagaEnded(typ.name)
+				}
+				s.app.tel.deadlineFired(claimed.Name)
 				s.app.log.Debug("a saga deadline fired", "saga", typ.name, "deadline", claimed.ID, "name", claimed.Name)
 			}
 			return nil
@@ -102,50 +127,50 @@ func (s *deadlineScheduler) apply(ctx context.Context, claimed SagaDeadline) err
 
 // fire runs one claimed deadline in one transaction: its handler, the state write and FIRED. A
 // deadline no longer SCHEDULED is left alone; one whose saga is gone or ended, or whose name has
-// no handler, is cancelled.
-func (s *deadlineScheduler) fire(ctx context.Context, typ *sagaTypeRuntime, claimed SagaDeadline) (fired bool, err error) {
+// no handler, is cancelled. ended is true when the handler ended the saga.
+func (s *deadlineScheduler) fire(ctx context.Context, typ *sagaTypeRuntime, claimed SagaDeadline) (fired, ended bool, err error) {
 	app := s.app
 	txctx, tx, err := app.cfg.store.Begin(ctx)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer func() { _ = tx.Rollback(txctx) }()
 	defer func() {
 		if rec := recover(); rec != nil {
-			fired = false
+			fired, ended = false, false
 			err = fmt.Errorf("snodra: firing deadline %s panicked: %v", claimed.ID, rec)
 		}
 	}()
 	now := app.now()
 	scheduled, err := app.cfg.store.Sagas().Deadlines.FindScheduled(txctx, claimed.ID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if scheduled == nil {
-		return false, nil // cancelled or fired since the scheduler claimed it
+		return false, false, nil // cancelled or fired since the scheduler claimed it
 	}
 	doc, err := app.cfg.store.Sagas().Sagas.FindByID(txctx, claimed.SagaID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if doc == nil || doc.Ended {
 		if err := app.cfg.store.Sagas().Deadlines.Cancel(txctx, claimed.SagaID, claimed.ID, now); err != nil {
-			return false, err
+			return false, false, err
 		}
-		return false, tx.Commit(txctx)
+		return false, false, tx.Commit(txctx)
 	}
 	handler := typ.deadlines[claimed.Name]
 	if handler == nil {
 		app.log.Error("a saga deadline has no handler; cancelling it",
 			"saga", typ.name, "deadline", claimed.ID, "name", claimed.Name)
 		if err := app.cfg.store.Sagas().Deadlines.Cancel(txctx, claimed.SagaID, claimed.ID, now); err != nil {
-			return false, err
+			return false, false, err
 		}
-		return false, tx.Commit(txctx)
+		return false, false, tx.Commit(txctx)
 	}
 	state, err := typ.decodeState(doc.State)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	var payload []byte
 	if claimed.Payload != nil {
@@ -164,14 +189,14 @@ func (s *deadlineScheduler) fire(ctx context.Context, typ *sagaTypeRuntime, clai
 	if err := callSagaHandler("deadline", claimed.Name, func() error {
 		return handler.invoke(handlerCtx, saga, state, payload)
 	}); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if handler.end {
 		saga.end = true
 	}
 	encoded, err := typ.encodeState(state)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	keptStart := ""
 	if doc.StartKey != nil {
@@ -195,43 +220,43 @@ func (s *deadlineScheduler) fire(ctx context.Context, typ *sagaTypeRuntime, clai
 		next.StartKey = nil
 	}
 	if ok, err := app.cfg.store.Sagas().Sagas.Update(txctx, next, doc.Version); err != nil {
-		return false, err
+		return false, false, err
 	} else if !ok {
-		return false, fmt.Errorf("%w: saga %s changed while its deadline fired", ErrConflict, doc.ID)
+		return false, false, fmt.Errorf("%w: saga %s changed while its deadline fired", ErrConflict, doc.ID)
 	}
 	for _, op := range saga.deadlineOps {
 		switch {
 		case op.schedule != nil:
 			if err := app.cfg.store.Sagas().Deadlines.Insert(txctx, *op.schedule); err != nil {
-				return false, err
+				return false, false, err
 			}
 		case op.cancelID != "":
 			if err := app.cfg.store.Sagas().Deadlines.Cancel(txctx, doc.ID, op.cancelID, now); err != nil {
-				return false, err
+				return false, false, err
 			}
 		case op.cancelName != "":
 			if err := app.cfg.store.Sagas().Deadlines.CancelByName(txctx, doc.ID, op.cancelName, now); err != nil {
-				return false, err
+				return false, false, err
 			}
 		}
 	}
 	if len(saga.entries) > 0 {
 		if err := app.cfg.store.Sagas().Dispatch.Record(txctx, saga.entries); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	if ok, err := app.cfg.store.Sagas().Deadlines.MarkFired(txctx, claimed.ID, now); err != nil {
-		return false, err
+		return false, false, err
 	} else if !ok {
-		return false, fmt.Errorf("%w: deadline %s changed while firing", ErrConflict, claimed.ID)
+		return false, false, fmt.Errorf("%w: deadline %s changed while firing", ErrConflict, claimed.ID)
 	}
 	if saga.end {
 		if err := app.cfg.store.Sagas().Deadlines.CancelAll(txctx, doc.ID, now); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	if err := tx.Commit(txctx); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return true, nil
+	return true, saga.end, nil
 }

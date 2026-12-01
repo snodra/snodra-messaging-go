@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,7 @@ type recorder struct {
 	outbox   []string
 	consumed []consumedRecord
 	handled  []handledRecord
+	sagas    []string
 }
 
 type requestRecord struct {
@@ -400,6 +402,12 @@ func (panicking) EventConsumed(string, string, string)      { panic("EventConsum
 func (panicking) EventHandled(string, string, time.Duration) {
 	panic("EventHandled")
 }
+func (panicking) SagaStarted(string)                { panic("SagaStarted") }
+func (panicking) SagaEnded(string)                  { panic("SagaEnded") }
+func (panicking) SagaEvent(string, string)          { panic("SagaEvent") }
+func (panicking) DeadlineFired(string)              { panic("DeadlineFired") }
+func (panicking) ExternalCall(string, string)       { panic("ExternalCall") }
+func (panicking) SagaCommandFailure(string, string) { panic("SagaCommandFailure") }
 
 func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	logs := &logRecorder{}
@@ -417,6 +425,12 @@ func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	app.tel.outboxPublished(nil)
 	app.tel.eventConsumed("default", "orders.OrderPlaced", consumedHandled)
 	app.tel.eventHandled("default", "orders.OrderPlaced", app.tel.now())
+	app.tel.sagaStarted("orders")
+	app.tel.sagaEnded("orders")
+	app.tel.sagaEvent("orders", sagaEventHandled)
+	app.tel.deadlineFired("timeout")
+	app.tel.externalCall("orders.Charge", externalSucceeded)
+	app.tel.sagaCommandFailure("orders.ResolveOrder", FailureDenied)
 	// A direct call has no peer to answer: it is sent, its record panics, the call returns.
 	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*time.Second), app, PlaceOrder{}) })
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{}`))
@@ -446,6 +460,12 @@ func TestWithoutTelemetryNothingIsAllocatedOrRead(t *testing.T) {
 			tel.outboxPublished(nil)
 			tel.eventConsumed("default", "orders.OrderPlaced", consumedHandled)
 			tel.eventHandled("default", "orders.OrderPlaced", tel.now())
+			tel.sagaStarted("orders")
+			tel.sagaEnded("orders")
+			tel.sagaEvent("orders", sagaEventHandled)
+			tel.deadlineFired("timeout")
+			tel.externalCall("orders.Charge", externalSucceeded)
+			tel.sagaCommandFailure("orders.ResolveOrder", FailureDenied)
 		})
 		if allocs != 0 {
 			t.Errorf("%s: %v allocations", name, allocs)
@@ -1029,4 +1049,411 @@ func TestProcessorGaugesNameEveryState(t *testing.T) {
 	is(t, gauges[1].Lag["0"], 5)
 	is(t, gauges[1].Lag["1"], -1)
 	is(t, len(gauges[0].Lag), 0)
+}
+
+// The saga, deadline and external-call hooks of the recorder: each call is kept as one line,
+// "<hook> <labels...>".
+func (r *recorder) SagaStarted(sagaType string) { r.sagaLine("started", sagaType) }
+func (r *recorder) SagaEnded(sagaType string)   { r.sagaLine("ended", sagaType) }
+func (r *recorder) SagaEvent(sagaType, outcome string) {
+	r.sagaLine("event", sagaType, outcome)
+}
+func (r *recorder) DeadlineFired(name string) { r.sagaLine("fired", name) }
+func (r *recorder) ExternalCall(handler, outcome string) {
+	r.sagaLine("external", handler, outcome)
+}
+func (r *recorder) SagaCommandFailure(commandType, reason string) {
+	r.sagaLine("failure", commandType, reason)
+}
+
+func (r *recorder) sagaLine(parts ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sagas = append(r.sagas, strings.Join(parts, " "))
+}
+
+// sagaLines are the saga hooks' lines so far, in order.
+func (r *recorder) sagaLines() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.sagas...)
+}
+
+// sagaTelemetryApp is an app with sagas and a recorder, whose saga stage runs without Start.
+func sagaTelemetryApp(t *testing.T, store MessageStore, define func(app *App)) (*App, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	settings := consumerSettings()
+	settings.sagaInitialBackoff = ms
+	settings.sagaHandlerPause = ms
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(settings), OutboxEnabled(false), Telemetry(rec))
+	define(app)
+	app.sagaRuntime = newSagaRuntime(app)
+	app.freezeProcessors()
+	return app, rec
+}
+
+func processSaga(t *testing.T, app *App, id, typ, payload string) {
+	t.Helper()
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: id, typeName: typ}, []byte(payload)); err != nil {
+		t.Fatalf("process %s: %v", id, err)
+	}
+}
+
+// L4-SAGA: an instance started by an event is counted started; one an event ends, and one a
+// deadline ends, ended. A duplicate counts nothing.
+func TestAStartedAndAnEndedSagaAreCounted(t *testing.T) {
+	store := NewMemoryMessageStore()
+	app, rec := sagaTelemetryApp(t, store, func(app *App) {
+		is(t, HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+				func(_ context.Context, saga *SagaContext, _ *sagaState, e OrderPlaced) error {
+					if e.OrderID == "o-2" {
+						_, err := saga.Schedule(0, "timeout", nil)
+						return err
+					}
+					return nil
+				}))
+			d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
+				func(_ context.Context, saga *SagaContext, _ *sagaState, _ confirmed) error {
+					saga.End()
+					return nil
+				}))
+			d.OnDeadline(Deadline("timeout", func(_ context.Context, saga *SagaContext, _ *sagaState, _ any) error {
+				saga.End()
+				return nil
+			}))
+		}), nil)
+	})
+	processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`)
+	processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`) // a duplicate
+	processSaga(t, app, "e-2", "conformance.Confirmed", `{"orderId":"o-1"}`)
+	processSaga(t, app, "e-3", "orders.OrderPlaced", `{"orderId":"o-2"}`)
+	newDeadlineScheduler(app).poll(context.Background())
+	is(t, strings.Join(rec.sagaLines(), "|"), strings.Join([]string{
+		"started orders", "event orders handled",
+		"ended orders", "event orders handled",
+		"started orders", "event orders handled",
+		"ended orders", "fired timeout",
+	}, "|"))
+}
+
+// L4-SAGA: every outcome of one (event, saga type) handling is counted under the saga type:
+// handled, no match, a lost lock (conflict, then retried) and a parked handling.
+func TestEachSagaEventOutcomeIsCounted(t *testing.T) {
+	base := NewMemoryMessageStore()
+	store := &conflictOnceStore{MemoryMessageStore: base}
+	store.sagas = base.Sagas()
+	store.sagas.Sagas = &conflictOnceRepo{SagaRepository: store.sagas.Sagas, once: &store.once}
+	app, rec := sagaTelemetryApp(t, store, func(app *App) {
+		is(t, HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+				func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+			d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
+				func(_ context.Context, _ *SagaContext, state *sagaState, _ confirmed) error {
+					state.Step = "confirmed"
+					return nil
+				}))
+		}), nil)
+		is(t, HandleSaga[sagaState](app, "billing", func(d *SagaDefinition[sagaState]) {
+			d.StartOn(StartedOn(Associate("orderId", func(e OrderShipped) string { return e.OrderID }),
+				func(context.Context, *SagaContext, *sagaState, OrderShipped) error {
+					return errors.New("billing cannot handle it")
+				}))
+		}), nil)
+	})
+	processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`)    // handled (started)
+	processSaga(t, app, "e-2", "conformance.Confirmed", `{"orderId":"o-9"}`) // no instance, no start
+	processSaga(t, app, "e-3", "conformance.Confirmed", `{"orderId":"o-1"}`) // the lock is lost once
+	processSaga(t, app, "e-4", "orders.OrderShipped", `{"orderId":"o-1"}`)   // parked
+	var events []string
+	for _, line := range rec.sagaLines() {
+		if strings.HasPrefix(line, "event ") {
+			events = append(events, line)
+		}
+	}
+	is(t, strings.Join(events, "|"), strings.Join([]string{
+		"event orders handled", "event orders no_match", "event orders conflict", "event orders handled",
+		"event billing parked",
+	}, "|"))
+}
+
+// L4-DEADLINES: a deadline whose handler ran is counted under its name, once; a deadline of an
+// ended saga is cancelled, not fired.
+func TestAFiredDeadlineIsCounted(t *testing.T) {
+	store := NewMemoryMessageStore()
+	app, rec := sagaTelemetryApp(t, store, func(app *App) {
+		is(t, HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+				func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
+					if _, err := saga.Schedule(0, "timeout", nil); err != nil {
+						return err
+					}
+					_, err := saga.Schedule(0, "reminder", nil)
+					return err
+				}))
+			d.OnDeadline(Deadline("timeout", func(_ context.Context, _ *SagaContext, state *sagaState, _ any) error {
+				state.Step = "timed out"
+				return nil
+			}))
+			d.OnDeadline(Deadline("reminder", func(_ context.Context, _ *SagaContext, state *sagaState, _ any) error {
+				state.Step = "reminded"
+				return nil
+			}))
+		}), nil)
+	})
+	processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`)
+	scheduler := newDeadlineScheduler(app)
+	scheduler.poll(context.Background())
+	scheduler.poll(context.Background()) // nothing is due any more
+	var fired []string
+	for _, line := range rec.sagaLines() {
+		if strings.HasPrefix(line, "fired ") {
+			fired = append(fired, line)
+		}
+	}
+	slices.Sort(fired)
+	is(t, strings.Join(fired, "|"), "fired reminder|fired timeout")
+}
+
+// L4-ADAPTER: every outcome of an idempotent call is counted under the handler (the command
+// type): a success, its replay, a failure and its replay, a retryable failure, a call in flight
+// within its lease, an unknown outcome and its replay.
+func TestEachExternalCallOutcomeIsCounted(t *testing.T) {
+	rec := &recorder{}
+	store := NewMemoryMessageStore()
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false), Telemetry(rec))
+	is(t, HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		switch c.Mode {
+		case "fail":
+			return ExternalReceipt{}, errors.New("card declined")
+		case "retry":
+			return ExternalReceipt{}, Retryable(errors.New("partner busy"))
+		case "unknown":
+			return ExternalReceipt{}, UnknownOutcome(errors.New("connection reset"))
+		}
+		return ExternalReceipt{ID: c.ID}, nil
+	}), nil)
+	now := time.Now()
+	_, err := store.ExternalCalls().Insert(context.Background(), ExternalCall{Key: "busy", Status: ExternalCallInProgress,
+		Attempts: 1, UpdatedAt: now, LeaseUntil: now.Add(time.Hour), Owner: "another-call"})
+	is(t, err, nil)
+	send := func(key, mode string) {
+		_, _ = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Mode: mode}, externalKey(key))
+	}
+	send("k-ok", "")
+	send("k-ok", "")
+	send("k-fail", "fail")
+	send("k-fail", "fail")
+	send("k-retry", "retry")
+	send("busy", "")
+	send("k-unknown", "unknown")
+	send("k-unknown", "unknown")
+	is(t, strings.Join(rec.sagaLines(), "|"), strings.Join([]string{
+		"external orders.Charge succeeded", "external orders.Charge replayed",
+		"external orders.Charge failed", "external orders.Charge failed",
+		"external orders.Charge retryable", "external orders.Charge retryable",
+		"external orders.Charge unknown", "external orders.Charge unknown",
+	}, "|"))
+}
+
+// L4-SAGA-DISPATCH: a SagaCommandFailed that nothing in the service handles is counted under the
+// command type and the reason's wire value; one a saga handles is not. A saga event the outbox
+// refuses is counted with the reason INVALID.
+func TestACommandFailureNobodyHandlesIsCounted(t *testing.T) {
+	failing := func(app *App) {
+		is(t, HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+			return Empty{}, PermissionDenied("no caller")
+		}), nil)
+	}
+	sends := func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, _ *sagaState, e OrderPlaced) error {
+				return saga.Send(resolveOrder{OrderID: e.OrderID}, "")
+			}))
+	}
+
+	t.Run("nobody handles it", func(t *testing.T) {
+		app, rec := sagaTelemetryApp(t, NewMemoryMessageStore(), func(app *App) {
+			failing(app)
+			is(t, HandleSaga[sagaState](app, "orders", sends), nil)
+		})
+		processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`)
+		is(t, newSagaRelay(app).poll(context.Background()), nil)
+		is(t, slices.Contains(rec.sagaLines(), "failure orders.ResolveOrder DENIED"), true)
+	})
+
+	t.Run("the saga handles it", func(t *testing.T) {
+		app, rec := sagaTelemetryApp(t, NewMemoryMessageStore(), func(app *App) {
+			failing(app)
+			is(t, HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+				sends(d)
+				d.OnCommandFailed(CommandFailed(func(context.Context, *SagaContext, *sagaState, SagaCommandFailed) error {
+					return nil
+				}))
+			}), nil)
+		})
+		processSaga(t, app, "e-1", "orders.OrderPlaced", `{"orderId":"o-1"}`)
+		is(t, newSagaRelay(app).poll(context.Background()), nil)
+		for _, line := range rec.sagaLines() {
+			if strings.HasPrefix(line, "failure ") {
+				t.Fatalf("a handled notice was counted: %s", line)
+			}
+		}
+	})
+
+	t.Run("an event the outbox refuses", func(t *testing.T) {
+		store := NewMemoryMessageStore()
+		app, rec := sagaTelemetryApp(t, store, func(app *App) {
+			is(t, HandleSaga[sagaState](app, "orders", sends), nil)
+		})
+		is(t, store.Sagas().Dispatch.Record(context.Background(), []SagaDispatch{{ID: "s-1:0", SagaID: "s-1",
+			Kind: DispatchEvent, Type: "orders.OrderShipped", Payload: `{"orderId":"o-1"}`,
+			Headers: map[string]string{payloadVersionHeader: "not-a-version"}, CreatedAt: time.Now()}}), nil)
+		is(t, newSagaRelay(app).poll(context.Background()), nil)
+		is(t, strings.Join(rec.sagaLines(), "|"), "failure orders.OrderShipped INVALID")
+	})
+}
+
+// sagaCountingRecorder is a recorder that answers whether it wants the saga gauges counted.
+type sagaCountingRecorder struct {
+	recorder
+	counts bool
+}
+
+func (r *sagaCountingRecorder) CountsSagas() bool { return r.counts }
+
+// countingSagaGauges counts the store queries behind the saga gauges.
+type countingSagaGauges struct {
+	*MemoryMessageStore
+	sagas  SagaStores
+	counts atomic.Int64
+	claims atomic.Int64
+}
+
+func (s *countingSagaGauges) Sagas() SagaStores { return s.sagas }
+
+type countingLive struct {
+	SagaRepository
+	s *countingSagaGauges
+}
+
+func (r countingLive) CountLiveByType(ctx context.Context) (map[string]int64, error) {
+	r.s.counts.Add(1)
+	return r.SagaRepository.CountLiveByType(ctx)
+}
+
+type countingPending struct {
+	SagaDispatchStore
+	s *countingSagaGauges
+}
+
+func (d countingPending) Pending(ctx context.Context) (int64, error) {
+	d.s.counts.Add(1)
+	return d.SagaDispatchStore.Pending(ctx)
+}
+
+type countingOverdue struct {
+	SagaDeadlineStore
+	s *countingSagaGauges
+}
+
+func (d countingOverdue) CountOverdueByName(ctx context.Context, now time.Time) (map[string]int64, error) {
+	d.s.counts.Add(1)
+	return d.SagaDeadlineStore.CountOverdueByName(ctx, now)
+}
+
+func (d countingOverdue) ClaimDue(ctx context.Context, owner string, now, until time.Time) (*SagaDeadline, error) {
+	d.s.claims.Add(1)
+	return d.SagaDeadlineStore.ClaimDue(ctx, owner, now, until)
+}
+
+func newCountingSagaGauges() *countingSagaGauges {
+	base := NewMemoryMessageStore()
+	s := &countingSagaGauges{MemoryMessageStore: base, sagas: base.Sagas()}
+	s.sagas.Sagas = countingLive{SagaRepository: s.sagas.Sagas, s: s}
+	s.sagas.Dispatch = countingPending{SagaDispatchStore: s.sagas.Dispatch, s: s}
+	s.sagas.Deadlines = countingOverdue{SagaDeadlineStore: s.sagas.Deadlines, s: s}
+	return s
+}
+
+// The saga gauges are counted in the store, only for an instrumentation that asks for them
+// (SagaCounter): the live instances per saga type (every registered type, at 0 when it has none)
+// and the pending dispatch entries every few seconds, the overdue deadlines per name after every
+// poll of the scheduler. A type or name seen once reads 0 when it has none any more. A
+// tracing-only instrumentation, or one that declines, costs no store query.
+func TestSagaGaugesAreSampled(t *testing.T) {
+	start := func(t *testing.T, i Instrumentation) (*App, *countingSagaGauges) {
+		store := newCountingSagaGauges()
+		ctx := context.Background()
+		past, later := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+		for _, id := range []string{"s-1", "s-2"} {
+			is(t, store.Sagas().Sagas.Insert(ctx, Saga{ID: id, Type: "orders", State: "{}", CreatedAt: past, UpdatedAt: past}), nil)
+		}
+		is(t, store.Sagas().Sagas.Insert(ctx, Saga{ID: "s-3", Type: "orders", State: "{}", Ended: true,
+			EndedAt: past, CreatedAt: past, UpdatedAt: past}), nil)
+		// A command waiting for its retry, and a deadline due but claimed elsewhere: neither moves.
+		is(t, store.Sagas().Dispatch.Record(ctx, []SagaDispatch{{ID: "s-1:0", SagaID: "s-1", Kind: DispatchCommand,
+			Type: "orders.ResolveOrder", Payload: `{}`, CreatedAt: past}}), nil)
+		is(t, store.Sagas().Dispatch.ScheduleRetry(ctx, "s-1:0", 1, later), nil)
+		is(t, store.Sagas().Deadlines.Insert(ctx, SagaDeadline{ID: "d-1", SagaType: "orders", SagaID: "s-1",
+			Name: "timeout", DueAt: past, Status: DeadlineScheduled, ClaimedBy: "elsewhere", ClaimedUntil: later}), nil)
+		tm := scaled()
+		tm.sagaGaugesSample = 5 * ms
+		settings := consumerSettings()
+		settings.deadlinePoll = 5 * ms
+		app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), OutboxEnabled(false),
+			withEventSettings(settings), withTimings(tm), Telemetry(i))
+		for _, name := range []string{"orders", "billing"} {
+			is(t, HandleSaga[sagaState](app, name, func(d *SagaDefinition[sagaState]) {
+				d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+					func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+			}), nil)
+		}
+		is(t, app.Start(ctx), nil)
+		return app, store
+	}
+
+	t.Run("asks", func(t *testing.T) {
+		app, store := start(t, &sagaCountingRecorder{counts: true})
+		waitUntil(t, "the saga gauges", func() bool {
+			g := app.gauges()
+			return g.SagasSampled && g.DeadlinesDue["timeout"] == 1
+		})
+		g := app.gauges()
+		is(t, reflect.DeepEqual(g.SagasActive, map[string]int64{"orders": 2, "billing": 0}), true)
+		is(t, g.SagaDispatchPending, 1)
+		is(t, reflect.DeepEqual(g.DeadlinesDue, map[string]int64{"timeout": 1}), true)
+
+		ctx := context.Background()
+		is(t, store.Sagas().Deadlines.Cancel(ctx, "s-1", "d-1", time.Now()), nil)
+		is(t, store.Sagas().Dispatch.MarkDispatched(ctx, "s-1:0", time.Now()), nil)
+		doc, err := store.Sagas().Sagas.FindByID(ctx, "s-2")
+		is(t, err, nil)
+		ended := *doc
+		ended.Ended, ended.EndedAt, ended.Version = true, time.Now(), doc.Version+1
+		ok, err := store.Sagas().Sagas.Update(ctx, ended, doc.Version)
+		is(t, ok && err == nil, true)
+		waitUntil(t, "the gauges after the changes", func() bool {
+			g := app.gauges()
+			return g.SagasActive["orders"] == 1 && g.SagaDispatchPending == 0 && len(g.DeadlinesDue) == 1 &&
+				g.DeadlinesDue["timeout"] == 0
+		})
+	})
+
+	for name, i := range map[string]Instrumentation{
+		"tracing only": &recorder{},
+		"declines":     &sagaCountingRecorder{counts: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, store := start(t, i)
+			waitUntil(t, "five scheduler polls", func() bool { return store.claims.Load() >= 5 })
+			time.Sleep(20 * ms) // several sample intervals
+			is(t, store.counts.Load(), 0)
+			g := app.gauges()
+			is(t, g.SagasSampled, false)
+			is(t, g.SagasActive == nil && g.DeadlinesDue == nil, true)
+		})
+	}
 }

@@ -259,8 +259,8 @@ func (r *sagaRelay) dispatchEvent(ctx context.Context, entry SagaDispatch) bool 
 	return true
 }
 
-// invalidEvent gives up an event the outbox refuses. The saga's later entries still go on; an
-// event's failure has no notice.
+// invalidEvent gives up an event the outbox refuses, and counts it under the event's type with the
+// reason INVALID. The saga's later entries still go on; an event's failure has no notice.
 func (r *sagaRelay) invalidEvent(ctx context.Context, entry SagaDispatch, cause error) bool {
 	now := r.app.now()
 	if err := r.app.cfg.store.Sagas().Dispatch.MarkFailed(ctx, entry.ID, DispatchFailure{
@@ -269,6 +269,7 @@ func (r *sagaRelay) invalidEvent(ctx context.Context, entry SagaDispatch, cause 
 		return false
 	}
 	_ = r.app.cfg.store.Sagas().Dispatch.ClearNotice(ctx, entry.ID)
+	r.app.tel.sagaCommandFailure(entry.Type, FailureInvalid)
 	r.app.log.Error("a saga event cannot be published and was given up as INVALID",
 		"saga", entry.SagaID, "entry", entry.ID, "type", entry.Type, "error", cause)
 	return true

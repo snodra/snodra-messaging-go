@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/snodra/snodra-messaging-go/internal/traceparent"
@@ -159,19 +161,41 @@ const (
 	sagaDuplicate
 )
 
+// sagaApplied is what one committed handling did: its kind, and the instances it started and
+// ended (for the telemetry).
+type sagaApplied struct {
+	kind           sagaKind
+	started, ended int
+}
+
 // deliver runs one saga type with the conflict and handler retries, parking the event when it
 // cannot be applied. Conflicts are the transient kind a wait can resolve; a handler failure gets
-// two quick attempts and is then parked.
+// two quick attempts and is then parked. The telemetry hears of every lost attempt, and of the
+// handling once it committed.
 func (r *sagaRuntime) deliver(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte) (sagaKind, error) {
 	settings := r.app.cfg.events
+	tel := r.app.tel
 	made, conflicts, failures := 0, 0, 0
 	for {
 		made++
-		kind, err := r.applyOnce(ctx, typ, msg, payload)
+		applied, err := r.applyOnce(ctx, typ, msg, payload)
 		if err == nil {
-			return kind, nil
+			switch applied.kind {
+			case sagaHandled:
+				for range applied.started {
+					tel.sagaStarted(typ.name)
+				}
+				for range applied.ended {
+					tel.sagaEnded(typ.name)
+				}
+				tel.sagaEvent(typ.name, sagaEventHandled)
+			case sagaNoMatch:
+				tel.sagaEvent(typ.name, sagaEventNoMatch)
+			}
+			return applied.kind, nil
 		}
 		if errors.Is(err, ErrConflict) {
+			tel.sagaEvent(typ.name, sagaEventConflict)
 			conflicts++
 			if made >= settings.sagaAttempts {
 				return r.park(ctx, typ, msg, payload, err, made)
@@ -198,7 +222,18 @@ func (r *sagaRuntime) deliver(ctx context.Context, typ *sagaTypeRuntime, msg sag
 // applyOnce is one transaction: the marker, every matching instance, their state, dispatch and
 // deadline changes. A marker recorded even when nothing matched keeps a redelivery from applying
 // the event later, as the references do.
-func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte) (kind sagaKind, err error) {
+func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte) (sagaApplied, error) {
+	var started, ended int
+	kind, err := r.applyTx(ctx, typ, msg, payload, &started, &ended)
+	if err != nil || kind != sagaHandled {
+		return sagaApplied{kind: kind}, err
+	}
+	return sagaApplied{kind: kind, started: started, ended: ended}, nil
+}
+
+// applyTx is applyOnce's transaction; it adds the instances it starts and ends to started and
+// ended.
+func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte, started, ended *int) (kind sagaKind, err error) {
 	store := r.app.cfg.store
 	if store == nil {
 		return sagaNoMatch, errors.New("snodra: sagas need a message store")
@@ -291,9 +326,13 @@ func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg s
 	planned := 0
 	for _, doc := range matched {
 		selected := selectedHandlers(handlers, handledBy[doc.ID])
-		if err := r.runInstance(txctx, typ, doc, nil, selected, event, msg, now); err != nil {
+		end, err := r.runInstance(txctx, typ, doc, nil, selected, event, msg, now)
+		if err != nil {
 			_ = tx.Rollback(txctx)
 			return sagaNoMatch, err
+		}
+		if end {
+			*ended++
 		}
 		planned++
 	}
@@ -308,10 +347,15 @@ func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg s
 			continue
 		}
 		own := handlersFor(handlers, handler.keyName, value, event)
-		if err := r.runInstance(txctx, typ, nil, &sagaStart{key: handler.keyName, value: value, keyless: true},
-			own, event, msg, now); err != nil {
+		end, err := r.runInstance(txctx, typ, nil, &sagaStart{key: handler.keyName, value: value, keyless: true},
+			own, event, msg, now)
+		if err != nil {
 			_ = tx.Rollback(txctx)
 			return sagaNoMatch, err
+		}
+		*started++
+		if end {
+			*ended++
 		}
 		planned++
 	}
@@ -325,10 +369,15 @@ func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg s
 				continue
 			}
 			own := handlersFor(handlers, handler.keyName, value, event)
-			if err := r.runInstance(txctx, typ, nil, &sagaStart{key: handler.keyName, value: value},
-				own, event, msg, now); err != nil {
+			end, err := r.runInstance(txctx, typ, nil, &sagaStart{key: handler.keyName, value: value},
+				own, event, msg, now)
+			if err != nil {
 				_ = tx.Rollback(txctx)
 				return sagaNoMatch, err
+			}
+			*started++
+			if end {
+				*ended++
 			}
 			planned++
 			break
@@ -377,19 +426,19 @@ func handlersFor(handlers []*sagaEventHandler, key, value string, event any) []*
 }
 
 // runInstance runs selected handlers on one instance (a new one when doc is nil), then writes its
-// state, its dispatch entries and its deadline changes in ctx's transaction.
+// state, its dispatch entries and its deadline changes in ctx's transaction. ended is true when
+// the handling ended the instance.
 func (r *sagaRuntime) runInstance(ctx context.Context, typ *sagaTypeRuntime, doc *Saga, start *sagaStart,
-	handlers []*sagaEventHandler, event any, msg sagaMessage, now time.Time) error {
+	handlers []*sagaEventHandler, event any, msg sagaMessage, now time.Time) (ended bool, err error) {
 	var state any
 	version := int64(0)
 	associations := []SagaAssociation{}
 	created := now
 	startKey := ""
 	if doc != nil {
-		var err error
 		state, err = typ.decodeState(doc.State)
 		if err != nil {
-			return fmt.Errorf("decode the state of saga %s: %w", doc.ID, err)
+			return false, fmt.Errorf("decode the state of saga %s: %w", doc.ID, err)
 		}
 		version = doc.Version + 1
 		associations = append(associations, doc.Associations...)
@@ -420,7 +469,7 @@ func (r *sagaRuntime) runInstance(ctx context.Context, typ *sagaTypeRuntime, doc
 		if err := callSagaHandler("event", msg.typeName, func() error {
 			return handler.invoke(handlerCtx, saga, state, event)
 		}); err != nil {
-			return err
+			return false, err
 		}
 		if handler.end {
 			saga.end = true
@@ -431,7 +480,7 @@ func (r *sagaRuntime) runInstance(ctx context.Context, typ *sagaTypeRuntime, doc
 	}
 	encoded, err := typ.encodeState(state)
 	if err != nil {
-		return fmt.Errorf("encode the state of saga %s: %w", id, err)
+		return false, fmt.Errorf("encode the state of saga %s: %w", id, err)
 	}
 	keptStart := ""
 	if startKey != "" {
@@ -453,42 +502,42 @@ func (r *sagaRuntime) runInstance(ctx context.Context, typ *sagaTypeRuntime, doc
 	store := r.app.cfg.store
 	if doc == nil {
 		if err := store.Sagas().Sagas.Insert(ctx, *next); err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		if ok, err := store.Sagas().Sagas.Update(ctx, *next, doc.Version); err != nil {
-			return err
+			return false, err
 		} else if !ok {
-			return fmt.Errorf("%w: saga %s changed while handling", ErrConflict, id)
+			return false, fmt.Errorf("%w: saga %s changed while handling", ErrConflict, id)
 		}
 	}
 	for _, op := range saga.deadlineOps {
 		switch {
 		case op.schedule != nil:
 			if err := store.Sagas().Deadlines.Insert(ctx, *op.schedule); err != nil {
-				return err
+				return false, err
 			}
 		case op.cancelID != "":
 			if err := store.Sagas().Deadlines.Cancel(ctx, id, op.cancelID, now); err != nil {
-				return err
+				return false, err
 			}
 		case op.cancelName != "":
 			if err := store.Sagas().Deadlines.CancelByName(ctx, id, op.cancelName, now); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	if len(saga.entries) > 0 {
 		if err := store.Sagas().Dispatch.Record(ctx, saga.entries); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if saga.end {
 		if err := store.Sagas().Deadlines.CancelAll(ctx, id, now); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return saga.end, nil
 }
 
 // callSagaHandler runs one handler, turning a panic into an error so the event is retried and
@@ -554,6 +603,7 @@ func (r *sagaRuntime) park(ctx context.Context, typ *sagaTypeRuntime, msg sagaMe
 		_ = tx.Rollback(txctx)
 		return sagaNoMatch, err
 	}
+	r.app.tel.sagaEvent(typ.name, sagaEventParked)
 	r.app.log.Error("a saga event could not be applied and was parked",
 		"saga", typ.name, "event", msg.id, "type", msg.typeName, "attempts", attempts, "error", cause)
 	return sagaHandled, nil
@@ -579,4 +629,90 @@ func validTraceparent(headers map[string]string) string {
 		return tp
 	}
 	return ""
+}
+
+// sagaCount is the sagas' last count in the message store, read by the gauges: the live instances
+// per saga type and the pending dispatch entries (the saga gauges sampler), and the overdue
+// deadlines per name (the deadline scheduler, after each poll). Each map is replaced whole, never
+// changed once stored.
+type sagaCount struct {
+	sampled atomic.Bool // active and pending were counted once at least
+	active  atomic.Pointer[map[string]int64]
+	pending atomic.Int64
+	due     atomic.Pointer[map[string]int64]
+}
+
+// gauges writes the last count into g; nothing before the first one.
+func (c *sagaCount) gauges(g *Gauges) {
+	if c.sampled.Load() {
+		g.SagasSampled = true
+		if active := c.active.Load(); active != nil {
+			g.SagasActive = *active
+		}
+		g.SagaDispatchPending = c.pending.Load()
+	}
+	if due := c.due.Load(); due != nil {
+		g.DeadlinesDue = *due
+	}
+}
+
+// withSeen is counts with every key of seen that it lacks at 0, and adds counts' keys to seen: a
+// saga type or deadline name counted once keeps its gauge, at 0 when it has nothing any more.
+func withSeen(counts map[string]int64, seen map[string]struct{}) map[string]int64 {
+	out := make(map[string]int64, len(seen)+len(counts))
+	for key := range seen {
+		out[key] = 0
+	}
+	maps.Copy(out, counts)
+	for key := range counts {
+		seen[key] = struct{}{}
+	}
+	return out
+}
+
+// sagaGaugesSampler counts the live saga instances per type and the pending dispatch entries in
+// the message store, at once and then every sagaGaugesSample, for the saga gauges. It runs only in
+// an instance with saga types, for an Instrumentation that asked for the count. A failed count is
+// logged and keeps the last values.
+func (a *App) sagaGaugesSampler(ctx context.Context) error {
+	interval := max(a.cfg.timings.sagaGaugesSample, time.Millisecond)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	// The saga types of this service have their gauge from the first count, at 0 when they have
+	// no live instance.
+	seen := map[string]struct{}{}
+	for _, typ := range a.sagaTypes {
+		seen[typ.name] = struct{}{}
+	}
+	for {
+		a.sampleSagaGauges(ctx, seen)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// sampleSagaGauges is one count of the live instances and the pending dispatch entries.
+func (a *App) sampleSagaGauges(ctx context.Context, seen map[string]struct{}) {
+	sagas := a.cfg.store.Sagas()
+	live, err := sagas.Sagas.CountLiveByType(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn("counting the live sagas failed, keeping the last values", "error", err)
+		}
+		return
+	}
+	active := withSeen(live, seen)
+	a.sagaCount.active.Store(&active)
+	pending, err := sagas.Dispatch.Pending(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn("counting the pending saga dispatch entries failed, keeping the last value", "error", err)
+		}
+		return
+	}
+	a.sagaCount.pending.Store(pending)
+	a.sagaCount.sampled.Store(true)
 }

@@ -493,3 +493,122 @@ func TestTheInstrumentationAsksForTheOutboxCount(t *testing.T) {
 	is(t, ok, true)
 	is(t, c.CountsOutbox(), true)
 }
+
+// The saga, deadline and external-call instruments: names, units, descriptions, attribute keys
+// and values. The counters have no description; a counter series starts with its first count.
+func TestSagaInstrumentsHaveTheDocumentedNamesAndAttributes(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	got := collect(t, reader)
+	for _, name := range []string{"snodra.sagas.started", "snodra.sagas.ended", "snodra.saga.events",
+		"snodra.deadlines.fired", "snodra.external.calls", "snodra.saga.command.failures"} {
+		if m, ok := got[name]; ok && len(attributeSets(m)) > 0 {
+			t.Fatalf("%s has a series before its first count", name)
+		}
+	}
+	i.SagaStarted("orders")
+	i.SagaStarted("orders")
+	i.SagaEnded("orders")
+	for _, outcome := range []string{"handled", "handled", "no_match", "conflict", "parked"} {
+		i.SagaEvent("orders", outcome)
+	}
+	i.DeadlineFired("timeout")
+	for _, outcome := range []string{"succeeded", "replayed", "failed", "retryable", "unknown", "unknown"} {
+		i.ExternalCall("orders.Charge", outcome)
+	}
+	i.SagaCommandFailure("orders.ResolveOrder", "DENIED")
+	i.SagaCommandFailure("orders.OrderShipped", "INVALID")
+	i.ObserveGauges(func() snodra.Gauges {
+		return snodra.Gauges{
+			SagasSampled:        true,
+			SagasActive:         map[string]int64{"orders": 2, "billing": 0},
+			SagaDispatchPending: 3,
+			DeadlinesDue:        map[string]int64{"timeout": 1, "reminder": 0},
+		}
+	})
+	got = collect(t, reader)
+
+	for name, want := range map[string]struct{ unit, keys, description string }{
+		"snodra.sagas.started":         {"", "type", ""},
+		"snodra.sagas.ended":           {"", "type", ""},
+		"snodra.saga.events":           {"", "outcome,type", ""},
+		"snodra.deadlines.fired":       {"", "name", ""},
+		"snodra.external.calls":        {"", "handler,outcome", ""},
+		"snodra.saga.command.failures": {"", "reason,type", ""},
+		"snodra.sagas.active":          {"", "type", "Live (not ended) saga instances"},
+		"snodra.saga.dispatch.pending": {"", "", "Commands and events saga handlers recorded that the relay has not dispatched yet (and not given up on)"},
+		"snodra.deadlines.due":         {"", "name", "Scheduled deadlines past their due time"},
+	} {
+		m, ok := got[name]
+		if !ok {
+			t.Fatalf("no instrument %s", name)
+		}
+		is(t, m.Unit, want.unit)
+		is(t, m.Description, want.description)
+		is(t, keys(t, attributeSets(m)), want.keys)
+	}
+
+	started := sumPoints(t, got["snodra.sagas.started"])
+	is(t, len(started), 1)
+	is(t, started[distinct("type", "orders")], 2)
+	is(t, sumPoints(t, got["snodra.sagas.ended"])[distinct("type", "orders")], 1)
+	events := sumPoints(t, got["snodra.saga.events"])
+	is(t, len(events), 4)
+	is(t, events[distinct("type", "orders", "outcome", "handled")], 2)
+	for _, outcome := range []string{"no_match", "conflict", "parked"} {
+		is(t, events[distinct("type", "orders", "outcome", outcome)], 1)
+	}
+	is(t, sumPoints(t, got["snodra.deadlines.fired"])[distinct("name", "timeout")], 1)
+	calls := sumPoints(t, got["snodra.external.calls"])
+	is(t, len(calls), 5)
+	for _, outcome := range []string{"succeeded", "replayed", "failed", "retryable"} {
+		is(t, calls[distinct("handler", "orders.Charge", "outcome", outcome)], 1)
+	}
+	is(t, calls[distinct("handler", "orders.Charge", "outcome", "unknown")], 2)
+	failures := sumPoints(t, got["snodra.saga.command.failures"])
+	is(t, len(failures), 2)
+	is(t, failures[distinct("type", "orders.ResolveOrder", "reason", "DENIED")], 1)
+	is(t, failures[distinct("type", "orders.OrderShipped", "reason", "INVALID")], 1)
+
+	active := gaugePoints(t, got["snodra.sagas.active"])
+	is(t, len(active), 2)
+	is(t, active[distinct("type", "orders")], 2)
+	is(t, active[distinct("type", "billing")], 0)
+	pending := gaugePoints(t, got["snodra.saga.dispatch.pending"])
+	is(t, len(pending), 1)
+	is(t, pending[distinct()], 3)
+	due := gaugePoints(t, got["snodra.deadlines.due"])
+	is(t, len(due), 2)
+	is(t, due[distinct("name", "timeout")], 1)
+	is(t, due[distinct("name", "reminder")], 0)
+}
+
+// The saga gauges exist once the sampler counted the store, the deadline gauge once a poll
+// counted the overdue deadlines; a service without sagas exports none of them.
+func TestTheSagaGaugesAppearWithTheFirstCount(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	var g snodra.Gauges
+	i.ObserveGauges(func() snodra.Gauges { return g })
+	got := collect(t, reader)
+	for _, name := range []string{"snodra.sagas.active", "snodra.saga.dispatch.pending", "snodra.deadlines.due"} {
+		if m, ok := got[name]; ok && len(attributeSets(m)) > 0 {
+			t.Fatalf("%s exported before the first count", name)
+		}
+	}
+	g = snodra.Gauges{SagasSampled: true, SagasActive: map[string]int64{"orders": 0}, DeadlinesDue: map[string]int64{}}
+	got = collect(t, reader)
+	is(t, gaugePoints(t, got["snodra.saga.dispatch.pending"])[distinct()], 0)
+	is(t, gaugePoints(t, got["snodra.sagas.active"])[distinct("type", "orders")], 0)
+	if m, ok := got["snodra.deadlines.due"]; ok && len(attributeSets(m)) > 0 {
+		t.Fatal("a deadline series without a name that was ever due")
+	}
+}
+
+// The library counts the saga gauges in the store only for an instrumentation that asks: this
+// one does.
+func TestTheInstrumentationAsksForTheSagaCount(t *testing.T) {
+	c, ok := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider())).(snodra.SagaCounter)
+	is(t, ok, true)
+	is(t, c.CountsSagas(), true)
+}

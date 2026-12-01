@@ -15,8 +15,9 @@ import (
 
 // Instrumentation is where the library reports what it does: request timings, token fetches,
 // certificate rotations, credential refreshes, the outbox relay's sends, the records its event
-// processors consume and their handling times, the gauges and the handling of a request, for
-// metrics and traces. The default is [NopInstrumentation]; the observability module of this repository
+// processors consume and their handling times, the sagas' work (instances started and ended,
+// event handlings, fired deadlines, failure notices nobody handled), the idempotent handlers'
+// calls, the gauges and the handling of a request, for metrics and traces. The default is [NopInstrumentation]; the observability module of this repository
 // implements it on OpenTelemetry (see [Telemetry]).
 //
 // Every method runs on a hot path of the library: an implementation must return quickly and
@@ -76,6 +77,34 @@ type Instrumentation interface {
 	// transaction, marker and handlers), whether the handlers ran, failed or found the marker;
 	// eventType is a type the processor handles.
 	EventHandled(processor, eventType string, took time.Duration)
+	// SagaStarted records a saga instance of sagaType that an event created, once its handling
+	// committed.
+	SagaStarted(sagaType string)
+	// SagaEnded records a saga instance of sagaType that an event or a deadline ended, once its
+	// handling committed.
+	SagaEnded(sagaType string)
+	// SagaEvent records one handling of an event by a saga type: outcome is "handled" (it was
+	// applied to an instance, or started one), "no_match" (no live instance matched and it starts
+	// none), "conflict" (an attempt lost a race for an instance or its marker and is retried; one
+	// per lost attempt) or "parked" (its attempts failed and it was parked). A duplicate records
+	// nothing.
+	SagaEvent(sagaType, outcome string)
+	// DeadlineFired records a deadline of a saga whose handler ran, once its firing committed;
+	// name is the deadline's name.
+	DeadlineFired(name string)
+	// ExternalCall records how one call of an idempotent handler ended; handler is the handled
+	// message's type. outcome is "succeeded" (the body ran and its success was recorded),
+	// "replayed" (the stored reply of an earlier success was returned), "failed" (the body failed
+	// for good, or a stored failure was returned), "retryable" (the body asked for a later
+	// attempt, another call of the key is in flight, or a de-duplicating partner's success could
+	// not be recorded) or "unknown" (the external system may or may not have acted).
+	ExternalCall(handler, outcome string)
+	// SagaCommandFailure records a SagaCommandFailed nothing in this service handled (no saga
+	// took it and no ordinary handler handles it, or its delivery was given up), commandType the
+	// failed command's type and reason the stored reason ("NO_HANDLER", "DENIED", "INVALID",
+	// "FAILED", "UNKNOWN_OUTCOME" or "EXHAUSTED"); also a saga's event the outbox refused, under
+	// the event's type with the reason "INVALID".
+	SagaCommandFailure(commandType, reason string)
 }
 
 // A GaugesStopper is an Instrumentation that wants to know when the gauges it was given by
@@ -94,10 +123,20 @@ type OutboxCounter interface {
 	CountsOutbox() bool
 }
 
+// A SagaCounter is an Instrumentation that says whether it wants the saga gauges ([Gauges].
+// SagasActive, SagaDispatchPending and DeadlinesDue). Counting them costs an instance that runs
+// sagas two store queries every 15 s and one after each poll of its deadline scheduler (every
+// second by default), so the library counts only for an Instrumentation that implements this and
+// answers true; one that does not (a tracing-only one, for example) is never counted for, and its
+// SagasSampled stays false and DeadlinesDue nil. CountsSagas is asked once, when the App is built.
+type SagaCounter interface {
+	CountsSagas() bool
+}
+
 // Gauges are the library's gauges at one moment. The outbox and processor values are sampled in
 // the background (the outbox by the relay after a poll, the processors from the status the
 // instance reports), at most every few seconds, so reading them never waits for a store.
-// Processors and the maps in it are shared: an implementation only reads them.
+// Processors, the maps in it and the saga maps are shared: an implementation only reads them.
 type Gauges struct {
 	// HandlersInFlight is the requests from the hubs whose handler runs now (or waits for a
 	// handler slot).
@@ -116,6 +155,21 @@ type Gauges struct {
 	OutboxOldestAge time.Duration
 	// Processors has one entry per event processor this instance started.
 	Processors []ProcessorGauges
+	// SagasSampled is true once this instance has counted its sagas in the message store (only
+	// with saga types, for a [SagaCounter] asking for it); until then SagasActive and
+	// SagaDispatchPending mean nothing.
+	SagasSampled bool
+	// SagasActive is the live (not ended) saga instances per saga type, held by any instance, at
+	// the last count (every 15 s). Every saga type registered here is in it, and a type counted
+	// once stays in it, at 0 when it has no live instance any more.
+	SagasActive map[string]int64
+	// SagaDispatchPending is the commands and events saga handlers recorded that the relay has not
+	// dispatched yet (and not given up on), at the last count.
+	SagaDispatchPending int64
+	// DeadlinesDue is the scheduled deadlines past their due time per deadline name, as counted
+	// after the deadline scheduler's last poll; nil before the first count. A name counted once
+	// stays in it, at 0 when none of its deadlines is overdue any more.
+	DeadlinesDue map[string]int64
 }
 
 // ProcessorGauges are one event processor's gauges, from the status the instance reports to the
@@ -161,6 +215,12 @@ func (NopInstrumentation) Inject(context.Context, map[string]string)  {}
 func (NopInstrumentation) OutboxPublished(string)                     {}
 func (NopInstrumentation) EventConsumed(string, string, string)       {}
 func (NopInstrumentation) EventHandled(string, string, time.Duration) {}
+func (NopInstrumentation) SagaStarted(string)                         {}
+func (NopInstrumentation) SagaEnded(string)                           {}
+func (NopInstrumentation) SagaEvent(string, string)                   {}
+func (NopInstrumentation) DeadlineFired(string)                       {}
+func (NopInstrumentation) ExternalCall(string, string)                {}
+func (NopInstrumentation) SagaCommandFailure(string, string)          {}
 
 // Telemetry reports what the library does to i, for example the one of the observability module of this
 // repository. See [Instrumentation]. A nil i is the default, [NopInstrumentation].
@@ -178,8 +238,10 @@ type telemetry struct {
 	i      Instrumentation // nil: nothing is reported
 	log    *slog.Logger
 	logged atomic.Bool
-	// countsOutbox: i is an OutboxCounter that asked for the outbox count.
+	// countsOutbox: i is an OutboxCounter that asked for the outbox count; countsSagas: i is a
+	// SagaCounter that asked for the saga gauges.
 	countsOutbox bool
+	countsSagas  bool
 
 	gmu          sync.Mutex // orders ObserveGauges and StopObservingGauges
 	gaugesObsd   bool       // ObserveGauges was called
@@ -198,11 +260,20 @@ func newTelemetry(i Instrumentation, log *slog.Logger) *telemetry {
 			t.countsOutbox = c.CountsOutbox()
 		}()
 	}
+	if c, ok := i.(SagaCounter); ok {
+		func() {
+			defer t.guard("CountsSagas")
+			t.countsSagas = c.CountsSagas()
+		}()
+	}
 	return t
 }
 
 // wantsOutboxCount is true when the implementation asked for the outbox gauges.
 func (t *telemetry) wantsOutboxCount() bool { return t.enabled() && t.countsOutbox }
+
+// wantsSagaCount is true when the implementation asked for the saga gauges.
+func (t *telemetry) wantsSagaCount() bool { return t.enabled() && t.countsSagas }
 
 // enabled is true when an implementation is configured.
 func (t *telemetry) enabled() bool { return t != nil && t.i != nil }
@@ -397,6 +468,68 @@ func (t *telemetry) eventHandled(processor, eventType string, started time.Time)
 	}
 	defer t.guard("EventHandled")
 	t.i.EventHandled(processor, eventType, time.Since(started))
+}
+
+// The outcomes of a saga's event handling (SagaEvent) and of an idempotent call (ExternalCall).
+const (
+	sagaEventHandled  = "handled"
+	sagaEventNoMatch  = "no_match"
+	sagaEventConflict = "conflict"
+	sagaEventParked   = "parked"
+	externalSucceeded = "succeeded"
+	externalReplayed  = "replayed"
+	externalFailed    = "failed"
+	externalRetryable = "retryable"
+	externalUnknown   = "unknown"
+)
+
+func (t *telemetry) sagaStarted(sagaType string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("SagaStarted")
+	t.i.SagaStarted(sagaType)
+}
+
+func (t *telemetry) sagaEnded(sagaType string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("SagaEnded")
+	t.i.SagaEnded(sagaType)
+}
+
+func (t *telemetry) sagaEvent(sagaType, outcome string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("SagaEvent")
+	t.i.SagaEvent(sagaType, outcome)
+}
+
+func (t *telemetry) deadlineFired(name string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("DeadlineFired")
+	t.i.DeadlineFired(name)
+}
+
+func (t *telemetry) externalCall(handler, outcome string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("ExternalCall")
+	t.i.ExternalCall(handler, outcome)
+}
+
+// sagaCommandFailure records a failure notice nothing handled (or an event the outbox refused).
+func (t *telemetry) sagaCommandFailure(commandType string, reason FailureReason) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("SagaCommandFailure")
+	t.i.SagaCommandFailure(commandType, string(reason))
 }
 
 // refusedOrCancelled is true for an error that records no call: the caller's own cancellation,

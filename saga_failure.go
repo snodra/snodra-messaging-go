@@ -53,7 +53,8 @@ func (SagaCommandFailed) MessageType() string { return commandFailedTypeName }
 
 // deliverNotice delivers the pending failure notice of a claimed dispatch entry, or clears the
 // claim when the entry has none. A notice that cannot be delivered is retried with the command's
-// backoff and attempts; after the last attempt it is logged and dropped.
+// backoff and attempts; after the last attempt it is logged and dropped. A notice nothing handled
+// (no saga took it, no ordinary handler handles it) and one dropped are counted.
 func (r *sagaRelay) deliverNotice(ctx context.Context, entry SagaDispatch) {
 	if entry.Kind != DispatchCommand || entry.FailureReason == "" || !entry.NoticePending {
 		_ = r.app.cfg.store.Sagas().Dispatch.ClearNotice(ctx, entry.ID)
@@ -81,6 +82,7 @@ func (r *sagaRelay) deliverNotice(ctx context.Context, entry SagaDispatch) {
 		if attempts >= app.cfg.events.sagaDispatchTries {
 			app.log.Error("gave up delivering a saga command failure notice", "saga", entry.SagaID,
 				"entry", entry.ID, "attempts", attempts, "error", err)
+			app.tel.sagaCommandFailure(entry.Type, entry.FailureReason)
 			_ = app.cfg.store.Sagas().Dispatch.ClearNotice(ctx, entry.ID)
 			return
 		}
@@ -91,6 +93,7 @@ func (r *sagaRelay) deliverNotice(ctx context.Context, entry SagaDispatch) {
 		return
 	}
 	if outcome == localNoInterest || outcome == localUnclaimed {
+		app.tel.sagaCommandFailure(entry.Type, entry.FailureReason)
 		app.log.Error("a saga command failure notice reached no handler", "type", commandFailedTypeName,
 			"message", messageID)
 	}

@@ -107,6 +107,9 @@ type App struct {
 	// last sample, for the gauges (only with an Instrumentation).
 	outboxCount     outboxCount
 	processorGauges atomic.Pointer[[]ProcessorGauges]
+	// sagaCount is the sagas' last count in the store, for the saga gauges (only for a
+	// SagaCounter asking for them).
+	sagaCount sagaCount
 
 	drainMu    sync.Mutex
 	drainUntil time.Time // when the shutdown's handler drain ends; zero before it
@@ -484,6 +487,9 @@ func (a *App) startBackground() {
 				scheduler.run(ctx)
 				return nil
 			})
+			if a.tel.wantsSagaCount() {
+				a.background("the saga gauges sampler", a.sagaGaugesSampler)
+			}
 		}
 		if settings.consumerEnabled {
 			for _, processor := range a.processors {
@@ -583,6 +589,7 @@ func (a *App) gauges() Gauges {
 	if processors := a.processorGauges.Load(); processors != nil {
 		g.Processors = *processors
 	}
+	a.sagaCount.gauges(&g)
 	return g
 }
 

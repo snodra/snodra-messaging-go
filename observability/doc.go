@@ -56,6 +56,31 @@
 //     with several metric readers only the one that collects first sees that 0.
 //   - snodra.dead.letters (gauge; processor): the processor's dead letters as last counted (mode
 //     collection; 0 in the other modes).
+//   - snodra.sagas.started, snodra.sagas.ended (counters; type): saga instances an event started,
+//     and that an event or a deadline ended, per saga type, once the handling committed.
+//   - snodra.saga.events (counter; type, outcome): each handling of an event by a saga type:
+//     handled, no_match (no live instance matched and it starts none), conflict (one per attempt
+//     that lost a race and is retried) or parked. A duplicate counts nothing.
+//   - snodra.deadlines.fired (counter; name): deadlines whose handler ran, per deadline name.
+//   - snodra.external.calls (counter; handler, outcome): calls of an idempotent handler, handler
+//     the handled message's type: succeeded, replayed (a stored success returned), failed (for
+//     good, or a stored failure returned), retryable or unknown.
+//   - snodra.saga.command.failures (counter; type, reason): SagaCommandFailed notices nothing in
+//     the service handled (or whose delivery was given up), type the failed command's and reason
+//     its stored reason (NO_HANDLER, DENIED, INVALID, FAILED, UNKNOWN_OUTCOME, EXHAUSTED); also a
+//     saga's event the outbox refused, with reason INVALID.
+//   - snodra.sagas.active (gauge; type): live (not ended) saga instances per saga type, held by any
+//     instance, counted every 15 s; every saga type of the service reads, 0 when it has none.
+//   - snodra.saga.dispatch.pending (gauge): commands and events saga handlers recorded that the
+//     relay has not dispatched yet (and not given up on), counted every 15 s.
+//   - snodra.deadlines.due (gauge; name): scheduled deadlines past their due time per name,
+//     counted after every poll of the deadline scheduler; a name once overdue reads 0 when none is.
+//
+// The counters of the sagas have no description, and their series start with their first count.
+// The saga gauges exist only in an instance with sagas, from its first count. The
+// instrumentation asks for that count (it is a snodra.SagaCounter): the instance then runs two
+// store queries every 15 s and one after every deadline poll (every second by default); an
+// Instrumentation that does not ask is never counted for.
 //
 // The processor gauges are sampled every 5 s from the status the instance reports to the hubs,
 // so an export never waits for a store or a subscription.

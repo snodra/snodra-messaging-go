@@ -38,6 +38,15 @@ const (
 	processorState       = "snodra.processor.state"
 	processorLag         = "snodra.processor.lag"
 	deadLetters          = "snodra.dead.letters"
+	sagasStarted         = "snodra.sagas.started"
+	sagasEnded           = "snodra.sagas.ended"
+	sagaEvents           = "snodra.saga.events"
+	sagasActive          = "snodra.sagas.active"
+	sagaDispatchPending  = "snodra.saga.dispatch.pending"
+	sagaCommandFailures  = "snodra.saga.command.failures"
+	deadlinesFired       = "snodra.deadlines.fired"
+	deadlinesDue         = "snodra.deadlines.due"
+	externalCalls        = "snodra.external.calls"
 )
 
 // processorStates are the values of the state attribute of snodra.processor.state.
@@ -91,6 +100,12 @@ type instrumentation struct {
 	published metric.Int64Counter
 	consumed  metric.Int64Counter
 	handled   metric.Float64Histogram
+	started   metric.Int64Counter
+	ended     metric.Int64Counter
+	sagaEvts  metric.Int64Counter
+	fired     metric.Int64Counter
+	calls     metric.Int64Counter
+	failures  metric.Int64Counter
 
 	outboxZeroed atomic.Bool // both outcomes of snodra.outbox.published exist, at 0 or more
 
@@ -113,7 +128,8 @@ type lagKey struct{ processor, segment string }
 //
 // The hub-client counter series exist at 0 from the start, and both outcomes of
 // snodra.outbox.published from the relay's first count of the outbox, so a rate or increase sees
-// the first event. A snodra.events.consumed series starts with its first record.
+// the first event. A snodra.events.consumed series starts with its first record, a saga counter's
+// series with its first count.
 func New(opts ...Option) snodra.Instrumentation {
 	var o options
 	for _, opt := range opts {
@@ -152,6 +168,13 @@ func New(opts ...Option) snodra.Instrumentation {
 		metric.WithUnit("s"),
 		metric.WithExplicitBucketBoundaries(durationBoundaries...),
 		metric.WithDescription("Stage-1 handling time of a consumed record"))
+	// The saga counters have no description.
+	i.started, _ = i.meter.Int64Counter(sagasStarted)
+	i.ended, _ = i.meter.Int64Counter(sagasEnded)
+	i.sagaEvts, _ = i.meter.Int64Counter(sagaEvents)
+	i.fired, _ = i.meter.Int64Counter(deadlinesFired)
+	i.calls, _ = i.meter.Int64Counter(externalCalls)
+	i.failures, _ = i.meter.Int64Counter(sagaCommandFailures)
 	ctx := context.Background()
 	for _, result := range []string{"ok", "http_error", "oauth_error", "io_error", "bad_response"} {
 		i.tokens.Add(ctx, 0, metric.WithAttributeSet(attribute.NewSet(attribute.String("result", result))))
@@ -212,9 +235,40 @@ func (i *instrumentation) EventHandled(processor, eventType string, took time.Du
 		attribute.String("type", eventType))))
 }
 
+func (i *instrumentation) SagaStarted(sagaType string) {
+	i.started.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(attribute.String("type", sagaType))))
+}
+
+func (i *instrumentation) SagaEnded(sagaType string) {
+	i.ended.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(attribute.String("type", sagaType))))
+}
+
+func (i *instrumentation) SagaEvent(sagaType, outcome string) {
+	i.sagaEvts.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("type", sagaType),
+		attribute.String("outcome", outcome))))
+}
+
+func (i *instrumentation) DeadlineFired(name string) {
+	i.fired.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(attribute.String("name", name))))
+}
+
+func (i *instrumentation) ExternalCall(handler, outcome string) {
+	i.calls.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("handler", handler),
+		attribute.String("outcome", outcome))))
+}
+
+func (i *instrumentation) SagaCommandFailure(commandType, reason string) {
+	i.failures.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("type", commandType),
+		attribute.String("reason", reason))))
+}
+
 // gauges are the observable instruments, all read by one callback.
 type gauges struct {
 	handlers, hubs, pending, state, lag, letters metric.Int64ObservableGauge
+	active, dispatch, due                        metric.Int64ObservableGauge
 	oldest                                       metric.Float64ObservableGauge
 }
 
@@ -233,6 +287,9 @@ func (i *instrumentation) ObserveGauges(read func() snodra.Gauges) {
 	g.state = int64Gauge(processorState, "1 for the processor's current state")
 	g.lag = int64Gauge(processorLag, "Records behind the head per assigned segment")
 	g.letters = int64Gauge(deadLetters, "Dead letters of the processor (mode collection)")
+	g.active = int64Gauge(sagasActive, "Live (not ended) saga instances")
+	g.dispatch = int64Gauge(sagaDispatchPending, "Commands and events saga handlers recorded that the relay has not dispatched yet (and not given up on)")
+	g.due = int64Gauge(deadlinesDue, "Scheduled deadlines past their due time")
 	var err error
 	g.oldest, err = i.meter.Float64ObservableGauge(outboxOldestAge, metric.WithUnit("s"),
 		metric.WithDescription("Age of the oldest unpublished outbox document, 0 when none"))
@@ -244,7 +301,7 @@ func (i *instrumentation) ObserveGauges(read func() snodra.Gauges) {
 	reg, err := i.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		i.observe(o, g, read())
 		return nil
-	}, g.handlers, g.hubs, g.pending, g.oldest, g.state, g.lag, g.letters)
+	}, g.handlers, g.hubs, g.pending, g.oldest, g.state, g.lag, g.letters, g.active, g.dispatch, g.due)
 	if err != nil {
 		otel.Handle(err)
 		return
@@ -262,8 +319,15 @@ func (i *instrumentation) ObserveGauges(read func() snodra.Gauges) {
 // outbox in the store every few seconds for them.
 func (i *instrumentation) CountsOutbox() bool { return true }
 
+// CountsSagas asks for the saga gauges (snodra.SagaCounter): an instance with sagas counts its
+// live instances and pending dispatch entries every 15 s, and its overdue deadlines after every
+// poll of its deadline scheduler, in the store.
+func (i *instrumentation) CountsSagas() bool { return true }
+
 // observe records the gauges of one read. The outbox gauges exist once the relay has counted the
-// outbox, and with them both outcomes of snodra.outbox.published (at 0 until a send). A segment
+// outbox, and with them both outcomes of snodra.outbox.published (at 0 until a send). The saga
+// gauges exist once the sagas were counted, a deadline name's once it was counted overdue (a type
+// or name counted once keeps reading, at 0 when it has nothing). A segment
 // whose lag is unknown has no lag series (0 means caught up); one that left the assignment since
 // the last read reads 0 once, then its series ends: a series that stopped at its last value would
 // read, next to its new owner's, as a lag nobody has. That 0 is observed once per instrumentation:
@@ -280,6 +344,15 @@ func (i *instrumentation) observe(o metric.Observer, g gauges, read snodra.Gauge
 					metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", outcome))))
 			}
 		}
+	}
+	if read.SagasSampled {
+		o.ObserveInt64(g.dispatch, read.SagaDispatchPending)
+		for sagaType, n := range read.SagasActive {
+			o.ObserveInt64(g.active, n, metric.WithAttributeSet(attribute.NewSet(attribute.String("type", sagaType))))
+		}
+	}
+	for name, n := range read.DeadlinesDue {
+		o.ObserveInt64(g.due, n, metric.WithAttributeSet(attribute.NewSet(attribute.String("name", name))))
 	}
 	assigned := map[lagKey]struct{}{}
 	for _, p := range read.Processors {
