@@ -85,6 +85,15 @@ type GaugesStopper interface {
 	StopObservingGauges()
 }
 
+// An OutboxCounter is an Instrumentation that says whether it wants the outbox gauges
+// ([Gauges].OutboxPending and OutboxOldestAge). Counting them costs the outbox relay two store
+// queries every few seconds, so the relay counts only for an Instrumentation that implements this
+// and answers true; one that does not (a tracing-only one, for example) is never counted for, and
+// its OutboxSampled stays false. CountsOutbox is asked once, when the App is built.
+type OutboxCounter interface {
+	CountsOutbox() bool
+}
+
 // Gauges are the library's gauges at one moment. The outbox and processor values are sampled in
 // the background (the outbox by the relay after a poll, the processors from the status the
 // instance reports), at most every few seconds, so reading them never waits for a store.
@@ -96,7 +105,8 @@ type Gauges struct {
 	// ConnectedHubs is the hubs with an acknowledged stream.
 	ConnectedHubs int64
 	// OutboxSampled is true once this instance's outbox relay has counted the outbox; until
-	// then (and in an instance without a relay) OutboxPending and OutboxOldestAge mean nothing.
+	// then (in an instance without a relay, and for an Instrumentation that is no
+	// [OutboxCounter] asking for it) OutboxPending and OutboxOldestAge mean nothing.
 	OutboxSampled bool
 	// OutboxPending is the outbox entries neither sent nor given up, held by any instance, at
 	// the relay's last count.
@@ -168,6 +178,8 @@ type telemetry struct {
 	i      Instrumentation // nil: nothing is reported
 	log    *slog.Logger
 	logged atomic.Bool
+	// countsOutbox: i is an OutboxCounter that asked for the outbox count.
+	countsOutbox bool
 
 	gmu          sync.Mutex // orders ObserveGauges and StopObservingGauges
 	gaugesObsd   bool       // ObserveGauges was called
@@ -179,8 +191,18 @@ func newTelemetry(i Instrumentation, log *slog.Logger) *telemetry {
 	case NopInstrumentation, *NopInstrumentation:
 		i = nil
 	}
-	return &telemetry{i: i, log: log}
+	t := &telemetry{i: i, log: log}
+	if c, ok := i.(OutboxCounter); ok {
+		func() {
+			defer t.guard("CountsOutbox")
+			t.countsOutbox = c.CountsOutbox()
+		}()
+	}
+	return t
 }
+
+// wantsOutboxCount is true when the implementation asked for the outbox gauges.
+func (t *telemetry) wantsOutboxCount() bool { return t.enabled() && t.countsOutbox }
 
 // enabled is true when an implementation is configured.
 func (t *telemetry) enabled() bool { return t != nil && t.i != nil }

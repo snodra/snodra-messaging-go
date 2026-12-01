@@ -37,7 +37,9 @@
 //   - snodra.outbox.pending (gauge): outbox entries neither sent nor given up, held by any
 //     instance, as the relay last counted them (at most every 5 s).
 //   - snodra.outbox.oldest.age (gauge, s): the age of the oldest of them, 0 when none. The two
-//     outbox gauges exist only in an instance whose relay runs, once it counted the outbox.
+//     outbox gauges exist only in an instance whose relay runs, once it counted the outbox. The
+//     instrumentation asks for that count (it is a snodra.OutboxCounter): the relay then runs two
+//     store queries every 5 s; an Instrumentation that does not ask is never counted for.
 //   - snodra.events.consumed (counter; processor, type, outcome): the final outcome of each record
 //     in each event processor: handled, duplicate, skipped (a type the processor does not handle,
 //     or another version of one it does), failed (given up without a dead letter) or parked (taken
@@ -50,7 +52,8 @@
 //     four others.
 //   - snodra.processor.lag (gauge; processor, segment): the records behind the head of each segment
 //     assigned here whose lag is known (an unknown lag has no series; 0 means caught up). A
-//     segment that leaves the assignment reads 0 at the next collection, then its series ends.
+//     segment that leaves the assignment reads 0 at the next collection, then its series ends;
+//     with several metric readers only the one that collects first sees that 0.
 //   - snodra.dead.letters (gauge; processor): the processor's dead letters as last counted (mode
 //     collection; 0 in the other modes).
 //

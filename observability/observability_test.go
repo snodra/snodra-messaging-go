@@ -486,3 +486,10 @@ func TestTheOutboxSeriesAppearWithTheRelaysFirstCount(t *testing.T) {
 	is(t, published[distinct("outcome", "ok")], 0)
 	is(t, published[distinct("outcome", "failed")], 0)
 }
+
+// The relay counts the outbox in the store only for an instrumentation that asks: this one does.
+func TestTheInstrumentationAsksForTheOutboxCount(t *testing.T) {
+	c, ok := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider())).(snodra.OutboxCounter)
+	is(t, ok, true)
+	is(t, c.CountsOutbox(), true)
+}

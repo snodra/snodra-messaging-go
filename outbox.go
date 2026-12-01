@@ -35,8 +35,8 @@ import (
 //   - A batch stops before its lease could run out under a send, so a slow event store never
 //     makes an entry claimable by another instance while this one still sends it.
 //
-// Every send attempt is reported to the telemetry. With an Instrumentation the relay also counts
-// the outbox after a poll, at most every metricsSample (how many entries are pending and the oldest
+// Every send attempt is reported to the telemetry. For an Instrumentation that asks for it
+// ([OutboxCounter]) the relay also counts the outbox after a poll, at most every metricsSample (how many entries are pending and the oldest
 // of them, whichever instance holds it), so the gauges never make an export touch the store.
 type outboxRelay struct {
 	log     *slog.Logger
@@ -187,9 +187,9 @@ func (r *outboxRelay) relayOnce(ctx context.Context) (sent int, retriable bool) 
 	return sent, false
 }
 
-// counting is true when the telemetry wants the outbox counted.
+// counting is true when the telemetry asked for the outbox count (an OutboxCounter).
 func (r *outboxRelay) counting() bool {
-	return r.count != nil && r.tel.enabled()
+	return r.count != nil && r.tel.wantsOutboxCount()
 }
 
 // countOutbox counts the pending entries and finds the oldest of them. A count that fails keeps

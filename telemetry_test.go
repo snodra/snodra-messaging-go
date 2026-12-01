@@ -854,7 +854,7 @@ func (failingPublisher) Publish(context.Context, OutgoingEvent) error {
 // of the oldest), and one set per started processor: its state, the lag of its segments and its
 // dead letters. After the shutdown they read nothing.
 func TestGaugesCarryTheOutboxAndEveryProcessor(t *testing.T) {
-	rec := &recorder{}
+	rec := &countingRecorder{counts: true}
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
 	tm := scaled()
@@ -942,4 +942,91 @@ func TestAPublishedEventCarriesTheInjectedTraceContext(t *testing.T) {
 	entry = claimEntry(t, store.Outbox())
 	_, carried := entry.Headers[HeaderTraceparent]
 	is(t, carried, false)
+}
+
+// countingRecorder is a recorder that answers whether it wants the outbox counted.
+type countingRecorder struct {
+	recorder
+	counts bool
+}
+
+func (r *countingRecorder) CountsOutbox() bool { return r.counts }
+
+// countingOutbox counts the relay's claims and its counts of the outbox (Pending, OldestPending).
+type countingOutbox struct {
+	OutboxStore
+	claims, counts atomic.Int64
+}
+
+func (o *countingOutbox) Claim(ctx context.Context, owner string, lease time.Duration, limit int) ([]OutboxEntry, error) {
+	o.claims.Add(1)
+	return o.OutboxStore.Claim(ctx, owner, lease, limit)
+}
+
+func (o *countingOutbox) Pending(ctx context.Context) (int64, error) {
+	o.counts.Add(1)
+	return o.OutboxStore.Pending(ctx)
+}
+
+func (o *countingOutbox) OldestPending(ctx context.Context) (time.Time, bool, error) {
+	o.counts.Add(1)
+	return o.OutboxStore.OldestPending(ctx)
+}
+
+// countingOutboxStore is a message store whose outbox is one countingOutbox.
+type countingOutboxStore struct {
+	MessageStore
+	outbox *countingOutbox
+}
+
+func (s *countingOutboxStore) Outbox() OutboxStore { return s.outbox }
+
+// The relay counts the outbox in the store only for an instrumentation that asks for it
+// (OutboxCounter): a tracing-only one, or one that declines, costs no store query.
+func TestTheOutboxIsCountedOnlyForAnInstrumentationThatAsks(t *testing.T) {
+	for name, c := range map[string]struct {
+		i       Instrumentation
+		counted bool
+	}{
+		"tracing only": {&recorder{}, false},
+		"declines":     {&countingRecorder{counts: false}, false},
+		"asks":         {&countingRecorder{counts: true}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inner := NewMemoryMessageStore()
+			store := &countingOutboxStore{MessageStore: inner, outbox: &countingOutbox{OutboxStore: inner.Outbox()}}
+			tm := scaled()
+			tm.metricsSample = ms
+			app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()),
+				withEventSettings(consumerSettings()), withTimings(tm), Telemetry(c.i))
+			is(t, app.Start(context.Background()), nil)
+			waitUntil(t, "five polls", func() bool { return store.outbox.claims.Load() >= 5 })
+			is(t, store.outbox.counts.Load() > 0, c.counted)
+			is(t, app.gauges().OutboxSampled, c.counted)
+		})
+	}
+}
+
+// Every processor state has its label, and the lag and dead letters come from the status.
+func TestProcessorGaugesNameEveryState(t *testing.T) {
+	is(t, processorGaugesOf(nil) == nil, true)
+	gauges := processorGaugesOf([]*hubpb.ProcessorStatus{
+		{Name: "a", State: hubpb.ProcessorState_PROCESSOR_STARTING},
+		{Name: "b", State: hubpb.ProcessorState_PROCESSOR_RUNNING, DeadLetters: 3, Segments: []*hubpb.SegmentStatus{
+			{Segment: "0", Lag: 5}, {Segment: "1", Lag: -1}}},
+		{Name: "c", State: hubpb.ProcessorState_PROCESSOR_PAUSED},
+		{Name: "d", State: hubpb.ProcessorState_PROCESSOR_FAILING},
+		{Name: "e", State: hubpb.ProcessorState_PROCESSOR_STOPPED},
+		{Name: "f"}, // unspecified reads as stopped
+	})
+	is(t, len(gauges), 6)
+	for i, want := range []string{"starting", "running", "paused", "failing", "stopped", "stopped"} {
+		is(t, gauges[i].State, want)
+	}
+	is(t, gauges[1].Processor, "b")
+	is(t, gauges[1].DeadLetters, 3)
+	is(t, len(gauges[1].Lag), 2)
+	is(t, gauges[1].Lag["0"], 5)
+	is(t, gauges[1].Lag["1"], -1)
+	is(t, len(gauges[0].Lag), 0)
 }

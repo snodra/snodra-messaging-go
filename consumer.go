@@ -388,19 +388,17 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 		if duplicate {
 			a.log.Debug("a redelivered event was handled before; skipping it",
 				"processor", s.p.name, "type", typeName, "id", id)
-			if err := a.runSagas(s.p, d, id, typeName); err != nil {
-				return err
+			// Nothing ran: a duplicate, unless the sagas of the default processor did.
+			outcome := consumedDuplicate
+			if a.sagasRun(s.p, d, typeName) {
+				if err := a.processSagas(d, id, typeName); err != nil {
+					return err
+				}
+				outcome = consumedHandled
 			}
 			s.p.processedTotal.Add(1)
 			a.acknowledge(s.p, s.sub, d)
-			if a.tel.enabled() {
-				// Nothing ran: a duplicate, unless the sagas of the default processor did.
-				outcome := consumedDuplicate
-				if a.sagasRun(s.p, d, typeName) {
-					outcome = consumedHandled
-				}
-				a.tel.eventConsumed(s.p.name, typeName, outcome)
-			}
+			a.tel.eventConsumed(s.p.name, typeName, outcome)
 			return nil
 		}
 		if done {
@@ -674,6 +672,11 @@ func (a *App) runSagas(p *processor, d Delivery, id, typeName string) error {
 	if !a.sagasRun(p, d, typeName) {
 		return nil
 	}
+	return a.processSagas(d, id, typeName)
+}
+
+// processSagas runs the saga stage for d, once sagasRun said it runs.
+func (a *App) processSagas(d Delivery, id, typeName string) error {
 	correlation := d.Headers[HeaderCorrelationID]
 	if correlation == "" {
 		correlation = id

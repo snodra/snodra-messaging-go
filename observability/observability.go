@@ -258,11 +258,16 @@ func (i *instrumentation) ObserveGauges(read func() snodra.Gauges) {
 	}
 }
 
+// CountsOutbox asks the relay for the outbox gauges (snodra.OutboxCounter): it counts the
+// outbox in the store every few seconds for them.
+func (i *instrumentation) CountsOutbox() bool { return true }
+
 // observe records the gauges of one read. The outbox gauges exist once the relay has counted the
 // outbox, and with them both outcomes of snodra.outbox.published (at 0 until a send). A segment
 // whose lag is unknown has no lag series (0 means caught up); one that left the assignment since
 // the last read reads 0 once, then its series ends: a series that stopped at its last value would
-// read, next to its new owner's, as a lag nobody has.
+// read, next to its new owner's, as a lag nobody has. That 0 is observed once per instrumentation:
+// with several metric readers on the meter provider only the reader that collects first sees it.
 func (i *instrumentation) observe(o metric.Observer, g gauges, read snodra.Gauges) {
 	o.ObserveInt64(g.handlers, read.HandlersInFlight)
 	o.ObserveInt64(g.hubs, read.ConnectedHubs)
