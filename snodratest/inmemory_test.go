@@ -113,3 +113,15 @@ func TestAnInMemoryWaitThatRunsOutSaysWhatItSaw(t *testing.T) {
 		t.Fatalf("completed %t, failures %q", completed, failures)
 	}
 }
+
+// An empty processor is the default one, where a handler runs unless InProcessor names another.
+func TestAwaitProcessedReadsAnEmptyProcessorAsTheDefaultOne(t *testing.T) {
+	m := snodratest.NewInMemory(t, func(app *snodra.App) error {
+		return snodra.HandleEvent(app, func(context.Context, orderPlaced) error { return nil })
+	})
+	id := m.Publish(orderPlaced{OrderID: "o-1", Cents: 1}, "o-1", nil)
+	m.AwaitProcessed(id, "", 10*time.Second)
+	if !slices.Contains(m.Processed(), snodra.ProcessorMarker(snodra.DefaultProcessor, id)) {
+		t.Fatalf("the default processor's marker: %v", m.Processed())
+	}
+}

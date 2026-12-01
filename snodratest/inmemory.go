@@ -180,10 +180,14 @@ func (m *InMemory) Processed() []string {
 	return seam.ProcessedIDs(m.store)
 }
 
-// AwaitProcessed waits until processor ([snodra.DefaultProcessor] unless named by
-// [snodra.InProcessor]) has handled the event eventID (its marker is committed), at most within.
+// AwaitProcessed waits until processor has handled the event eventID (its marker is committed), at
+// most within. A handler runs in [snodra.DefaultProcessor] unless [snodra.InProcessor] names
+// another; "" is the default processor.
 func (m *InMemory) AwaitProcessed(eventID, processor string, within time.Duration) {
 	m.tb.Helper()
+	if processor == "" {
+		processor = snodra.DefaultProcessor
+	}
 	marker := snodra.ProcessorMarker(processor, eventID)
 	await(m, fmt.Sprintf("event %s processed by %s", eventID, processor), within, m.Processed,
 		func(ids []string) bool {
