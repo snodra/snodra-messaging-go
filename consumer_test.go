@@ -948,3 +948,48 @@ func TestASagasOnlyRecordThatIsNotAnObjectIsInvalid(t *testing.T) {
 		t.Fatalf("consumed: %+v", consumed)
 	}
 }
+
+// A record whose own dead letter exists (parked before a crash) is acknowledged as a duplicate
+// without running the saga stage: the stage ran when the record was parked.
+func TestARecordWhoseLetterExistsSkipsTheSagaStage(t *testing.T) {
+	base := NewMemoryMessageStore()
+	store := &downSagaStore{MemoryMessageStore: base, sagas: base.Sagas()}
+	markers := &downSagaMarkers{SagaMarkerStore: store.sagas.Markers, event: "r-1"}
+	store.sagas.Markers = markers
+	events, err := NewMemoryEventStoreWithSegments(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := &ackObserver{EventStore: events}
+	rec := &recorder{}
+	key := "k1"
+	own := letterFor(DefaultProcessor, DefaultEventsSource, "0", "0", key, DeadLetterHandlerFailed)
+	own.EventID = "r-1"
+	own.Headers = map[string]string{HeaderID: "r-1", HeaderType: "orders.OrderPlaced"}
+	if _, err := base.DeadLetters().Park(context.Background(), own); err != nil {
+		t.Fatal(err)
+	}
+	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()),
+		withTimings(controlTimings()), Telemetry(rec), OutboxEnabled(false))
+	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishTestEvent(t, events, "r-1", "orders.OrderPlaced", &key, nil)
+	waitUntil(t, "the acknowledgement", func() bool { return observer.count() >= 1 })
+	is(t, markers.reads.Load(), int64(0))
+	status := app.processorStatus(app.processors[0], time.Now())
+	is(t, status.GetFailedTotal(), uint64(0))
+	_, consumed, _ := rec.events()
+	if len(consumed) != 1 || consumed[0].outcome != consumedDuplicate {
+		t.Fatalf("consumed: %+v", consumed)
+	}
+}

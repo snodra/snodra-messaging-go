@@ -299,19 +299,19 @@ func (a *App) handleDelivery(ctx context.Context, s *processorSession, d Deliver
 		return err
 	}
 	if handled {
-		// Stage 2 sees the record too: a sequenced one never ran stage 1, and a record whose
-		// letter exists may have crashed between stage 1 and stage 2. Its own markers make a
-		// repeat harmless. A stage given up after its attempts still lets the record park.
-		failure, err := a.runSagaStage(ctx, s, d, id, typeName)
-		if err != nil {
-			return err
-		}
-		if failure != nil {
-			a.sagaStageGivenUp(s.p, failure)
-		}
 		if work != nil {
+			// The sagas see a record parked SEQUENCED, though stage 1 waits. A stage given up
+			// after its attempts still lets the record park.
+			failure, err := a.runSagaStage(ctx, s, d, id, typeName)
+			if err != nil {
+				return err
+			}
+			if failure != nil {
+				a.sagaStageGivenUp(s.p, failure)
+			}
 			return a.toSink(ctx, s, d, typeName, work)
 		}
+		// Its own letter exists (parked before a crash): the saga stage ran when it was parked.
 		a.acknowledge(s.p, s.sub, d)
 		a.tel.eventConsumed(s.p.name, typeName, consumedDuplicate) // its own letter exists
 		return nil
