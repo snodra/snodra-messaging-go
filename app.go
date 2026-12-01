@@ -262,8 +262,10 @@ func (a *App) start(ctx context.Context) error {
 	a.started = true
 	a.warnPlainTextCredential()
 	a.warnMemoryStores()
-	a.pool = newPool(a)
-	a.pool.start(a)
+	if !a.cfg.withoutHubs {
+		a.pool = newPool(a)
+		a.pool.start(a)
+	}
 	a.startBackground()
 	return nil
 }
@@ -657,11 +659,17 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 	a.stopping = true
 	close(a.stopped)
-	p := a.pool
+	p, started := a.pool, a.started
 	a.mu.Unlock()
 	defer close(a.closed)
 	if p == nil {
 		a.stopBackground(ctx)
+		if started {
+			// An app without hubs: its event side stopped, its handlers' context ends.
+			a.kill()
+			a.gaugesEnded.Store(true)
+			a.tel.stopGauges()
+		}
 		return nil
 	}
 	defer func() { // before closed is closed

@@ -674,6 +674,9 @@ func (a *App) write(ctx context.Context, tmpl *hubpb.Request, chosen time.Durati
 	p := a.pool
 	a.mu.Unlock()
 	if p == nil {
+		if a.cfg.withoutHubs {
+			return nil, 0, nil, fmt.Errorf("%w: the app connects to no hub (sending %s)", ErrNeverSent, typ)
+		}
 		return nil, 0, nil, fmt.Errorf("%w: the app is not started (sending %s)", ErrNeverSent, typ)
 	}
 	for {

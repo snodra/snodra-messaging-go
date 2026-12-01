@@ -35,6 +35,8 @@ type config struct {
 	// alwaysRouteThroughHub sends every request through a hub, also those of a type this instance
 	// handles itself ([AlwaysRouteThroughHub]).
 	alwaysRouteThroughHub bool
+	// withoutHubs: the app connects to no hub (the test kit's in-memory app, see seam.go).
+	withoutHubs bool
 
 	// The message store and the event store of the service, both optional: only events need
 	// them.
@@ -539,7 +541,7 @@ func (c *config) validate() error {
 	if c.service == "" {
 		return errors.New("snodra: no service name: set it with Service or SNODRA_SERVICE_NAME")
 	}
-	if len(c.hubs) == 0 {
+	if len(c.hubs) == 0 && !c.withoutHubs {
 		return errors.New("snodra: no hub: set it with Hubs or SNODRA_SERVER_ADDRESS")
 	}
 	if c.maxConcurrent > math.MaxUint32 {

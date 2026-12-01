@@ -38,8 +38,9 @@ const (
 //     else it is given until the process ends. It is not durable: one process, everything lost
 //     when it ends. A service builder warns at startup that it is not durable.
 //
-// Every reference to one MemoryMessageStore is that store. Do not copy the struct; use the
-// pointer the constructor returns.
+// Contents reads back what the store committed, for a test. Every reference to one
+// MemoryMessageStore is that store. Do not copy the struct; use the pointer the constructor
+// returns.
 //
 // A MemoryMessageStore is safe for concurrent use.
 type MemoryMessageStore struct {
@@ -126,6 +127,51 @@ func (s *MemoryMessageStore) Sagas() SagaStores {
 	}
 }
 
+// MemoryContents is what a [MemoryMessageStore] holds, as committed: what a test reads back.
+// Each table is in the order its records were first written (the records of one transaction in
+// the order it wrote them); an update keeps a record's place.
+type MemoryContents struct {
+	// Processed is the processed-event markers: the processors' (ProcessorMarker), the sagas'
+	// and the external calls'.
+	Processed []ProcessedMarker
+	// Sagas is every saga instance, live and ended.
+	Sagas []Saga
+	// SagaDispatch is every command and event the sagas recorded, pending, dispatched or failed.
+	SagaDispatch []SagaDispatch
+	// SagaDeadlines is every deadline, scheduled, fired or cancelled.
+	SagaDeadlines []SagaDeadline
+	// SagaFailures is the parked saga events.
+	SagaFailures []SagaFailure
+}
+
+// Contents returns a copy of what the store committed (see [MemoryContents]). It is not part of
+// the MessageStore contract.
+func (s *MemoryMessageStore) Contents() MemoryContents {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.initLocked()
+	out := MemoryContents{
+		Processed:     s.data.processed.ordered(),
+		Sagas:         s.data.sagas.ordered(),
+		SagaDispatch:  s.data.dispatch.ordered(),
+		SagaDeadlines: s.data.deadlines.ordered(),
+		SagaFailures:  s.data.failures.ordered(),
+	}
+	for i := range out.Sagas {
+		out.Sagas[i] = copySaga(out.Sagas[i])
+	}
+	for i := range out.SagaDispatch {
+		out.SagaDispatch[i] = copyDispatch(out.SagaDispatch[i])
+	}
+	for i := range out.SagaDeadlines {
+		out.SagaDeadlines[i] = copyDeadline(out.SagaDeadlines[i])
+	}
+	for i := range out.SagaFailures {
+		out.SagaFailures[i] = copyFailure(out.SagaFailures[i])
+	}
+	return out
+}
+
 // initLocked gives a zero value the maps of NewMemoryMessageStore, so a zero MemoryMessageStore
 // is usable too.
 func (s *MemoryMessageStore) initLocked() {
@@ -202,6 +248,8 @@ type memoryTable[T any] struct {
 
 type memoryTableRow[T any] struct {
 	version uint64
+	// created is the version of the record's first write: the order Contents reads it back in.
+	created uint64
 	value   T
 }
 
@@ -214,6 +262,9 @@ type memoryOverlay[T any] struct {
 type memoryWrite[T any] struct {
 	base  uint64
 	value *T
+	// at is the order of the transaction's first write of the record: its commit writes the
+	// records in this order.
+	at int
 }
 
 // get returns the record id as overlay sees it (the committed one without).
@@ -240,7 +291,11 @@ func (t *memoryTable[T]) set(overlay *memoryOverlay[T], data *memoryData, id str
 			delete(t.rows, id)
 			return
 		}
-		t.rows[id] = &memoryTableRow[T]{version: data.version, value: *value}
+		created := data.version
+		if row, ok := t.rows[id]; ok {
+			created = row.created
+		}
+		t.rows[id] = &memoryTableRow[T]{version: data.version, created: created, value: *value}
 		return
 	}
 	if overlay.writes == nil {
@@ -248,6 +303,7 @@ func (t *memoryTable[T]) set(overlay *memoryOverlay[T], data *memoryData, id str
 	}
 	write, ok := overlay.writes[id]
 	if !ok {
+		write.at = len(overlay.writes)
 		if row, committed := t.rows[id]; committed {
 			write.base = row.version
 		}
@@ -291,11 +347,33 @@ func (t *memoryTable[T]) stale(overlay *memoryOverlay[T]) (string, bool) {
 	return "", false
 }
 
-// apply commits the writes of overlay.
+// apply commits the writes of overlay, in the order the transaction first wrote each record.
 func (t *memoryTable[T]) apply(overlay *memoryOverlay[T], data *memoryData) {
-	for id, write := range overlay.writes {
-		t.set(nil, data, id, write.value)
+	if len(overlay.writes) == 0 {
+		return
 	}
+	ids := make([]string, 0, len(overlay.writes))
+	for id := range overlay.writes {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return overlay.writes[ids[i]].at < overlay.writes[ids[j]].at })
+	for _, id := range ids {
+		t.set(nil, data, id, overlay.writes[id].value)
+	}
+}
+
+// ordered is the committed records in the order they were first written.
+func (t *memoryTable[T]) ordered() []T {
+	rows := make([]*memoryTableRow[T], 0, len(t.rows))
+	for _, row := range t.rows {
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].created < rows[j].created })
+	out := make([]T, len(rows))
+	for i, row := range rows {
+		out[i] = row.value
+	}
+	return out
 }
 
 // memoryOutboxRow is one outbox entry and the relay's marks on it.

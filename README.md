@@ -85,6 +85,11 @@ streams, permits, retries and timeouts.
 - **Add-ons**: Kafka and RabbitMQ Streams for the event store; MongoDB and SQL (PostgreSQL, MySQL) for the outbox, the
   markers, the dead letters, the processor control, the external calls and the saga records; in-memory stores for
   tests. Each add-on is a module of its own, and `snodratest` is the add-on kit.
+- **Testing**: `snodratest.NewSagaFixture` drives one saga with events and time on the library's own saga runtime,
+  in memory (`GivenEvents`, `WhenEvent`, `WhenCommandFailed`, `WhenTimeElapses`, then `ExpectDispatchedCommands`,
+  `ExpectPublishedEvents`, `ExpectScheduledDeadline`, `ExpectSagaEnded` and the rest), failing the test with what it
+  expected and what it found; `snodratest.NewInMemory` runs the service's app on the in-memory stores without a hub,
+  publishes events to it and reads back what it published, its dead letters and its processed markers.
 - **Settings**: every setting is an option and a `SNODRA_*` variable that `FromEnv` reads, with the shared defaults:
   the hub connection, the events (`SubscriptionPrefix`, the outbox relay, the consumer, the dead letters), the sagas
   (`SagasEnabled`, `SagaMaxAttempts`, `SagaRelay`), the deadlines (`Deadlines`) and the idempotent calls
@@ -175,7 +180,7 @@ records what this library does. Other languages: <https://snodra.damoreira.com/>
 - Events, the outbox, the relay and processors: [Go API, Events](https://snodra.damoreira.com/docs/messaging/go/api/#events)
 - Every `SNODRA_*` variable, the core's and the add-ons': [Go configuration](https://snodra.damoreira.com/docs/messaging/go/configuration/)
 - The four add-ons: [Add-ons](https://snodra.damoreira.com/docs/add-ons/)
-- Testing handlers, the add-on kits and the conformance runner: [Go testing](https://snodra.damoreira.com/docs/messaging/go/testing/)
+- Testing handlers and sagas (the saga fixture, the in-memory service), the add-on kits and the conformance runner: [Go testing](https://snodra.damoreira.com/docs/messaging/go/testing/)
 
 ## Contributing
 

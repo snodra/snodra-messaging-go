@@ -1,9 +1,25 @@
-// Package snodratest is the conformance kit for Snodra add-ons: the event-store kit
-// ([EventStore]) and the message-store kit ([MessageStore]). An add-on's own test hands each kit
-// what it needs; the kit runs its checks as subtests, named exactly as the Rust kit names them.
-// An add-on that implements both interfaces proves both with two calls.
+// Package snodratest is the test kit of the Snodra library: the saga fixture ([SagaFixture]), a
+// service on the in-memory stores ([InMemory]), and the conformance kit for Snodra add-ons, the
+// event-store kit ([EventStore]) and the message-store kit ([MessageStore]).
 //
-// The kit imports only the standard library and the core package, never a store client, so a
+// The saga fixture drives one saga with events and time on the library's own saga runtime, in
+// memory, and fails the test with what it expected and what it found:
+//
+//	func TestAnOrderIsCharged(t *testing.T) {
+//		snodratest.NewSagaFixture(t, "payments", paymentSaga). // the definition given to HandleSaga
+//			WhenEvent(OrderPlaced{OrderID: "o1", Cents: 42}).
+//			ExpectDispatchedCommands(RequestCharge{PaymentRef: "pay-o1", Cents: 42}).
+//			ExpectScheduledDeadline("charge-timeout", snodratest.DefaultTime.Add(15*time.Minute))
+//	}
+//
+// [NewInMemory] starts the service's app on the in-memory stores without a hub; the test publishes
+// events to it and reads back what it published, its dead letters and its processed markers.
+//
+// An add-on's own test hands each conformance kit what it needs; the kit runs its checks as
+// subtests, named exactly as the add-on contracts name them. An add-on that implements both
+// interfaces proves both with two calls.
+//
+// The package imports only the standard library and the core module, never a store client, so a
 // third-party add-on depends only on the core.
 //
 // The event-store kit:
