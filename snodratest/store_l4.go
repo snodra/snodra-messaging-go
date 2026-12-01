@@ -171,9 +171,10 @@ func sagaFindLiveOrder(tb storeTB, store snodra.MessageStore, typeName string, n
 	tb.Helper()
 	value := fresh("c")
 	instance := func(id string, createdAt time.Time) snodra.Saga {
-		return snodra.Saga{ID: id, Type: typeName, State: `{}`,
+		return snodra.Saga{
+			ID: id, Type: typeName, State: `{}`, CreatedAt: createdAt, UpdatedAt: createdAt,
 			Associations: []snodra.SagaAssociation{{Key: "customerId", Value: value}},
-			CreatedAt: createdAt, UpdatedAt: createdAt}
+		}
 	}
 	newest := instance("a-"+fresh("saga"), now)
 	oldest := instance("z-"+fresh("saga"), now.Add(-2*time.Second))
