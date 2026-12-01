@@ -2198,3 +2198,27 @@ func TestAHubNoHandlerIsTransientWithoutAHublessService(t *testing.T) {
 		t.Fatalf("the hub NO_HANDLER: %v/%v, want transient/EXHAUSTED", kind, reason)
 	}
 }
+
+// An event that matches no live instance and starts none is no match, also in a saga type that a
+// start handler of another event type starts: that handler is not asked for an association of an
+// event it does not handle, and nothing is parked.
+func TestAnEventThatMatchesNoInstanceIsNotParked(t *testing.T) {
+	app, store, _ := sagaTestApp(t)
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+		d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, confirmed) error { return nil }))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	reached, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "conformance.Confirmed"},
+		[]byte(`{"orderId":"o-1"}`))
+	if err != nil || reached {
+		t.Fatalf("the unmatched event: reached %t, %v", reached, err)
+	}
+	if failure, err := store.Sagas().Failures.Find(context.Background(), "orders:e-1"); err != nil || failure != nil {
+		t.Fatalf("the unmatched event was parked: %+v, %v", failure, err)
+	}
+}

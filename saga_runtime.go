@@ -300,7 +300,7 @@ func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg s
 	// A forceNew start handler starts one instance per matching association, even when live
 	// instances matched; it keeps no start key.
 	for _, handler := range typ.start {
-		if !handler.forceNew || handler.value == nil {
+		if !handler.forceNew || handler.value == nil || handler.eventType != msg.typeName {
 			continue
 		}
 		value, ok := handler.value(event)
@@ -317,7 +317,7 @@ func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg s
 	}
 	if len(matched) == 0 {
 		for _, handler := range typ.start {
-			if handler.forceNew || handler.value == nil {
+			if handler.forceNew || handler.value == nil || handler.eventType != msg.typeName {
 				continue
 			}
 			value, ok := handler.value(event)
