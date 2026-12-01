@@ -2611,5 +2611,7 @@ func TestTheLeaseIsRenewedWhileASendOutlivesTheStop(t *testing.T) {
 		t.Fatalf("the lease was renewed %d times after the stop during three leases, want at least 3", after)
 	}
 	releaseAll()
-	<-done
+	if err := receive(t, done); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped relay: %v", err)
+	}
 }
