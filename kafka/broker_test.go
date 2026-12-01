@@ -196,6 +196,34 @@ func createTopic(t *testing.T, broker *testBroker, name string, partitions int32
 		defer cancel()
 		_, _ = broker.admin.DeleteTopics(ctx, name)
 	})
+	awaitTopic(t, broker, name, partitions)
+}
+
+// awaitTopic waits until the broker's metadata carries every partition of a created topic, with
+// its leader: the broker answers the creation before its own metadata has it.
+func awaitTopic(t *testing.T, broker *testBroker, name string, partitions int32) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for {
+		topics, err := broker.admin.ListTopics(ctx, name)
+		if err != nil {
+			t.Fatalf("describing topic %s: %v", name, err)
+		}
+		detail, ok := topics[name]
+		ready := ok && detail.Err == nil && len(detail.Partitions) == int(partitions)
+		for _, partition := range detail.Partitions {
+			ready = ready && partition.Err == nil
+		}
+		if ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("topic %s is not in the broker's metadata: %+v", name, detail)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 func stringPointer(value string) *string { return &value }
