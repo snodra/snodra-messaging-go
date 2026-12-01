@@ -84,6 +84,9 @@ type App struct {
 	externalLease time.Duration
 	// deadLetterKick asks the dead-letter sampler to look before its next tick.
 	deadLetterKick chan struct{}
+	// adminLocks are the dead letters and saga failures being retried or discarded on this
+	// instance, by the hub's control or the service's own code.
+	adminLocks keyLocks
 	// control answers the hub's processor controls, one at a time per processor, off the read
 	// loop.
 	control *controlPlane
@@ -826,4 +829,37 @@ func (a *App) emptyRegisterMsg() *hubpb.Register {
 	r.CommandTypes, r.QueryTypes, r.SharedQueryTypes, r.SubscriptionQueryTypes = nil, nil, nil, nil
 	r.Contracts, r.EventContracts = nil, nil
 	return r
+}
+
+// pausedByLocal is who a pause made from the service's own code is kept as (PausedBy).
+const pausedByLocal = "local"
+
+// PauseProcessor pauses the event processor named processor on every instance of the service:
+// the pause is kept in the message store (by "local"), this instance stops consuming at once
+// without leaving the processor's subscription, and the others follow at their next control poll.
+// The status reports the processor paused. The records it would have read wait; the reset lock is
+// not touched. It fails naming the processor when this instance does not run it (or has not
+// started), and when the message store cannot keep the pause.
+// See https://snodra.damoreira.com/docs/library-authors/protocol/ (Processor control).
+func (a *App) PauseProcessor(ctx context.Context, processor string) error {
+	return a.pauseLocally(ctx, processor, true)
+}
+
+// ResumeProcessor resumes the event processor named processor on every instance of the service:
+// it consumes again from where the pause stopped it, and its status reports it running. It fails
+// as [App.PauseProcessor] does.
+func (a *App) ResumeProcessor(ctx context.Context, processor string) error {
+	return a.pauseLocally(ctx, processor, false)
+}
+
+// pauseLocally is PauseProcessor and ResumeProcessor.
+func (a *App) pauseLocally(ctx context.Context, name string, paused bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p, err := a.runningProcessor(name)
+	if err != nil {
+		return err
+	}
+	return a.setProcessorPaused(ctx, p, paused, pausedByLocal)
 }

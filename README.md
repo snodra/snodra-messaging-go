@@ -45,12 +45,14 @@ streams, permits, retries and timeouts.
   (`InProcessor`), each with one subscription and `processor:<processor>:<eventId>` markers, so a redelivery is
   skipped and one processor's failure does not hold another's.
 - **Processors, status and control**: every started processor reports its state, segments, counters and dead-letter
-  count to the hub. The dashboard pauses and resumes it persistently; a leased reset stops its subscription, runs the
+  count to the hub. The dashboard pauses and resumes it persistently, and so can the service's own code
+  (`App.PauseProcessor`, `App.ResumeProcessor`); a leased reset stops its subscription, runs the
   `HandleReset` handlers when anything replays, deletes the replayed range's markers, and replays from earliest, latest,
   timestamp or explicit positions. `DisallowReplay()` keeps a handler out of a replay, and all control runs off the hub
   read loop.
 - **Sagas**: `HandleSaga` runs in the `default` processor after the event handlers (stage 2), with associations, an
-  optimistic state version, parked failures, deadlines and the local `SagaCommandFailed` notice. A saga records what
+  optimistic state version, parked failures (listed, re-applied once or discarded with `App.SagaFailures`), deadlines
+  and the local `SagaCommandFailed` notice. A saga records what
   it sends; a relay dispatches each saga's commands and events after its transaction committed, in order under a
   lease. A command is sent by its wire type with `idempotency-key`/`saga-id`, the handled event's correlation and
   trace, and no caller identity; transient failures are retried by the relay, permanent ones come back as the notice.
@@ -76,7 +78,8 @@ streams, permits, retries and timeouts.
   never a stopped source.
 - **Dead letters**: a record that exhausts its attempts is parked according to `DeadLetterMode`
   (`SNODRA_DEAD_LETTER_MODE`): `collection` keeps it in the message store's dead letters, with list, retry,
-  retry-all and discard driven from the dashboard; `event-store` publishes it to the `<source>.dlt` source with the
+  retry-all and discard driven from the dashboard or from the service's own code (`App.DeadLetters`: `List`, `Get`,
+  `Count`, `Retry`, `RetryAll`, `Discard`, the same code); `event-store` publishes it to the `<source>.dlt` source with the
   six `snodra-dlt-*` headers, when the store declares `native-dead-letter`; `log` logs it and moves on.
 - **Add-ons**: Kafka and RabbitMQ Streams for the event store; MongoDB and SQL (PostgreSQL, MySQL) for the outbox, the
   markers, the dead letters, the processor control, the external calls and the saga records; in-memory stores for

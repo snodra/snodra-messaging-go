@@ -159,6 +159,11 @@ const (
 	sagaHandled sagaKind = iota
 	sagaNoMatch
 	sagaDuplicate
+	// sagaGone: a re-applied failure was gone when its transaction came to delete it (retried or
+	// discarded meanwhile): nothing was applied.
+	sagaGone
+	// sagaParkedAgain: a re-applied failure failed all its attempts again and stays parked.
+	sagaParkedAgain
 )
 
 // sagaApplied is what one committed handling did: its kind, and the instances it started and
@@ -173,12 +178,24 @@ type sagaApplied struct {
 // two quick attempts and is then parked. The telemetry hears of every lost attempt, and of the
 // handling once it committed.
 func (r *sagaRuntime) deliver(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte) (sagaKind, error) {
+	return r.attempts(ctx, typ, msg, payload, "", func(cause error, made int) (sagaKind, error) {
+		return r.park(ctx, typ, msg, payload, cause, made)
+	})
+}
+
+// attempts runs the attempts of one saga type's handling of msg (retryOf names the parked failure
+// a re-apply deletes in each attempt's transaction, "" for a delivery) and hands the last failure
+// and the attempts made to giveUp when they are exhausted. Conflicts are the transient kind a
+// wait can resolve; a handler failure gets two quick attempts. The telemetry hears of every lost
+// attempt, and of the handling once it committed.
+func (r *sagaRuntime) attempts(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte,
+	retryOf string, giveUp func(cause error, made int) (sagaKind, error)) (sagaKind, error) {
 	settings := r.app.cfg.events
 	tel := r.app.tel
 	made, conflicts, failures := 0, 0, 0
 	for {
 		made++
-		applied, err := r.applyOnce(ctx, typ, msg, payload)
+		applied, err := r.applyOnce(ctx, typ, msg, payload, retryOf)
 		if err == nil {
 			switch applied.kind {
 			case sagaHandled:
@@ -198,7 +215,7 @@ func (r *sagaRuntime) deliver(ctx context.Context, typ *sagaTypeRuntime, msg sag
 			tel.sagaEvent(typ.name, sagaEventConflict)
 			conflicts++
 			if made >= settings.sagaAttempts {
-				return r.park(ctx, typ, msg, payload, err, made)
+				return giveUp(err, made)
 			}
 			r.app.log.Debug("a saga event conflicted; trying again",
 				"saga", typ.name, "event", msg.id, "attempt", made, "error", err)
@@ -209,7 +226,7 @@ func (r *sagaRuntime) deliver(ctx context.Context, typ *sagaTypeRuntime, msg sag
 		}
 		failures++
 		if failures >= min(settings.sagaHandlerAttempts, settings.sagaAttempts) {
-			return r.park(ctx, typ, msg, payload, err, made)
+			return giveUp(err, made)
 		}
 		r.app.log.Debug("a saga handler failed; trying again",
 			"saga", typ.name, "event", msg.id, "attempt", made, "error", err)
@@ -219,12 +236,12 @@ func (r *sagaRuntime) deliver(ctx context.Context, typ *sagaTypeRuntime, msg sag
 	}
 }
 
-// applyOnce is one transaction: the marker, every matching instance, their state, dispatch and
-// deadline changes. A marker recorded even when nothing matched keeps a redelivery from applying
-// the event later, as the references do.
-func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte) (sagaApplied, error) {
+// applyOnce is one transaction: the marker (or, for a re-apply, the parked failure's deletion),
+// every matching instance, their state, dispatch and deadline changes. A marker recorded even
+// when nothing matched keeps a redelivery from applying the event later, as the references do.
+func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte, retryOf string) (sagaApplied, error) {
 	var started, ended int
-	kind, err := r.applyTx(ctx, typ, msg, payload, &started, &ended)
+	kind, err := r.applyTx(ctx, typ, msg, payload, retryOf, &started, &ended)
 	if err != nil || kind != sagaHandled {
 		return sagaApplied{kind: kind}, err
 	}
@@ -232,8 +249,10 @@ func (r *sagaRuntime) applyOnce(ctx context.Context, typ *sagaTypeRuntime, msg s
 }
 
 // applyTx is applyOnce's transaction; it adds the instances it starts and ends to started and
-// ended.
-func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte, started, ended *int) (kind sagaKind, err error) {
+// ended. retryOf, when set, is the parked failure being re-applied: it is deleted in the
+// transaction instead of the marker being recorded (parking left the marker), so of two re-applies
+// one applies the event and the other finds it gone.
+func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sagaMessage, payload []byte, retryOf string, started, ended *int) (kind sagaKind, err error) {
 	store := r.app.cfg.store
 	if store == nil {
 		return sagaNoMatch, errors.New("snodra: sagas need a message store")
@@ -252,25 +271,42 @@ func (r *sagaRuntime) applyTx(ctx context.Context, typ *sagaTypeRuntime, msg sag
 		}
 	}()
 	now := r.app.now()
-	marker := "saga:" + typ.name + ":" + msg.id
-	exists, err := store.Sagas().Markers.Exists(txctx, marker)
-	if err != nil {
-		_ = tx.Rollback(txctx)
-		return sagaNoMatch, err
-	}
-	if exists {
-		_ = tx.Rollback(txctx)
-		return sagaDuplicate, nil
-	}
-	if err := store.Sagas().Markers.Insert(txctx, marker, msg.typeName, now); err != nil {
-		_ = tx.Rollback(txctx)
-		// The marker may be in flight in another transaction: a conflict is retried, not a
-		// duplicate acknowledged (the other attempt may still roll back).
-		return sagaNoMatch, fmt.Errorf("record the saga marker: %w", err)
+	if retryOf != "" {
+		deleted, err := store.Sagas().Failures.Delete(txctx, retryOf)
+		if err != nil {
+			_ = tx.Rollback(txctx)
+			// Another re-apply may be deleting it: a conflict is retried.
+			return sagaNoMatch, fmt.Errorf("delete the parked saga event: %w", err)
+		}
+		if !deleted {
+			_ = tx.Rollback(txctx)
+			return sagaGone, nil
+		}
+	} else {
+		marker := "saga:" + typ.name + ":" + msg.id
+		exists, err := store.Sagas().Markers.Exists(txctx, marker)
+		if err != nil {
+			_ = tx.Rollback(txctx)
+			return sagaNoMatch, err
+		}
+		if exists {
+			_ = tx.Rollback(txctx)
+			return sagaDuplicate, nil
+		}
+		if err := store.Sagas().Markers.Insert(txctx, marker, msg.typeName, now); err != nil {
+			_ = tx.Rollback(txctx)
+			// The marker may be in flight in another transaction: a conflict is retried, not a
+			// duplicate acknowledged (the other attempt may still roll back).
+			return sagaNoMatch, fmt.Errorf("record the saga marker: %w", err)
+		}
 	}
 	handlers := typ.handlers[msg.typeName]
 	if len(handlers) == 0 {
 		_ = tx.Rollback(txctx)
+		if retryOf != "" {
+			// The saga type no longer handles the event's type: the failure stays, with why.
+			return sagaNoMatch, fmt.Errorf("snodra: saga type %s has no handler for %s", typ.name, msg.typeName)
+		}
 		return sagaNoMatch, nil
 	}
 	event, err := handlers[0].decode(r.app.cfg.codec, payload)
@@ -607,6 +643,69 @@ func (r *sagaRuntime) park(ctx context.Context, typ *sagaTypeRuntime, msg sagaMe
 	r.app.log.Error("a saga event could not be applied and was parked",
 		"saga", typ.name, "event", msg.id, "type", msg.typeName, "attempts", attempts, "error", cause)
 	return sagaHandled, nil
+}
+
+// reapply re-delivers the parked failure to its saga type, which this service runs (the caller
+// checked): the type's handlers run again with the delivery's retries, chosen as a delivery
+// chooses them; each attempt deletes the failure in the transaction that applies the event and
+// ignores the marker parking left. applied is true when the event was applied (or matched no
+// instance and started none); false when the failure was gone meanwhile or failed again, in which
+// case it stays with its attempts increased and the new error. The telemetry counts the handling
+// as a delivery's: the instances started and ended, the handled or no-match outcome, each lost
+// conflict; failing again is not a second parking. The error is a store failure, or ctx ending
+// (then nothing about the failure was recorded).
+func (r *sagaRuntime) reapply(ctx context.Context, typ *sagaTypeRuntime, failure SagaFailure) (applied bool, err error) {
+	correlation := failure.Headers[HeaderCorrelationID]
+	if correlation == "" {
+		correlation = failure.EventID
+	}
+	msg := sagaMessage{id: failure.EventID, typeName: failure.EventType, correlationID: correlation,
+		traceparent: validTraceparent(failure.Headers), headers: failure.Headers}
+	kind, err := r.attempts(ctx, typ, msg, []byte(failure.Payload), failure.ID, func(cause error, made int) (sagaKind, error) {
+		if err := ctx.Err(); err != nil {
+			return sagaGone, err
+		}
+		return r.parkAgain(ctx, failure, cause, made)
+	})
+	if err != nil {
+		return false, err
+	}
+	switch kind {
+	case sagaHandled, sagaNoMatch:
+		r.app.log.Info("re-applied a parked saga event", "saga", typ.name, "event", failure.EventID, "failure", failure.ID)
+		return true, nil
+	}
+	return false, nil
+}
+
+// parkAgain records that a re-applied failure failed all its attempts again: its attempts grow by
+// attempts, its error and last failure are replaced. A failure discarded or retried meanwhile is
+// not brought back.
+func (r *sagaRuntime) parkAgain(ctx context.Context, failure SagaFailure, cause error, attempts int) (sagaKind, error) {
+	store := r.app.cfg.store
+	write, cancel := r.app.storeCall(ctx)
+	defer cancel()
+	txctx, tx, err := store.Begin(write)
+	if err != nil {
+		return sagaParkedAgain, err
+	}
+	still, err := store.Sagas().Failures.FailedAgain(txctx, failure.ID, cutSagaError(cause), attempts, r.app.now())
+	if err != nil {
+		_ = tx.Rollback(txctx)
+		return sagaParkedAgain, err
+	}
+	if err := tx.Commit(txctx); err != nil {
+		_ = tx.Rollback(txctx)
+		return sagaParkedAgain, err
+	}
+	if still {
+		r.app.log.Error("a parked saga event failed again", "saga", failure.SagaType, "event", failure.EventID,
+			"attempts", attempts, "error", cause)
+	} else {
+		r.app.log.Warn("a parked saga event failed again, and was discarded or retried meanwhile",
+			"saga", failure.SagaType, "event", failure.EventID, "error", cause)
+	}
+	return sagaParkedAgain, nil
 }
 
 func cutSagaError(err error) string {

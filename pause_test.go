@@ -2,7 +2,9 @@ package snodra
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -401,4 +403,69 @@ func TestARecordHandedOutWhilePausingIsRedeliveredNotHandled(t *testing.T) {
 	waitUntil(t, "the held record after the resume", func() bool {
 		return handled.Load() == 1 && wrapper.acks.Load() == 1
 	})
+}
+
+// A processor paused from code stops consuming without leaving its subscription and its status
+// says paused; resumed, it consumes from where it stopped and its status says running. The pause
+// is kept in the message store, by "local".
+func TestAProcessorPausedLocallyStopsAndResumes(t *testing.T) {
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	var handled atomic.Int64
+	app := eventsApp(t, WithStore(store), WithEventStore(events),
+		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
+	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		handled.Add(1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.PauseProcessor(context.Background(), DefaultProcessor); err == nil {
+		t.Fatal("a pause before Start was accepted")
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
+	waitUntil(t, "the first record", func() bool { return handled.Load() == 1 })
+	waitUntil(t, "the processor running", func() bool {
+		return processorStatusOf(t, app, DefaultProcessor).GetState() == hubpb.ProcessorState_PROCESSOR_RUNNING
+	})
+
+	if err := app.PauseProcessor(context.Background(), DefaultProcessor); err != nil {
+		t.Fatalf("PauseProcessor: %v", err)
+	}
+	is(t, processorStatusOf(t, app, DefaultProcessor).GetState(), hubpb.ProcessorState_PROCESSOR_PAUSED)
+	state, err := store.Control().Get(context.Background(), DefaultProcessor)
+	if err != nil || !state.Paused || state.PausedBy != "local" {
+		t.Fatalf("the pause was not kept: %+v, %v", state, err)
+	}
+	spec := SubscriptionSpec{Name: ProcessorSubscription("orders-service", DefaultProcessor), Source: DefaultEventsSource}
+	is(t, members(t, events, spec), 1)
+	publishTestEvent(t, events, "evt-2", "orders.OrderPlaced", nil, nil)
+	neverWithin(t, 100*ms, "a delivery while paused", func() bool { return handled.Load() > 1 })
+	// The next control poll reads the pause it wrote, and keeps it.
+	is(t, processorStatusOf(t, app, DefaultProcessor).GetState(), hubpb.ProcessorState_PROCESSOR_PAUSED)
+
+	if err := app.ResumeProcessor(context.Background(), DefaultProcessor); err != nil {
+		t.Fatalf("ResumeProcessor: %v", err)
+	}
+	waitUntil(t, "the record held by the pause", func() bool { return handled.Load() == 2 })
+	waitUntil(t, "the processor running again", func() bool {
+		return processorStatusOf(t, app, DefaultProcessor).GetState() == hubpb.ProcessorState_PROCESSOR_RUNNING
+	})
+	state, err = store.Control().Get(context.Background(), DefaultProcessor)
+	if err != nil || state.Paused {
+		t.Fatalf("the resume was not kept: %+v, %v", state, err)
+	}
+
+	if err := app.PauseProcessor(context.Background(), "billing"); err == nil || !strings.Contains(err.Error(), "billing") {
+		t.Fatalf("a processor this instance does not run: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := app.PauseProcessor(cancelled, DefaultProcessor); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a pause with an ended context: %v", err)
+	}
+	is(t, processorStatusOf(t, app, DefaultProcessor).GetState(), hubpb.ProcessorState_PROCESSOR_RUNNING)
 }

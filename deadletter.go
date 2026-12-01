@@ -144,12 +144,6 @@ func (a *App) publishDeadLetterWork(p *processor, d Delivery, reason DeadLetterR
 	}
 }
 
-// retryOutcome is what one dead-letter retry did, with the protocol's result names.
-type retryOutcome struct {
-	result string
-	detail string
-}
-
 // The DeadLetterRetryOutcome.result names.
 const (
 	retryRetried      = "Retried"
@@ -163,76 +157,108 @@ const (
 	retrySkipped = "Skipped"
 )
 
-// retryDeadLetter retries one letter: stage 1 of the letter's processor runs under the record's
-// marker, and the letter is deleted in that same transaction. A SEQUENCED letter whose earlier
-// letter is still parked is Blocked; an INVALID letter is NotRetriable; one whose marker existed
-// already is Duplicate (the letter is deleted).
-func (a *App) retryDeadLetter(ctx context.Context, p *processor, letter *DeadLetter) (retryOutcome, error) {
+// retryDeadLetter retries the letter id of p (a letter that is gone, or of another processor, is
+// NotFound): stage 1 of p runs under the record's marker, and the letter is deleted in that same
+// transaction, which begins from txBase (the hub's control runs it from the handlers' base
+// context, the service's own call from its context). A SEQUENCED letter whose earlier letter is
+// still parked is Blocked; an INVALID letter is NotRetriable; one whose marker existed already is
+// Duplicate (the letter is deleted). The retries of one letter on this instance take turns, and
+// each reads the letter again once it has its turn. The error is a store failure, or ctx ending
+// (then nothing about the letter was recorded).
+func (a *App) retryDeadLetter(ctx, txBase context.Context, p *processor, id string) (RetryResult, error) {
+	unlock, err := a.adminLocks.lock(ctx, letterLockKey(id))
+	if err != nil {
+		return RetryResult{}, err
+	}
+	defer unlock()
+	letters := a.cfg.store.DeadLetters()
+	read, cancel := a.storeCall(ctx)
+	letter, err := letters.Get(read, id)
+	cancel()
+	if err != nil {
+		return RetryResult{}, err
+	}
+	if letter == nil || letter.Processor != p.name {
+		return RetryResult{Outcome: RetryNotFound}, nil
+	}
 	if letter.Reason == DeadLetterInvalid {
-		return retryOutcome{result: retryNotRetriable}, nil
+		return RetryResult{Outcome: RetryNotRetriable}, nil
 	}
 	if letter.Key != nil {
-		earlier, blocked, err := a.cfg.store.DeadLetters().Earlier(ctx, p.name, *letter.Key, letter.Position)
+		check, cancel := a.storeCall(ctx)
+		earlier, blocked, err := letters.Earlier(check, p.name, *letter.Key, letter.Position)
+		cancel()
 		if err != nil {
-			return retryOutcome{}, err
+			return RetryResult{}, err
 		}
 		if blocked {
-			return retryOutcome{result: retryBlocked, detail: earlier}, nil
+			return RetryResult{Outcome: RetryBlocked, HeadID: earlier}, nil
 		}
 	}
 	typeName := letter.EventType
 	if typeName == "" {
-		return retryOutcome{result: retryNotRetriable}, nil
+		return RetryResult{Outcome: RetryNotRetriable}, nil
 	}
-	id := letter.DedupeID()
+	dedupeID := letter.DedupeID()
 	if registered, consumed := a.registeredEventVersion(p, typeName); consumed {
 		version, ok := headerVersion(letter.Headers, HeaderSchemaVersion)
 		if !ok {
-			return retryOutcome{result: retryNotRetriable, detail: "the snodra-schema-version header is not a version"}, nil
+			return RetryResult{Outcome: RetryNotRetriable, Message: "the snodra-schema-version header is not a version"}, nil
 		}
 		if version != registered {
-			if _, err := a.cfg.store.DeadLetters().Delete(ctx, letter.ID); err != nil {
-				return retryOutcome{}, err
+			write, cancel := a.storeCall(ctx)
+			deleted, err := letters.Delete(write, letter.ID)
+			cancel()
+			if err != nil {
+				return RetryResult{}, err
 			}
-			a.skipVersion(p, typeName, id, version, registered)
+			if !deleted {
+				return RetryResult{Outcome: RetryNotFound}, nil
+			}
+			a.skipVersion(p, typeName, dedupeID, version, registered)
 			a.log.Info("a dead letter's event is another version of its type than the processor consumes; deleted the letter",
 				"processor", p.name, "letter", letter.ID, "version", version, "consumes", registered)
-			return retryOutcome{result: retrySkipped,
-				detail: fmt.Sprintf("letter is version %d, the processor consumes version %d", version, registered)}, nil
+			return RetryResult{Outcome: RetrySkipped, LetterVersion: version, ConsumedVersion: registered}, nil
 		}
 	}
 	handlers := p.handlers[typeName]
 	if len(handlers) == 0 {
 		failure := NewDeadLetterError("NoHandler", "no handler for "+typeName+" in processor "+p.name)
-		outcome, err := a.deadLetterRetryFailed(ctx, letter, failure)
-		return outcome, err
+		return a.deadLetterRetryFailed(ctx, letter, failure)
 	}
-	markerID := ProcessorMarker(p.name, id)
-	scope := eventHandling(id, typeName, letter.Headers)
-	done, duplicate, gone, failure := a.retryStage1(ctx, p, letter, markerID, typeName, handlers, scope)
+	markerID := ProcessorMarker(p.name, dedupeID)
+	scope := eventHandling(dedupeID, typeName, letter.Headers)
+	done, duplicate, gone, failure := a.retryStage1(txBase, p, letter, markerID, typeName, handlers, scope)
 	switch {
 	case gone:
-		return retryOutcome{result: retryNotFound}, nil
+		return RetryResult{Outcome: RetryNotFound}, nil
 	case duplicate:
-		if _, err := a.cfg.store.DeadLetters().Delete(ctx, letter.ID); err != nil {
-			return retryOutcome{}, err
+		write, cancel := a.storeCall(ctx)
+		_, err := letters.Delete(write, letter.ID)
+		cancel()
+		if err != nil {
+			return RetryResult{}, err
 		}
 		a.log.Info("a dead letter's event was handled before; deleted the letter",
 			"processor", p.name, "letter", letter.ID)
-		return retryOutcome{result: retryDuplicate}, nil
+		return RetryResult{Outcome: RetryDuplicate}, nil
 	case done:
 		a.log.Info("retried a dead letter", "processor", p.name, "letter", letter.ID)
-		return retryOutcome{result: retryRetried}, nil
-	default:
-		return a.deadLetterRetryFailed(ctx, letter, deadLetterErrorOf(failure))
+		return RetryResult{Outcome: RetryRetried}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		// The caller gave up while the handlers ran: the transaction rolled back, and the
+		// letter is left as it was.
+		return RetryResult{}, err
+	}
+	return a.deadLetterRetryFailed(ctx, letter, deadLetterErrorOf(failure))
 }
 
 // retryStage1 runs the letter's processor's stage 1 in one transaction with the letter's
 // deletion: done, a duplicate marker, the letter gone meanwhile, or the failure.
-func (a *App) retryStage1(ctx context.Context, p *processor, letter *DeadLetter, markerID, typeName string, handlers []*eventHandler, scope *handling) (done, duplicate, gone bool, failure error) {
+func (a *App) retryStage1(txBase context.Context, p *processor, letter *DeadLetter, markerID, typeName string, handlers []*eventHandler, scope *handling) (done, duplicate, gone bool, failure error) {
 	store := a.cfg.store
-	txctx, tx, err := store.Begin(a.handlerCtx)
+	txctx, tx, err := store.Begin(txBase)
 	if err != nil {
 		return false, false, false, fmt.Errorf("begin the retry's transaction: %w", err)
 	}
@@ -282,38 +308,39 @@ func (a *App) retryStage1(ctx context.Context, p *processor, letter *DeadLetter,
 
 // deadLetterRetryFailed records that a retry failed again: the letter stays with Attempts + 1,
 // the new error and the new last attempt, and the outcome says why.
-func (a *App) deadLetterRetryFailed(ctx context.Context, letter *DeadLetter, failure DeadLetterError) (retryOutcome, error) {
-	changed, err := a.cfg.store.DeadLetters().RecordFailure(ctx, letter.ID, failure, a.now())
+func (a *App) deadLetterRetryFailed(ctx context.Context, letter *DeadLetter, failure DeadLetterError) (RetryResult, error) {
+	write, cancel := a.storeCall(ctx)
+	defer cancel()
+	changed, err := a.cfg.store.DeadLetters().RecordFailure(write, letter.ID, failure, a.now())
 	if err != nil {
-		return retryOutcome{}, err
+		return RetryResult{}, err
 	}
 	if !changed {
-		return retryOutcome{result: retryNotFound}, nil
+		return RetryResult{Outcome: RetryNotFound}, nil
 	}
 	a.log.Warn("a dead letter's retry failed again",
 		"processor", letter.Processor, "letter", letter.ID,
 		"errorType", failure.Type, "error", failure.Message)
-	return retryOutcome{result: retryFailed, detail: failure.Message}, nil
-}
-
-// retryAllOutcome is what retrying every letter of a processor did.
-type retryAllOutcome struct {
-	retried, failed, blocked, skipped uint64
+	return RetryResult{Outcome: RetryFailed, Message: failure.Message}, nil
 }
 
 // retryAllDeadLetters retries every letter of p: per key in position order, a key stopping at
 // its first failure (its later letters count as blocked); then the keyless letters by parkedAt.
-// INVALID letters, and letters gone meanwhile, are skipped.
-func (a *App) retryAllDeadLetters(ctx context.Context, p *processor) (retryAllOutcome, error) {
-	summaries, err := a.cfg.store.DeadLetters().Summaries(ctx, p.name)
+// INVALID letters, letters gone meanwhile and letters of another version are skipped. Each
+// retry's transaction begins from txBase (see retryDeadLetter). When ctx ends part-way, the
+// counts so far come with its error.
+func (a *App) retryAllDeadLetters(ctx, txBase context.Context, p *processor) (RetryAllResult, error) {
+	read, cancel := a.storeCall(ctx)
+	summaries, err := a.cfg.store.DeadLetters().Summaries(read, p.name)
+	cancel()
 	if err != nil {
-		return retryAllOutcome{}, err
+		return RetryAllResult{}, err
 	}
-	var outcome retryAllOutcome
+	var outcome RetryAllResult
 	retriable := make([]DeadLetterSummary, 0, len(summaries))
 	for _, summary := range summaries {
 		if summary.Reason == DeadLetterInvalid {
-			outcome.skipped++
+			outcome.Skipped++
 			continue
 		}
 		retriable = append(retriable, summary)
@@ -356,41 +383,29 @@ func (a *App) retryAllDeadLetters(ctx context.Context, p *processor) (retryAllOu
 		stopped := false
 		for _, summary := range group {
 			if stopped {
-				outcome.blocked++
+				outcome.Blocked++
 				continue
 			}
-			letter, err := a.cfg.store.DeadLetters().Get(ctx, summary.ID)
+			result, err := a.retryDeadLetter(ctx, txBase, p, summary.ID)
 			if err != nil {
 				return outcome, err
 			}
-			if letter == nil {
-				outcome.skipped++
-				continue
-			}
-			if letter.Processor != p.name {
-				outcome.skipped++
-				continue
-			}
-			result, err := a.retryDeadLetter(ctx, p, letter)
-			if err != nil {
-				return outcome, err
-			}
-			switch result.result {
-			case retryRetried, retryDuplicate:
-				outcome.retried++
-			case retryFailed:
-				outcome.failed++
+			switch result.Outcome {
+			case RetryRetried, RetryDuplicate:
+				outcome.Retried++
+			case RetryFailed:
+				outcome.Failed++
 				stopped = true
-			case retryBlocked:
-				outcome.blocked++
+			case RetryBlocked:
+				outcome.Blocked++
 				stopped = true
 			default:
-				outcome.skipped++
+				outcome.Skipped++
 			}
 		}
 	}
 	a.log.Info("retried a processor's dead letters",
-		"processor", p.name, "retried", outcome.retried, "failed", outcome.failed,
-		"blocked", outcome.blocked, "skipped", outcome.skipped)
+		"processor", p.name, "retried", outcome.Retried, "failed", outcome.Failed,
+		"blocked", outcome.Blocked, "skipped", outcome.Skipped)
 	return outcome, nil
 }

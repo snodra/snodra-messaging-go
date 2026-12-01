@@ -200,24 +200,44 @@ func (c *controlPlane) guarded(ctx context.Context, req *hubpb.ControlRequest) (
 // the subscription (or starts again), and the reset lock is not touched.
 func (c *controlPlane) setPaused(ctx context.Context, req *hubpb.ControlRequest, paused bool) *hubpb.ControlReply {
 	a := c.app
-	if a.cfg.store == nil {
-		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
-			"the instance has no message store to keep the pause in")
-	}
-	if err := a.cfg.store.Control().SetPaused(ctx, req.GetProcessor(), paused, req.GetControlId(), a.now()); err != nil {
+	p := a.processorByName(req.GetProcessor())
+	if err := a.setProcessorPaused(ctx, p, paused, req.GetControlId()); err != nil {
+		message := err.Error()
 		if errors.Is(err, ErrUnsupported) {
-			return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
-				"the message store has no processor control port")
+			message = noPausePort
 		}
-		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED, err.Error())
-	}
-	if p := a.processorByName(req.GetProcessor()); p != nil {
-		p.run.applyPaused(paused)
+		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED, message)
 	}
 	if paused {
 		return controlOK(req, "paused")
 	}
 	return controlOK(req, "resumed, consuming again")
+}
+
+// The texts of a pause or resume that cannot be kept.
+const (
+	noPauseStore = "the instance has no message store to keep the pause in"
+	noPausePort  = "the message store has no processor control port"
+)
+
+// setProcessorPaused keeps the pause (or resume) of p in the message store, by by (a control id,
+// or "local"), then applies it here: consumption stops without leaving the subscription (or
+// starts again), the reset lock is not touched, and the other instances follow at their next
+// control poll. The store write is bounded like the library's other writes.
+func (a *App) setProcessorPaused(ctx context.Context, p *processor, paused bool, by string) error {
+	if a.cfg.store == nil {
+		return errors.New(noPauseStore)
+	}
+	write, cancel := a.storeCall(ctx)
+	defer cancel()
+	if err := a.cfg.store.Control().SetPaused(write, p.name, paused, by, a.now()); err != nil {
+		if errors.Is(err, ErrUnsupported) {
+			return fmt.Errorf("%s: %w", noPausePort, err)
+		}
+		return err
+	}
+	p.run.applyPaused(paused)
+	return nil
 }
 
 // deadLettersMode refuses every dead-letter action outside mode collection.
@@ -273,10 +293,10 @@ func (c *controlPlane) deadLetterRetry(ctx context.Context, req *hubpb.ControlRe
 		return refusal
 	}
 	if letter == nil {
-		return controlRetry(req, retryOutcome{result: retryNotFound})
+		return controlRetry(req, RetryResult{Outcome: RetryNotFound})
 	}
 	p := c.app.processorByName(req.GetProcessor())
-	outcome, err := c.app.retryDeadLetter(ctx, p, letter)
+	outcome, err := c.app.retryDeadLetter(ctx, c.app.handlerCtx, p, id)
 	if err != nil {
 		return c.deadLetterFailure(req, err)
 	}
@@ -289,17 +309,17 @@ func (c *controlPlane) deadLetterRetryAll(ctx context.Context, req *hubpb.Contro
 		return refusal
 	}
 	p := c.app.processorByName(req.GetProcessor())
-	outcome, err := c.app.retryAllDeadLetters(ctx, p)
+	outcome, err := c.app.retryAllDeadLetters(ctx, c.app.handlerCtx, p)
 	if err != nil {
 		return c.deadLetterFailure(req, err)
 	}
 	return &hubpb.ControlReply{
 		ControlId: req.GetControlId(),
 		Result: &hubpb.ControlReply_RetryAll{RetryAll: &hubpb.DeadLetterRetryAllOutcome{
-			Retried: outcome.retried,
-			Failed:  outcome.failed,
-			Blocked: outcome.blocked,
-			Skipped: outcome.skipped,
+			Retried: uint64(outcome.Retried),
+			Failed:  uint64(outcome.Failed),
+			Blocked: uint64(outcome.Blocked),
+			Skipped: uint64(outcome.Skipped),
 		}},
 	}
 }
@@ -321,7 +341,7 @@ func (c *controlPlane) deadLetterDiscard(ctx context.Context, req *hubpb.Control
 		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_NOT_FOUND,
 			"no dead letter "+id+" in processor "+req.GetProcessor())
 	}
-	deleted, err := c.app.cfg.store.DeadLetters().Delete(ctx, id)
+	deleted, err := c.app.discardDeadLetter(ctx, req.GetProcessor(), id)
 	if err != nil {
 		return c.deadLetterFailure(req, err)
 	}
@@ -329,13 +349,14 @@ func (c *controlPlane) deadLetterDiscard(ctx context.Context, req *hubpb.Control
 		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_NOT_FOUND,
 			"no dead letter "+id+" in processor "+req.GetProcessor())
 	}
-	c.app.log.Info("discarded a dead letter", "processor", req.GetProcessor(), "letter", id)
 	return controlOK(req, "discarded")
 }
 
 // letterOf is the letter id of the request's processor, nil when it does not exist there.
 func (c *controlPlane) letterOf(ctx context.Context, req *hubpb.ControlRequest, id string) (*DeadLetter, *hubpb.ControlReply) {
-	letter, err := c.app.cfg.store.DeadLetters().Get(ctx, id)
+	read, cancel := c.app.storeCall(ctx)
+	defer cancel()
+	letter, err := c.app.cfg.store.DeadLetters().Get(read, id)
 	if err != nil {
 		return nil, c.deadLetterFailure(req, err)
 	}
@@ -401,12 +422,13 @@ func controlOK(req *hubpb.ControlRequest, detail string) *hubpb.ControlReply {
 }
 
 // controlRetry is a ControlReply.retry with its outcome.
-func controlRetry(req *hubpb.ControlRequest, outcome retryOutcome) *hubpb.ControlReply {
+func controlRetry(req *hubpb.ControlRequest, outcome RetryResult) *hubpb.ControlReply {
+	result, detail := retryResultWire(outcome)
 	return &hubpb.ControlReply{
 		ControlId: req.GetControlId(),
 		Result: &hubpb.ControlReply_Retry{Retry: &hubpb.DeadLetterRetryOutcome{
-			Result: outcome.result,
-			Detail: cutUTF8Bytes(outcome.detail, maxControlTextBytes),
+			Result: result,
+			Detail: cutUTF8Bytes(detail, maxControlTextBytes),
 		}},
 	}
 }
