@@ -136,7 +136,7 @@ func TestAStartEventStartsOneSagaAndSendsItsCommand(t *testing.T) {
 		ExpectAssociation("orderId", "o-1").
 		ExpectDispatchedCommands(requestPayment{OrderID: "o-1", Cents: 4200}).
 		ExpectPublishedEvents().
-		ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime.Add(payWithin))
+		ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime().Add(payWithin))
 }
 
 // What the given events caused is not expected; what every When… step after the last Given…
@@ -150,7 +150,7 @@ func TestGivenEventsAreNotPartOfTheExpectations(t *testing.T) {
 		WhenEvent(orderPlaced{OrderID: "o-3", Cents: 3}).
 		ExpectActiveSagas(3).
 		ExpectDispatchedCommands(requestPayment{OrderID: "o-2", Cents: 2}, requestPayment{OrderID: "o-3", Cents: 3}).
-		GivenCurrentTime(snodratest.DefaultTime).
+		GivenCurrentTime(snodratest.DefaultTime()).
 		WhenEvent(orderPlaced{OrderID: "o-4", Cents: 4}).
 		ExpectDispatchedCommands(requestPayment{OrderID: "o-4", Cents: 4})
 }
@@ -342,7 +342,7 @@ func TestAMismatchNamesWhatWasExpectedAndWhatWasFound(t *testing.T) {
 			f.WhenEvent(placed).ExpectAssociation("orderId", "o-2")
 		}, []string{"expected a live saga associated with orderId=o-2", "[orderId=o-1]"}},
 		{"deadline", func(f *snodratest.SagaFixture[orderState]) {
-			f.WhenEvent(placed).ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime)
+			f.WhenEvent(placed).ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime())
 		}, []string{"expected a deadline 'payment-timeout' at 2026-01-01T00:00:00Z",
 			"'payment-timeout' at 2026-01-01T00:12:00Z"}},
 		{"no deadlines", func(f *snodratest.SagaFixture[orderState]) {
@@ -405,11 +405,11 @@ func TestExpectationsReadTheStateAfterAGivenStep(t *testing.T) {
 		GivenEvents(orderPlaced{OrderID: "o-1", Cents: 4200}).
 		ExpectActiveSagas(1).
 		ExpectAssociation("orderId", "o-1").
-		ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime.Add(payWithin)).
+		ExpectScheduledDeadline("payment-timeout", snodratest.DefaultTime().Add(payWithin)).
 		ExpectDispatchedCommands()
 	newOrderFixture(t).
 		WhenEvent(orderPlaced{OrderID: "o-1", Cents: 4200}).
-		GivenCurrentTime(snodratest.DefaultTime.Add(time.Minute)).
+		GivenCurrentTime(snodratest.DefaultTime().Add(time.Minute)).
 		ExpectActiveSagas(1).
 		ExpectPublishedEvents().
 		WhenEvent(orderShipped{OrderID: "o-1"}).

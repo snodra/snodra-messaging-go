@@ -9,7 +9,7 @@
 //		snodratest.NewSagaFixture(t, "payments", paymentSaga). // the definition given to HandleSaga
 //			WhenEvent(OrderPlaced{OrderID: "o1", Cents: 42}).
 //			ExpectDispatchedCommands(RequestCharge{PaymentRef: "pay-o1", Cents: 42}).
-//			ExpectScheduledDeadline("charge-timeout", snodratest.DefaultTime.Add(15*time.Minute))
+//			ExpectScheduledDeadline("charge-timeout", snodratest.DefaultTime().Add(15*time.Minute))
 //	}
 //
 // [NewInMemory] starts the service's app on the in-memory stores without a hub; the test publishes

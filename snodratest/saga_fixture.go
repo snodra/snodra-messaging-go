@@ -19,7 +19,7 @@ import (
 
 // DefaultTime is the saga fixture's clock until [SagaFixture.GivenCurrentTime] sets it:
 // 2026-01-01T00:00:00Z.
-var DefaultTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+func DefaultTime() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
 
 // maxDeadlinesPerStep bounds the deadlines one WhenTimeElapses fires: more means a deadline keeps
 // rescheduling itself. A variable so that a test of the package can lower it.
@@ -73,7 +73,7 @@ type SagaFixture[S any] struct {
 // [snodra.HandleSaga]. A definition error fails the test.
 func NewSagaFixture[S any](t testing.TB, name string, define func(*snodra.SagaDefinition[S])) *SagaFixture[S] {
 	t.Helper()
-	f := &SagaFixture[S]{tb: t, name: name, now: DefaultTime, store: snodra.NewMemoryMessageStore()}
+	f := &SagaFixture[S]{tb: t, name: name, now: DefaultTime(), store: snodra.NewMemoryMessageStore()}
 	app, err := snodra.New(snodra.Service("saga-fixture"), seam.WithoutHubs().(snodra.Option),
 		snodra.WithStore(f.store), snodra.WithEventStore(snodra.NewMemoryEventStore()),
 		snodra.SagaMaxAttempts(1), snodra.Logger(slog.New(slog.NewTextHandler(io.Discard, nil))))
