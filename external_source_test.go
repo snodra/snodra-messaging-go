@@ -25,6 +25,7 @@ type partnerTopic struct {
 	closes        atomic.Int64
 	failSubscribe atomic.Int64 // the next n subscribes fail
 	failAcks      atomic.Int64 // the next n acks fail
+	dropOnRefusal atomic.Bool  // a refused ack also breaks the connection: the next read fails
 	failNext      atomic.Int64 // the next n reads fail
 	panicOnNext   atomic.Bool
 
@@ -89,6 +90,9 @@ func (s *partnerSubscription) Next(ctx context.Context) (SubscriptionEvent, erro
 
 func (s *partnerSubscription) Ack(segment, position string) error {
 	if s.topic.failAcks.Add(-1) >= 0 {
+		if s.topic.dropOnRefusal.Load() {
+			s.topic.failNext.Store(1)
+		}
 		return errors.New("the commit was refused")
 	}
 	s.topic.mu.Lock()
@@ -217,7 +221,10 @@ func TestTheRecordsCorrelationIdIsTheEvents(t *testing.T) {
 
 func TestARedeliveredRecordIsAppliedOnce(t *testing.T) {
 	topic := newPartnerTopic(t)
-	topic.failAcks.Store(1) // the first commit is refused: the subscription ends and the record comes again
+	// The first commit is refused and the connection drops with it: the record was handled, never
+	// acknowledged, and comes again to the next subscription.
+	topic.failAcks.Store(1)
+	topic.dropOnRefusal.Store(true)
 	tr := &printerTranslator{}
 	app, store, handlers := sourceApp(t, topic, tr)
 	start(t, app)
@@ -229,8 +236,76 @@ func TestARedeliveredRecordIsAppliedOnce(t *testing.T) {
 	is(t, strings.Join(handlers.jobs(), ","), "j2")
 	is(t, hooksOf(t, store, "j2"), 1)
 	if topic.subscribes.Load() < 2 {
-		t.Fatalf("subscribed %d times, want a second subscription after the refused commit", topic.subscribes.Load())
+		t.Fatalf("subscribed %d times, want a second subscription after the dropped connection", topic.subscribes.Load())
 	}
+}
+
+func TestARefusedAcknowledgementKeepsTheSubscription(t *testing.T) {
+	topic := newPartnerTopic(t)
+	topic.failAcks.Store(1)
+	tr := &printerTranslator{}
+	app, _, handlers := sourceApp(t, topic, tr)
+	start(t, app)
+
+	topic.produce(t, `{"jobId":"j2","status":"done"}`, nil)
+	topic.produce(t, `{"jobId":"j3","status":"done"}`, nil)
+	waitForAcks(t, topic, 1) // the second record's acknowledgement covers the first
+
+	is(t, strings.Join(topic.acks(), ","), "0@1")
+	is(t, strings.Join(handlers.jobs(), ","), "j2,j3")
+	is(t, topic.subscribes.Load(), int64(1))
+	is(t, topic.closes.Load(), int64(0))
+}
+
+func TestEachAttemptReadsTheRecordAsProduced(t *testing.T) {
+	topic := newPartnerTopic(t)
+	var payloads []string
+	var mu sync.Mutex
+	app, _, handlers := ingressApp(t, ExternalSource("printer", topic, func(r ExternalRecord) (*TranslatedEvent, error) {
+		mu.Lock()
+		payloads = append(payloads, string(r.Payload))
+		first := len(payloads) == 1
+		mu.Unlock()
+		if first {
+			copy(r.Payload, "XXXXXXXX") // a translator that scribbles on its input, then fails
+			return nil, errors.New("cannot translate yet")
+		}
+		var body whHook
+		if err := json.Unmarshal(r.Payload, &body); err != nil {
+			return nil, err
+		}
+		return &TranslatedEvent{Event: body}, nil
+	}))
+	start(t, app)
+
+	topic.produce(t, `{"jobId":"j4","status":"done"}`, nil)
+	waitForAcks(t, topic, 1)
+	mu.Lock()
+	defer mu.Unlock()
+	is(t, len(payloads), 2)
+	is(t, payloads[1], `{"jobId":"j4","status":"done"}`)
+	is(t, strings.Join(handlers.jobs(), ","), "j4")
+}
+
+// namedTopic is a partner topic whose provider knows its source's name.
+type namedTopic struct {
+	*partnerTopic
+	name string
+}
+
+func (n namedTopic) Name() string { return n.name }
+
+func TestAProviderOfAnotherNameIsRefused(t *testing.T) {
+	topic := newPartnerTopic(t)
+	tr := &printerTranslator{}
+	_, err := New(Service("orders-service"), Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
+		ExternalSource("printer", namedTopic{topic, "printing"}, tr.translate))
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "'printer'") || !strings.Contains(err.Error(), "'printing'") {
+		t.Fatalf("got %v, want an ErrInvalid naming both names", err)
+	}
+	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
+		ExternalSource("printer", namedTopic{topic, "printer"}, tr.translate))
+	_ = app
 }
 
 func TestATranslatorsDedupeKeyWins(t *testing.T) {

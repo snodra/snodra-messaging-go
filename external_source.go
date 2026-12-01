@@ -1,6 +1,7 @@
 package snodra
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -78,7 +79,8 @@ type externalSource struct {
 // no header of the record ever becomes a caller or a forwarded token.
 //
 // A record is acknowledged only after the dispatch returned, or when it is ignored or given up:
-// at least once. A translator or handler error retries it, up to the consumer's attempts with the
+// at least once. A refused acknowledgement is logged and the reader goes on: a later one covers
+// the record, and a redelivery is skipped by the markers. A translator or handler error retries it, up to the consumer's attempts with the
 // consumer's backoff between them (five, one second apart), then logs it (never its payload),
 // skips it and acknowledges it; an error wrapping [ErrInvalid] skips it at once. Such a record is
 // never a dead letter, and the source goes on with the next one. A subscription whose read fails
@@ -88,8 +90,9 @@ type externalSource struct {
 // retry a poison record without end.
 //
 // A pause or a reset of a processor stops none of this: they act on the processors'
-// subscriptions only. Use name in the provider too (the Kafka add-on's default consumer group is
-// "<service>.external.<name>").
+// subscriptions only. Give the provider the same name (the Kafka add-on's default consumer group is
+// "<service>.external.<name>"): a provider with a Name method that answers another name is refused
+// by [New] with an error wrapping [ErrInvalid].
 //
 // The name must not be blank, must not hold spaces at its ends, must be unique among the sources,
 // and must not be one of the names "failed", "ingress", "processor" and "saga" (its dedupe ids
@@ -106,6 +109,10 @@ func ExternalSource(name string, provider ExternalSourceProvider, translate Exte
 		}
 		if isNilValue(provider) {
 			return fmt.Errorf("snodra: external source '%s' needs a provider (the add-on that reads the partner's source)", name)
+		}
+		if named, ok := provider.(interface{ Name() string }); ok && named.Name() != name {
+			return fmt.Errorf("%w: external source '%s' is given a provider named '%s': give both the same name (the provider's consumer group and the dedupe ids follow it)",
+				ErrInvalid, name, named.Name())
 		}
 		if translate == nil {
 			return fmt.Errorf("snodra: external source '%s' needs a translator that turns the partner's records into events", name)
@@ -218,10 +225,13 @@ func (a *App) readSourceOnce(ctx context.Context, s externalSource) (delivered b
 			if !a.handleSourceRecord(ctx, s, event) {
 				return delivered, nil // stopped between two attempts: not acknowledged
 			}
-			// Acknowledged only now: applied, ignored or given up. A refused acknowledgement
-			// ends the subscription; the record comes again and its markers skip it.
+			// Acknowledged only now: applied, ignored or given up. A refused acknowledgement is
+			// logged and the subscription goes on: a later acknowledgement covers this record too,
+			// and should it come again its markers skip it.
 			if err := sub.Ack(event.Segment, event.Position); err != nil {
-				return delivered, fmt.Errorf("acknowledge %s-%s@%s: %w", s.provider.Source(), event.Segment, event.Position, err)
+				a.log.Warn("a record of an external source could not be acknowledged",
+					"source", s.name, "from", s.provider.Source(), "segment", event.Segment,
+					"position", event.Position, "error", err)
 			}
 		}
 		if message := sub.TakeError(); message != "" {
@@ -243,7 +253,7 @@ func (a *App) handleSourceRecord(ctx context.Context, s externalSource, d Delive
 	settings := a.cfg.events
 	for attempt := 1; ; attempt++ {
 		record := ExternalRecord{Source: s.provider.Source(), Key: copyStringPointer(d.Key),
-			Headers: copyStringMap(d.Headers), Payload: d.Payload, Segment: d.Segment, Position: d.Position}
+			Headers: copyStringMap(d.Headers), Payload: bytes.Clone(d.Payload), Segment: d.Segment, Position: d.Position}
 		failure := a.applySourceRecord(s, record)
 		if failure == nil {
 			return true
