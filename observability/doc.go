@@ -59,8 +59,8 @@
 //   - snodra.sagas.started, snodra.sagas.ended (counters; type): saga instances an event started,
 //     and that an event or a deadline ended, per saga type, once the handling committed.
 //   - snodra.saga.events (counter; type, outcome): each handling of an event by a saga type:
-//     handled, no_match (no live instance matched and it starts none), conflict (one per attempt
-//     that lost a race and is retried) or parked. A duplicate counts nothing.
+//     handled, no_match (no live instance matched and it starts none), conflict (an attempt lost a
+//     race: one per lost attempt; the last is then parked) or parked. A duplicate counts nothing.
 //   - snodra.deadlines.fired (counter; name): deadlines whose handler ran, per deadline name.
 //   - snodra.external.calls (counter; handler, outcome): calls of an idempotent handler, handler
 //     the handled message's type: succeeded, replayed (a stored success returned), failed (for

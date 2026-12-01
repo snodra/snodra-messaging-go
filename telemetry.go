@@ -17,8 +17,9 @@ import (
 // certificate rotations, credential refreshes, the outbox relay's sends, the records its event
 // processors consume and their handling times, the sagas' work (instances started and ended,
 // event handlings, fired deadlines, failure notices nobody handled), the idempotent handlers'
-// calls, the gauges and the handling of a request, for metrics and traces. The default is [NopInstrumentation]; the observability module of this repository
-// implements it on OpenTelemetry (see [Telemetry]).
+// calls, the gauges and the handling of a request, for metrics and traces. The default is
+// [NopInstrumentation]; the observability module of this repository implements it on
+// OpenTelemetry (see [Telemetry]).
 //
 // Every method runs on a hot path of the library: an implementation must return quickly and
 // never block. A panic in one is recovered and logged once; the library goes on without it.
@@ -85,9 +86,9 @@ type Instrumentation interface {
 	SagaEnded(sagaType string)
 	// SagaEvent records one handling of an event by a saga type: outcome is "handled" (it was
 	// applied to an instance, or started one), "no_match" (no live instance matched and it starts
-	// none), "conflict" (an attempt lost a race for an instance or its marker and is retried; one
-	// per lost attempt) or "parked" (its attempts failed and it was parked). A duplicate records
-	// nothing.
+	// none), "conflict" (an attempt lost a race for an instance or its marker: one per lost
+	// attempt; the last is then parked) or "parked" (its attempts failed and it was parked). A
+	// duplicate records nothing.
 	SagaEvent(sagaType, outcome string)
 	// DeadlineFired records a deadline of a saga whose handler ran, once its firing committed;
 	// name is the deadline's name.
