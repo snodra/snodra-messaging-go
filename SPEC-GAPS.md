@@ -789,3 +789,17 @@ settled; where an entry is settled its behaviour is the specification. The code 
   panic and settles the record `UNKNOWN` with the same marker, its SG-48 (`snodra/_external.py`).
 - **Question:** should a panic be `UNKNOWN` (this library, the safe answer) or `FAILED` (Kotlin)?
 - **Wire change:** no.
+
+### SG-55: a shared query type in a service without a hub
+
+- **Specification:** [protocol.md, Requests a service answers itself](https://snodra.damoreira.com/docs/library-authors/protocol/#requests-a-service-answers-itself)
+  answers in-process a command, or a query that is not shared, of a type the service handles itself, and sends a
+  shared query type through the hub, which spreads it over every owner;
+  [writing-a-library.md, Retries and failures](https://snodra.damoreira.com/docs/library-authors/writing-a-library/#retries-and-failures)
+  says a service without a hub knows only its own handlers. No page says what a point query of a shared type the
+  service owns does when there is no hub to spread it.
+- **This library:** answers it in-process with the service's own handler, as any query of its own type, when the
+  service runs without a hub (`HubDisabled`); with a hub it goes through the hub as before (`local.go`).
+- **Question:** is the in-process answer the specification, or does a service without a hub fail a shared query as
+  never sent?
+- **Wire change:** no.

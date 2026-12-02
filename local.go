@@ -35,6 +35,7 @@ func (a *App) localHandler(kind hubpb.RequestKind, m Message) (*handler, string)
 		if h.kind != kindCommand {
 			return nil, ""
 		}
+	// TODO(spec-gap): SG-55 (a shared query type is answered in-process without a hub).
 	case h.kind == kindCommand || h.cfg.shared && !a.cfg.withoutHubs:
 		return nil, ""
 	}
