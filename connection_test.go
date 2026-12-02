@@ -588,3 +588,19 @@ func awaitHubs(t *testing.T, app *App, n int) {
 		time.Sleep(5 * ms)
 	}
 }
+
+// M4: an ack of a stream that is no longer the current one names the hub but does not clear the
+// connection's refusal: only the current stream's ack does.
+func TestAnAckOfAnOldStreamKeepsTheRefusal(t *testing.T) {
+	app := newApp(t, Hubs("hub:7000"))
+	c := newHubConn(app, "hub:7000")
+	c.current = &streamRef{}
+	c.rejected(Rejection{Hub: "hub:7000", Code: "PERMISSION_DENIED", Message: "no ACL entry", At: time.Now()}, false)
+	c.wentLive(&streamRef{}, &hubpb.RegisterAck{HubId: "hub-9"}, 0, nil)
+	refused, acked := c.registration()
+	if refused == nil || refused.Rejection.Code != "PERMISSION_DENIED" {
+		t.Fatalf("the refusal after an old stream's ack: %v", refused)
+	}
+	is(t, acked, false)
+	is(t, c.hubLabel(), "hub-9")
+}
