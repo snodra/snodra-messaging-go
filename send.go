@@ -302,7 +302,7 @@ func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, r
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", ErrNeverSent, err)
 	}
-	if !app.cfg.alwaysRouteThroughHub {
+	if !app.cfg.alwaysRouteThroughHub || app.cfg.withoutHubs {
 		app.mu.Lock()
 		h := app.handlers[typ]
 		app.mu.Unlock()

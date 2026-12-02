@@ -360,8 +360,19 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	is(t, cfg.withoutHubs, false)
 	cfg = defaultConfig()
 	is(t, cfg.applyEnv(env(map[string]string{"SNODRA_SERVER_ENABLED": "maybe"})) != nil, true)
-	_, err = New(Service("orders-service"), HubDisabled(), AlwaysRouteThroughHub(true))
-	if err == nil || !strings.Contains(err.Error(), "AlwaysRouteThroughHub") {
-		t.Fatalf("a hubless service routing through the hub: %v", err)
-	}
+}
+
+// Without a hub, AlwaysRouteThroughHub has no effect: the service knows only its own handlers.
+func TestAlwaysRouteThroughHubHasNoEffectWithoutAHub(t *testing.T) {
+	app, err := New(Service("orders-service"), HubDisabled(), AlwaysRouteThroughHub(true), withTimings(scaled()))
+	is(t, err, nil)
+	is(t, HandleCommand(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
+		return Receipt{OrderID: p.OrderID, Total: 5}, nil
+	}), nil)
+	is(t, app.Start(context.Background()), nil)
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-2"})
+	is(t, err, nil)
+	is(t, r, Receipt{OrderID: "o-2", Total: 5})
+	is(t, app.sagaCommandLocal("orders.PlaceOrder"), true)
 }

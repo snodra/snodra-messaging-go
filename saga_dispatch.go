@@ -407,9 +407,9 @@ func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) 
 const sagaHubGuard = 11 * time.Second
 
 // sagaCommandLocal reports whether a command would be answered by this service's own handler
-// rather than through the hub. (AlwaysRouteThroughHub is refused without a hub.)
+// rather than through the hub; without a hub AlwaysRouteThroughHub has no effect.
 func (a *App) sagaCommandLocal(typ string) bool {
-	if a.cfg.alwaysRouteThroughHub {
+	if a.cfg.alwaysRouteThroughHub && !a.cfg.withoutHubs {
 		return false
 	}
 	a.mu.Lock()
