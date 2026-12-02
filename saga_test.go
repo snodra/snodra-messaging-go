@@ -2201,9 +2201,20 @@ func TestAHubNoHandlerIsTransient(t *testing.T) {
 // G-41: in a service without a hub, a saga command no handler of the service takes is given up at
 // once with the permanent reason NO_HANDLER; one it handles is sent in-process.
 func TestANoHandlerWithoutAHubIsAPermanentSagaFailure(t *testing.T) {
+	noHandlerWithoutAHub(t)
+}
+
+// Without a hub AlwaysRouteThroughHub has no effect on the relay either: the handled command still
+// runs in-process, and only the unhandled one ends as NO_HANDLER.
+func TestTheSagaRelayIgnoresAlwaysRouteThroughHubWithoutAHub(t *testing.T) {
+	noHandlerWithoutAHub(t, AlwaysRouteThroughHub(true))
+}
+
+func noHandlerWithoutAHub(t *testing.T, opts ...Option) {
+	t.Helper()
 	store := NewMemoryMessageStore()
-	app := newApp(t, HubDisabled(), WithStore(store), WithEventStore(NewMemoryEventStore()),
-		withEventSettings(consumerSettings()), OutboxEnabled(false))
+	app := newApp(t, append([]Option{HubDisabled(), WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(consumerSettings()), OutboxEnabled(false)}, opts...)...)
 	var placed atomic.Int64
 	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
 		placed.Add(1)
