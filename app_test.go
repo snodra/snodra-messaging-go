@@ -224,7 +224,7 @@ func TestReadyAfterShutdownIsTheShutdownError(t *testing.T) {
 	s.RecvRegister(t) // the empty Register: the shutdown began
 	is(t, errors.Is(app.Ready(ctxWithin(t, time.Second)), errShutDown), true)
 	s.Close(codes.OK, "")
-	<-done
+	is(t, <-done, nil)
 	is(t, errors.Is(app.Ready(ctxWithin(t, time.Second)), errShutDown), true)
 }
 
