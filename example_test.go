@@ -184,7 +184,9 @@ func (CancelOrder) MessageType() string { return "orders.CancelOrder" }
 func cancelOrder(context.Context, CancelOrder) (snodra.Empty, error) { return snodra.Empty{}, nil }
 
 func Example_messageGuard() {
-	app, err := snodra.New(snodra.Service("orders-service"), snodra.Hubs("hub.example.test:7000"))
+	// A guard needs the issuer's keys, to verify the caller's token.
+	app, err := snodra.New(snodra.Service("orders-service"), snodra.Hubs("hub.example.test:7000"),
+		snodra.JWKS("https://idp.example.test/jwks", "https://idp.example.test"))
 	if err != nil {
 		return
 	}
