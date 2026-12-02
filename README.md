@@ -94,7 +94,10 @@ streams, permits, retries and timeouts.
   in memory (`GivenEvents`, `WhenEvent`, `WhenCommandFailed`, `WhenTimeElapses`, then `ExpectDispatchedCommands`,
   `ExpectPublishedEvents`, `ExpectScheduledDeadline`, `ExpectSagaEnded` and the rest), failing the test with what it
   expected and what it found; `snodratest.NewInMemory` runs the service's app on the in-memory stores without a hub,
-  publishes events to it and reads back what it published, its dead letters and its processed markers.
+  publishes events to it and reads back what it published, its dead letters and its processed markers;
+  `snodratest.NewHub` is an in-process hub on a loopback port that routes commands and queries (point,
+  scatter-gather, streaming, subscription) between the services connected to it, with `Registered` and `Control`
+  (a processor control request to one instance), so services are tested against each other without a container.
 - **Settings**: every setting is an option and a `SNODRA_*` variable that `FromEnv` reads, with the shared defaults:
   the hub connection, the events (`SubscriptionPrefix`, the outbox relay, the consumer, the dead letters), the sagas
   (`SagasEnabled`, `SagaMaxAttempts`, `SagaRelay`), the deadlines (`Deadlines`) and the idempotent calls

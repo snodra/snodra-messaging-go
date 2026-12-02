@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"sync"
 	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
@@ -36,7 +37,15 @@ const (
 // and event contracts of every Register are ignored (neither judged nor kept), so a Register
 // with types and no contracts is accepted. It is for tests that script raw Registers; the default
 // judges them.
-func WithoutCatalogue() Option { return func(h *Hub) { h.catalogueOff = true } }
+func WithoutCatalogue() Option { return func(h *Hub) { h.cat.off = true } }
+
+// catalogue is the contracts a hub holds: those of every registered stream, judged by admit. A
+// stream is known by a key of the hub's choosing (its *Stream, or a [Router]'s session).
+type catalogue struct {
+	mu    sync.Mutex
+	off   bool
+	lives []liveStream
+}
 
 type contractKey struct {
 	typ              string
@@ -60,17 +69,19 @@ type canonicalContract struct{ payload, response []byte }
 
 // Contracts is every live command and query contract, as declared, sorted by type, then payload
 // version, then response version; one entry per (type, versions), the first declaration of it.
-func (h *Hub) Contracts() []*hubpb.MessageContract {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *Hub) Contracts() []*hubpb.MessageContract { return h.cat.contracts() }
+
+func (c *catalogue) contracts() []*hubpb.MessageContract {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	seen := map[contractKey]bool{}
 	var out []*hubpb.MessageContract
-	for _, l := range h.liveStreams() {
-		for _, c := range l.messages {
-			key := contractKey{c.GetType(), version(c.GetPayloadVersion()), version(c.GetResponseVersion())}
+	for _, l := range c.lives {
+		for _, m := range l.live.messages {
+			key := contractKey{m.GetType(), version(m.GetPayloadVersion()), version(m.GetResponseVersion())}
 			if !seen[key] {
 				seen[key] = true
-				out = append(out, c)
+				out = append(out, m)
 			}
 		}
 	}
@@ -89,13 +100,15 @@ func (h *Hub) Contracts() []*hubpb.MessageContract {
 
 // EventContracts is every live event contract, as declared, sorted by type, then payload version;
 // one entry per (type, version), the first declaration of it.
-func (h *Hub) EventContracts() []*hubpb.EventContract {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *Hub) EventContracts() []*hubpb.EventContract { return h.cat.eventContracts() }
+
+func (c *catalogue) eventContracts() []*hubpb.EventContract {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	seen := map[eventKey]bool{}
 	var out []*hubpb.EventContract
-	for _, l := range h.liveStreams() {
-		for _, e := range l.declared {
+	for _, l := range c.lives {
+		for _, e := range l.live.declared {
 			key := eventKey{e.GetType(), version(e.GetPayloadVersion())}
 			if !seen[key] {
 				seen[key] = true
@@ -113,69 +126,59 @@ func (h *Hub) EventContracts() []*hubpb.EventContract {
 	return out
 }
 
-// liveStreams are the declarations of the registered streams, in the order the streams
-// registered. Called with h.mu held.
-func (h *Hub) liveStreams() []*live {
-	out := make([]*live, 0, len(h.lives))
-	for _, s := range h.lives {
-		out = append(out, s.live)
-	}
-	return out
-}
-
 func version(v uint32) uint32 { return max(v, 1) }
 
-// admit judges the Register r of stream s as the hub with its catalogue on does: the status to
-// close the stream with, or codes.OK, and, when it is accepted, makes its contracts live in place
-// of those of the stream's earlier Register.
-func (h *Hub) admit(s *Stream, r *hubpb.Register) (codes.Code, string) {
-	if h.catalogueOff {
+// admit judges the Register r of the stream known as s as the hub with its catalogue on does:
+// the status to close the stream with, or codes.OK, and, when it is accepted, makes its contracts
+// live in place of those of the stream's earlier Register and of any other stream of the instance.
+func (c *catalogue) admit(s any, r *hubpb.Register) (codes.Code, string) {
+	if c.off {
 		return codes.OK, ""
 	}
 	declared, code, msg := parseContracts(r)
 	if code != codes.OK {
 		return code, msg
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if code, msg := listsAgree(r, declared); code != codes.OK {
 		return code, msg
 	}
 	// Judged against everything live, the instance's own earlier declaration included, as the
 	// reference hub checks before it removes the instance's old registration: a changed schema at
 	// the same version is refused even when the instance re-registers alone.
-	for key, c := range declared.contracts {
-		for _, other := range h.lives {
-			if prior, ok := other.live.contracts[key]; ok && (!bytes.Equal(prior.payload, c.payload) || !bytes.Equal(prior.response, c.response)) {
+	for key, d := range declared.contracts {
+		for _, other := range c.lives {
+			if prior, ok := other.live.contracts[key]; ok && (!bytes.Equal(prior.payload, d.payload) || !bytes.Equal(prior.response, d.response)) {
 				return codes.FailedPrecondition, fmt.Sprintf("%s (payload %d, response %d) already has a live definition with a different schema; a changed schema needs a new version",
 					key.typ, key.payload, key.respond)
 			}
 		}
 	}
 	for key, schema := range declared.events {
-		for _, other := range h.lives {
+		for _, other := range c.lives {
 			if prior, ok := other.live.events[key]; ok && !bytes.Equal(prior, schema) {
 				return codes.FailedPrecondition, fmt.Sprintf("event %s (payload %d) already has a live definition with a different schema; a changed schema needs a new version",
 					key.typ, key.payload)
 			}
 		}
 	}
-	h.lives = slices.DeleteFunc(h.lives, func(l liveStream) bool { return l.stream == s || l.instance == r.GetInstanceId() })
+	c.lives = slices.DeleteFunc(c.lives, func(l liveStream) bool { return l.stream == s || l.instance == r.GetInstanceId() })
 	if len(declared.contracts) > 0 || len(declared.events) > 0 {
-		h.lives = append(h.lives, liveStream{stream: s, instance: r.GetInstanceId(), live: declared})
+		c.lives = append(c.lives, liveStream{stream: s, instance: r.GetInstanceId(), live: declared})
 	}
 	return codes.OK, ""
 }
 
 // strip makes the contracts of s stop being live: its stream ended.
-func (h *Hub) strip(s *Stream) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.lives = slices.DeleteFunc(h.lives, func(l liveStream) bool { return l.stream == s })
+func (c *catalogue) strip(s any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lives = slices.DeleteFunc(c.lives, func(l liveStream) bool { return l.stream == s })
 }
 
 type liveStream struct {
-	stream   *Stream
+	stream   any
 	instance string
 	live     *live
 }

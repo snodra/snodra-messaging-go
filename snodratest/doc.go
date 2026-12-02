@@ -1,6 +1,6 @@
 // Package snodratest is the test kit of the Snodra library: the saga fixture ([SagaFixture]), a
-// service on the in-memory stores ([InMemory]), and the conformance kit for Snodra add-ons, the
-// event-store kit ([EventStore]) and the message-store kit ([MessageStore]).
+// service on the in-memory stores ([InMemory]), an in-process hub ([Hub]), and the conformance kit
+// for Snodra add-ons, the event-store kit ([EventStore]) and the message-store kit ([MessageStore]).
 //
 // The saga fixture drives one saga with events and time on the library's own saga runtime, in
 // memory, and fails the test with what it expected and what it found:
@@ -15,12 +15,16 @@
 // [NewInMemory] starts the service's app on the in-memory stores without a hub; the test publishes
 // events to it and reads back what it published, its dead letters and its processed markers.
 //
+// [NewHub] starts an in-process hub on a loopback port that routes commands and queries between
+// the apps connected to it (snodra.Hubs(hub.Address())), so a test runs services against each
+// other without a container; [Hub.Control] sends a processor control request to one of them.
+//
 // An add-on's own test hands each conformance kit what it needs; the kit runs its checks as
 // subtests, named exactly as the add-on contracts name them. An add-on that implements both
 // interfaces proves both with two calls.
 //
-// The package imports only the standard library and the core module, never a store client, so a
-// third-party add-on depends only on the core.
+// The package imports only the standard library and the core module (with the core's own gRPC),
+// never a store client, so a third-party add-on depends only on the core.
 //
 // The event-store kit:
 //

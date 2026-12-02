@@ -127,3 +127,46 @@ func TestAPlacedOrderIsShipped(t *testing.T) {
 }
 
 // snippet:end
+
+// snippet:begin hub
+// startOn starts a service on the in-process hub, waits until the hub registered it and stops it
+// when the test ends.
+func startOn(t *testing.T, hub *snodratest.Hub, service string, register func(*snodra.App) error) *snodra.App {
+	t.Helper()
+	app, err := snodra.New(snodra.Service(service), snodra.Hubs(hub.Address()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := register(app); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := app.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func TestAnOrderIsShippedThroughTheHub(t *testing.T) {
+	hub := snodratest.NewHub(t)
+	startOn(t, hub, "shipping-service", func(app *snodra.App) error {
+		return snodra.HandleCommand(app, func(_ context.Context, c ShipOrder) (OrderShipped, error) {
+			return OrderShipped(c), nil
+		})
+	})
+	orders := startOn(t, hub, "orders-service", func(*snodra.App) error { return nil })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	shipped, err := snodra.Send[OrderShipped](ctx, orders, ShipOrder{OrderID: "o1"})
+	if err != nil || shipped.OrderID != "o1" {
+		t.Fatalf("shipped %+v, %v", shipped, err)
+	}
+}
+
+// snippet:end

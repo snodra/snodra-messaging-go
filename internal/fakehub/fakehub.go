@@ -78,10 +78,8 @@ type Hub struct {
 	refCode codes.Code
 	refMsg  string
 
-	// catalogueOff is [WithoutCatalogue]; lives are the contracts the registered streams declare,
-	// judged by admit (see catalogue.go).
-	catalogueOff bool
-	lives        []liveStream
+	// cat holds the contracts the registered streams declare (see catalogue.go).
+	cat catalogue
 
 	connecting atomic.Int32 // Connect handlers running (tests of the package)
 	buffer     int          // streams waiting for Next before Connect blocks
@@ -243,7 +241,7 @@ func (h *Hub) Connect(srv grpc.BidiStreamingServer[hubpb.ClientMessage, hubpb.Se
 	case <-srv.Context().Done(): // the client left before the script took the stream
 		return status.FromContextError(srv.Context().Err()).Err()
 	}
-	defer h.strip(s)
+	defer h.cat.strip(s)
 	go s.pump()
 	select {
 	case <-s.done:
@@ -387,7 +385,7 @@ func (s *Stream) pump() {
 			code, msg = checkFirst(m)
 		}
 		if r := m.GetRegister(); r != nil && code == codes.OK {
-			code, msg = s.hub.admit(s, r)
+			code, msg = s.hub.cat.admit(s, r)
 		}
 		s.in.push(m)
 		if code != codes.OK {
