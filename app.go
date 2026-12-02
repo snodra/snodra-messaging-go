@@ -632,6 +632,11 @@ func (a *App) Ready(ctx context.Context) error {
 	ticker := time.NewTicker(readyPoll)
 	defer ticker.Stop()
 	for {
+		select {
+		case <-a.stopped:
+			return errShutDown
+		default:
+		}
 		a.mu.Lock()
 		p := a.pool
 		a.mu.Unlock()
@@ -661,14 +666,19 @@ type RegistrationRejectedError struct {
 	// Rejection is the hub's refusal.
 	Rejection Rejection
 	noToken   bool // no access token could be had: the hub was not asked
+	// address names the hub in the error text (Rejection.Hub is its id once known); service and
+	// instance are the app's.
+	address, service, instance string
 }
 
+// Error names the hub by its address, and the service and instance refused.
 func (e *RegistrationRejectedError) Error() string {
 	r := e.Rejection
 	if e.noToken {
-		return fmt.Sprintf("snodra: not connecting to hub %s: %s", r.Hub, r.Message)
+		return fmt.Sprintf("snodra: %s, not connecting to hub %s", r.Message, e.address)
 	}
-	return fmt.Sprintf("snodra: hub %s refused the registration: %s (%s)", r.Hub, r.Code, r.Message)
+	return fmt.Sprintf("snodra: hub %s rejected the registration of %s (%s): %s (%s)",
+		e.address, e.service, e.instance, r.Code, r.Message)
 }
 
 // HandlersInFlight is the number of requests forwarded by the hubs that this instance's

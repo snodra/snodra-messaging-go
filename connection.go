@@ -149,7 +149,8 @@ func (c *hubConn) registration() (refused *RegistrationRejectedError, acknowledg
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.lastRejection != nil {
-		refused = &RegistrationRejectedError{Rejection: *c.lastRejection, noToken: c.tokenRejected}
+		refused = &RegistrationRejectedError{Rejection: *c.lastRejection, noToken: c.tokenRejected,
+			address: c.address, service: c.app.cfg.service, instance: c.app.cfg.instance}
 	}
 	return refused, c.acked != nil
 }
@@ -755,10 +756,11 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 func (c *hubConn) wentLive(ref *streamRef, ack *hubpb.RegisterAck, interval time.Duration, id *clientIdentity) {
 	c.mu.Lock()
 	var before *clientIdentity
-	// The hub answered: a refusal kept from before no longer describes it, and its refusals are
-	// named by its id from now on.
-	c.hubID, c.lastRejection, c.tokenRejected = hubIDOf(ack.GetHubId(), c.address), nil, false
+	// The hub answered: its refusals are named by its id from now on, and, for the current
+	// stream, a refusal kept from before no longer describes it.
+	c.hubID = hubIDOf(ack.GetHubId(), c.address)
 	if c.current == ref {
+		c.lastRejection, c.tokenRejected = nil, false
 		c.acked = ack
 		if c.state == stateAwaitingAck {
 			c.state = stateLive

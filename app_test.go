@@ -173,7 +173,7 @@ func TestARefusalEndsTheWait(t *testing.T) {
 		t.Fatalf("Ready returned %v, want a RegistrationRejectedError", err)
 	}
 	is(t, rejected.Rejection.Code, "ALREADY_EXISTS")
-	is(t, rejected.Rejection.Hub, refusing.Addr())
+	is(t, rejected.Rejection.Hub, refusing.Addr()) // no hub id known yet
 	is(t, rejected.Rejection.Message, "type orders.PlaceOrder is owned by billing-service")
 	if !strings.Contains(err.Error(), "ALREADY_EXISTS") || !strings.Contains(err.Error(), refusing.Addr()) {
 		t.Fatalf("the error says %q", err)
@@ -184,6 +184,48 @@ func TestARefusalEndsTheWait(t *testing.T) {
 	rs2.Ack(t, fakehub.Ack("hub-2"))
 	awaitHubs(t, app, 2)
 	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
+}
+
+// The error names the hub by its address, also once its id is known (Rejection.Hub is the id).
+func TestTheWaitErrorNamesTheHubByItsAddress(t *testing.T) {
+	hub := fakehub.Start(t)
+	app := startApp(t, Hubs(hub.Addr()))
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	s.Ack(t, fakehub.Ack("hub-7"))
+	awaitHubs(t, app, 1)
+	s.Close(codes.AlreadyExists, "type orders.PlaceOrder is owned by billing-service")
+	var rejected *RegistrationRejectedError
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := app.Ready(ctxWithin(t, 50*ms))
+		if errors.As(err, &rejected) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if rejected == nil {
+		t.Fatal("Ready did not end with the refusal")
+	}
+	is(t, rejected.Rejection.Hub, "hub-7")
+	is(t, rejected.Error(), "snodra: hub "+hub.Addr()+" rejected the registration of orders-service (i-1): "+
+		"ALREADY_EXISTS (type orders.PlaceOrder is owned by billing-service)")
+}
+
+// A Ready after Shutdown is the shutdown's error, also when every hub had acknowledged.
+func TestReadyAfterShutdownIsTheShutdownError(t *testing.T) {
+	hub := fakehub.Start(t)
+	app := startApp(t, Hubs(hub.Addr()))
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	s.Ack(t, fakehub.Ack("hub-1"))
+	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
+	done := make(chan error, 1)
+	go func() { done <- app.Shutdown(ctxWithin(t, 5*time.Second)) }()
+	s.RecvRegister(t) // the empty Register: the shutdown began
+	is(t, errors.Is(app.Ready(ctxWithin(t, time.Second)), errShutDown), true)
+	s.Close(codes.OK, "")
+	<-done
+	is(t, errors.Is(app.Ready(ctxWithin(t, time.Second)), errShutDown), true)
 }
 
 func TestHandlersInFlightAndTheIdleWait(t *testing.T) {
