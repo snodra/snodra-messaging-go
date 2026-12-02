@@ -107,9 +107,6 @@ func StartRouter(t testing.TB) *Router {
 // Addr is the host:port the router listens on.
 func (r *Router) Addr() string { return r.addr }
 
-// ID is the router's RegisterAck.hub_id.
-func (r *Router) ID() string { return r.id }
-
 // Registered is the instance id of every registered stream, sorted, each once.
 func (r *Router) Registered() []string {
 	r.mu.Lock()
@@ -123,9 +120,6 @@ func (r *Router) Registered() []string {
 	sort.Strings(out)
 	return out
 }
-
-// Contracts is every live command and query contract, as [Hub.Contracts].
-func (r *Router) Contracts() []*hubpb.MessageContract { return r.cat.contracts() }
 
 func (r *Router) stop() {
 	r.mu.Lock()

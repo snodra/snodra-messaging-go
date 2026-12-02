@@ -46,9 +46,10 @@ func (h *Hub) Address() string { return h.r.Addr() }
 func (h *Hub) Registered() []string { return h.r.Registered() }
 
 // Control sends request to the instance instanceID and returns its answer. It waits at most the
-// hub's control timeout (10 s, a ControlResetExecute 120 s), or until ctx ends. An empty ControlID is given a fresh one, which
-// the response carries. It fails when the instance is not connected, leaves before it answers or
-// does not answer in time; a refusal is an answer (ControlResponse.Result is ControlRefused).
+// hub's control timeout (10 s, a ControlResetExecute 120 s), or until ctx ends. An empty
+// ControlID is given a fresh one, which the response carries. It fails when the instance is not
+// connected, leaves before it answers or does not answer in time; a refusal is an answer
+// (ControlResponse.Result is ControlRefused).
 func (h *Hub) Control(ctx context.Context, instanceID string, request ControlRequest) (ControlResponse, error) {
 	req, err := request.wire()
 	if err != nil {
