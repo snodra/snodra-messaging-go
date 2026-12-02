@@ -2617,8 +2617,9 @@ func TestTheLeaseIsRenewedWhileASendOutlivesTheStop(t *testing.T) {
 }
 
 // The renewals of a send that outlives the relay's stop end after the relay's stop wait
-// (sagaRelayStopJoin), as the relay then abandons the send: the lease is no longer renewed and
-// expires, so it is not held long after Shutdown by a handler that never returns.
+// (sagaRelayStopJoin): only the renewal stops there, the send runs on to its own bound while
+// Shutdown waits at most its background budget, and the lease is no longer renewed and expires,
+// so it is not held long after Shutdown by a handler that never returns.
 func TestTheLeaseRenewalsEndAfterTheRelaysStopWait(t *testing.T) {
 	base := NewMemoryMessageStore()
 	store := &countingSagaStore{MemoryMessageStore: base}
