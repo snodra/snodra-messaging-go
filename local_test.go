@@ -324,7 +324,7 @@ func getOrderHandler(_ context.Context, q GetOrder) (Receipt, error) {
 }
 
 // G-41: a service without a hub opens no stream; its own commands and queries, a shared query
-// type too, are answered in-process, and anything else fails as never sent.
+// type too, are answered in-process, and a command or query of any other type fails as never sent.
 func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()))
 	is(t, err, nil) // no hub address needed
@@ -332,6 +332,9 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 		return Receipt{OrderID: p.OrderID, Total: 3}, nil
 	}), nil)
 	is(t, HandleQuery(app, func(context.Context, ListOrders) (Receipt, error) { return Receipt{Total: 9}, nil }, Shared()), nil)
+	is(t, HandleQuery(app, func(_ context.Context, q GetOrder) (Receipt, error) {
+		return Receipt{OrderID: q.OrderID, Total: 7}, nil
+	}), nil)
 	is(t, app.Start(context.Background()), nil)
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
 	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"})
@@ -340,9 +343,16 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	q, err := Query[Receipt](context.Background(), app, ListOrders{})
 	is(t, err, nil)
 	is(t, q.Total, 9)
+	g, err := Query[Receipt](context.Background(), app, GetOrder{OrderID: "o-1"})
+	is(t, err, nil)
+	is(t, g, Receipt{OrderID: "o-1", Total: 7})
 	_, err = Send[Empty](context.Background(), app, AuditOrder{OrderID: "o-1"})
 	if !errors.Is(err, ErrNeverSent) || !strings.Contains(err.Error(), "no hub") {
 		t.Fatalf("a type nobody here handles: %v", err)
+	}
+	_, err = Query[Receipt](context.Background(), app, AuditOrder{OrderID: "o-1"})
+	if !errors.Is(err, ErrNeverSent) || !strings.Contains(err.Error(), "no hub") {
+		t.Fatalf("a query type nobody here handles: %v", err)
 	}
 	is(t, len(app.HubIDs()), 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*ms)
@@ -362,17 +372,31 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	is(t, cfg.applyEnv(env(map[string]string{"SNODRA_SERVER_ENABLED": "maybe"})) != nil, true)
 }
 
-// Without a hub, AlwaysRouteThroughHub has no effect: the service knows only its own handlers.
-func TestAlwaysRouteThroughHubHasNoEffectWithoutAHub(t *testing.T) {
-	app, err := New(Service("orders-service"), HubDisabled(), AlwaysRouteThroughHub(true), withTimings(scaled()))
+// A service without a hub cannot send every request through a hub: New refuses HubDisabled
+// together with AlwaysRouteThroughHub, whichever order the options come in, and names both.
+func TestHubDisabledWithAlwaysRouteThroughHubIsRefused(t *testing.T) {
+	for _, opts := range [][]Option{
+		{HubDisabled(), AlwaysRouteThroughHub(true)},
+		{AlwaysRouteThroughHub(true), HubDisabled()},
+	} {
+		_, err := New(append([]Option{Service("orders-service"), withTimings(scaled())}, opts...)...)
+		refusedTogether(t, err)
+	}
+	app, err := New(Service("orders-service"), HubDisabled(), AlwaysRouteThroughHub(false), withTimings(scaled()))
 	is(t, err, nil)
-	is(t, HandleCommand(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
-		return Receipt{OrderID: p.OrderID, Total: 5}, nil
-	}), nil)
-	is(t, app.Start(context.Background()), nil)
-	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
-	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-2"})
-	is(t, err, nil)
-	is(t, r, Receipt{OrderID: "o-2", Total: 5})
-	is(t, app.sagaCommandLocal("orders.PlaceOrder"), true)
+	is(t, app.cfg.withoutHubs, true)
+}
+
+// refusedTogether checks that err is the refusal of a service without a hub that must route every
+// request through one, naming both settings by their option and environment names.
+func refusedTogether(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("New accepted a service without a hub that routes every request through a hub")
+	}
+	for _, name := range []string{"HubDisabled", "SNODRA_SERVER_ENABLED", "AlwaysRouteThroughHub", "SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Fatalf("the refusal %q does not name %s", err, name)
+		}
+	}
 }

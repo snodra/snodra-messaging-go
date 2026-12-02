@@ -597,3 +597,21 @@ func TestSagasTurnedOffAreNotRun(t *testing.T) {
 	app.freezeProcessors()
 	is(t, len(app.processors), 0)
 }
+
+// SNODRA_SERVER_ENABLED=false with SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true is refused as the
+// options are, and so is a mix of the environment and the options.
+func TestHubDisabledWithAlwaysRouteThroughHubIsRefusedFromEnv(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_SERVER_ENABLED", "false")
+	t.Setenv("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "true")
+	_, err := New(FromEnv())
+	refusedTogether(t, err)
+	t.Setenv("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "")
+	_, err = New(FromEnv(), AlwaysRouteThroughHub(true))
+	refusedTogether(t, err)
+	t.Setenv("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "false")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.withoutHubs, true)
+}

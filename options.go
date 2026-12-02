@@ -253,8 +253,7 @@ func Priorities(p map[string]int32) Option {
 // in-process: its handler runs on the caller's goroutine, without a hub, a permit or a handler
 // slot (see [Send]). Turn it on where every request must be seen by the hubs (routing-key
 // affinity across instances, a conformance or an interoperability test). [Gather], [Stream] and
-// [Subscribe] always go through a hub. It has no effect without a hub ([HubDisabled]): such a
-// service knows only its own handlers, whatever this setting.
+// [Subscribe] always go through a hub. [New] refuses it on together with [HubDisabled].
 func AlwaysRouteThroughHub(on bool) Option {
 	return func(c *config) error {
 		c.alwaysRouteThroughHub = on
@@ -269,8 +268,8 @@ func AlwaysRouteThroughHub(on bool) Option {
 // (relay, processors, sagas, external sources) runs on its stores as with a hub; a saga command
 // that none of its handlers takes is given up at once with the reason NO_HANDLER, which no retry
 // cures. [App.Ready] never reports ready, as there is no hub to acknowledge the registration.
-// Hub settings (addresses, credentials, TLS) are not used, and [AlwaysRouteThroughHub] has no
-// effect.
+// Hub settings (addresses, credentials, TLS) are not used, and [New] refuses it together with
+// [AlwaysRouteThroughHub] on.
 func HubDisabled() Option {
 	return func(c *config) error {
 		c.withoutHubs = true
@@ -560,6 +559,10 @@ func (c *config) validate() error {
 	}
 	if len(c.hubs) == 0 && !c.withoutHubs {
 		return errors.New("snodra: no hub: set it with Hubs or SNODRA_SERVER_ADDRESS")
+	}
+	if c.withoutHubs && c.alwaysRouteThroughHub {
+		return errors.New("snodra: a service without a hub (HubDisabled, SNODRA_SERVER_ENABLED=false) cannot route " +
+			"every request through a hub (AlwaysRouteThroughHub, SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true): turn one off")
 	}
 	if c.maxConcurrent > math.MaxUint32 {
 		return fmt.Errorf("snodra: MaxConcurrent %d is too large", c.maxConcurrent)

@@ -30,8 +30,10 @@ streams, permits, retries and timeouts.
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `snodra.AlwaysRouteThroughHub(true)` sends it through the hub like any other request.
 - **A service without a hub**: `snodra.HubDisabled()` (`SNODRA_SERVER_ENABLED=false`) opens no stream; the service's
-  own commands and queries are answered in-process, its events, processors and sagas run on its stores, and a saga
-  command that none of its handlers takes fails at once with the permanent reason `NO_HANDLER`.
+  own commands and queries, shared ones too, are answered in-process, its events, processors and sagas run on its
+  stores, and a saga command that none of its handlers takes fails at once with the permanent reason `NO_HANDLER`.
+  `snodra.New` refuses it together with `snodra.AlwaysRouteThroughHub(true)`
+  (`SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`).
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are `iter.Seq2`.
 - **Message contracts**: an optional `MessageVersion()` (default 1) names the version of a message type, and the
   library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event

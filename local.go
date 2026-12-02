@@ -13,12 +13,13 @@ import (
 
 // localHandler is the handler of this instance that answers a call of kind (a [Send] or a [Query])
 // of m in-process, and m's type; nil when the call goes through a hub: with
-// [AlwaysRouteThroughHub] (which a service without a hub ignores), for a type this instance does not handle in that kind, and for a
-// [Shared] query type (the hub spreads it over every owner, this instance included) unless the
-// service has no hub ([HubDisabled]). The handler of a query type may be a streaming or a
-// subscription query's: it answers INVALID_REQUEST, as through the hub.
+// [AlwaysRouteThroughHub] (which [New] refuses in a service without a hub), for a type this
+// instance does not handle in that kind, and for a [Shared] query type (the hub spreads it over
+// every owner, this instance included) unless the service has no hub ([HubDisabled]). The
+// handler of a query type may be a streaming or a subscription query's: it answers
+// INVALID_REQUEST, as through the hub.
 func (a *App) localHandler(kind hubpb.RequestKind, m Message) (*handler, string) {
-	if a == nil || a.cfg.alwaysRouteThroughHub && !a.cfg.withoutHubs || m == nil {
+	if a == nil || a.cfg.alwaysRouteThroughHub || m == nil {
 		return nil, ""
 	}
 	typ, err := messageName(m)
@@ -35,7 +36,6 @@ func (a *App) localHandler(kind hubpb.RequestKind, m Message) (*handler, string)
 		if h.kind != kindCommand {
 			return nil, ""
 		}
-	// TODO(spec-gap): SG-55 (a shared query type is answered in-process without a hub).
 	case h.kind == kindCommand || h.cfg.shared && !a.cfg.withoutHubs:
 		return nil, ""
 	}
