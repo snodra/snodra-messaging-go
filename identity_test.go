@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -425,4 +426,82 @@ func TestAMessageGuardReadsTheDecodedMessage(t *testing.T) {
 	without := newApp(t, Hubs("127.0.0.1:7000"))
 	is(t, HandleCommand(without, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
 		RequireMessage(func(Caller, PlaceOrder) bool { return true })) != nil, true)
+}
+
+// G-35 on every other path: a streaming query, a subscription's admission, an idempotent command
+// and an in-process Send. Each refusal is PERMISSION_DENIED, and the handler does not run.
+func TestAMessageGuardRefusesOnEveryPath(t *testing.T) {
+	key, _ := testKeys(t)
+	srv, _ := testJWKS(t)
+	bearer := "Bearer " + mint(t, key, "k1", userClaims("u-1", time.Minute, nil))
+	auth := map[string]string{"authorization": bearer}
+
+	t.Run("streaming", func(t *testing.T) {
+		ran := make(chan struct{}, 1)
+		_, s := serving(t, fakehub.Start(t), func(app *App) {
+			is(t, HandleStream(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
+				ran <- struct{}{}
+				return listOrders(ctx, q, w)
+			}, RequireMessage(func(_ Caller, q ListOrders) bool { return q.Count < 5 })), nil)
+		}, JWKS(srv.URL, testIssuer))
+		s.Send(t, fakehub.Forward(&hubpb.Request{Id: "s-1", Kind: hubpb.RequestKind_QUERY, Type: "orders.ListOrders",
+			Mode: hubpb.RequestMode_STREAMING, InitialCredit: 8, Payload: []byte(`{"count":7}`), Headers: auth}))
+		end := nextEnd(t, s)
+		is(t, end.GetError().GetCode(), hubpb.ErrorCode_PERMISSION_DENIED)
+		is(t, len(ran), 0)
+	})
+
+	t.Run("subscription", func(t *testing.T) {
+		updates, app, s := watching(t, fakehub.Start(t),
+			[]HandlerOption{RequireMessage(func(_ Caller, q WatchOrders) bool { return q.Topic != "secret" })},
+			JWKS(srv.URL, testIssuer))
+		s.Send(t, subscriptionRequest("w#1", "secret", auth))
+		is(t, nextEnd(t, s).GetError().GetCode(), hubpb.ErrorCode_PERMISSION_DENIED)
+		is(t, app.SubscriptionsServed(), 0)
+		is(t, updates.Emit(topic("secret"), OrderUpdate{Value: 1}), 0)
+	})
+
+	t.Run("idempotent command", func(t *testing.T) {
+		store := NewMemoryMessageStore()
+		var bodies atomic.Int64
+		_, s := serving(t, fakehub.Start(t), func(app *App) {
+			is(t, HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+				bodies.Add(1)
+				return ExternalReceipt{ID: c.ID}, nil
+			}, RequireMessage(func(_ Caller, c ExternalCharge) bool { return c.Amount < 100 })), nil)
+		}, JWKS(srv.URL, testIssuer), WithStore(store), OutboxEnabled(false))
+		s.Send(t, fakehub.Forward(&hubpb.Request{Id: "c-1", Kind: hubpb.RequestKind_COMMAND, Type: "orders.Charge",
+			Payload: []byte(`{"id":"c-1","amount":500}`),
+			Headers: map[string]string{"authorization": bearer, "idempotency-key": "job-1"}}))
+		is(t, nextReply(t, s).GetError().GetCode(), hubpb.ErrorCode_PERMISSION_DENIED)
+		is(t, bodies.Load(), int64(0))
+		record, err := store.ExternalCalls().Find(context.Background(), "job-1")
+		is(t, err, nil)
+		is(t, record == nil, true) // refused before the call was recorded
+	})
+
+	t.Run("in-process send", func(t *testing.T) {
+		inner := make(chan struct{}, 1)
+		sent := make(chan error, 1)
+		_, s := serving(t, fakehub.Start(t), func(app *App) {
+			is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Empty, error) {
+				_, err := Send[Empty](ctx, app, ShipOrder{OrderID: p.OrderID})
+				sent <- err
+				return Empty{}, nil
+			}), nil)
+			is(t, HandleCommand(app, func(context.Context, ShipOrder) (Empty, error) {
+				inner <- struct{}{}
+				return Empty{}, nil
+			}, RequireMessage(func(_ Caller, o ShipOrder) bool { return o.OrderID != "o-blocked" })), nil)
+		}, JWKS(srv.URL, testIssuer))
+		s.Send(t, fakehub.Forward(&hubpb.Request{Id: "r-1", Kind: hubpb.RequestKind_COMMAND, Type: "orders.PlaceOrder",
+			Payload: []byte(`{"orderId":"o-blocked"}`), Headers: auth}))
+		var e *Error
+		err := receive(t, sent)
+		if !errors.As(err, &e) || e.Code != CodePermissionDenied {
+			t.Fatalf("the in-process send: %v", err)
+		}
+		is(t, len(inner), 0)
+		nextReply(t, s)
+	})
 }
