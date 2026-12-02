@@ -177,6 +177,28 @@ func TestACommandFailureReachesItsHandler(t *testing.T) {
 		ExpectNoScheduledDeadlines()
 }
 
+// The failure notice carries the correlation id of the event whose handling sent the command.
+func TestACommandFailureKeepsTheCorrelationOfItsCause(t *testing.T) {
+	var correlation string
+	snodratest.NewSagaFixture(t, "orders", func(d *snodra.SagaDefinition[orderState]) {
+		d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e orderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *snodra.SagaContext, _ *orderState, e orderPlaced) error {
+				return saga.Send(requestPayment(e), e.OrderID)
+			}))
+		d.OnCommandFailed(snodra.CommandFailed(
+			func(ctx context.Context, _ *snodra.SagaContext, _ *orderState, _ snodra.SagaCommandFailed) error {
+				info, _ := snodra.MessageFrom(ctx)
+				correlation = info.CorrelationID
+				return nil
+			}))
+	}).
+		WhenEventWithHeaders(orderPlaced{OrderID: "o-1", Cents: 4200}, map[string]string{snodra.HeaderCorrelationID: "corr-7"}).
+		WhenCommandFailed(requestPayment{OrderID: "o-1", Cents: 4200}, snodra.SagaCommandFailedFailed, "")
+	if correlation != "corr-7" {
+		t.Fatalf("the failure handler read correlation id %q, want corr-7", correlation)
+	}
+}
+
 // Elapsed time fires every deadline that falls due, each at its own due time and in due order:
 // the reminder at 5 minutes reschedules itself for 10, which fires too, then the timeout at 12
 // ends the saga and cancels the reminder due at 15.
