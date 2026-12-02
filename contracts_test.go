@@ -3,6 +3,7 @@ package snodra
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -674,4 +675,67 @@ func TestAResponseOverrideOnARequestTypeIsAccepted(t *testing.T) {
 	is(t, HandleQuery(app, func(context.Context, ctResponsive) ([]string, error) { return nil, nil }), nil)
 	is(t, app.Start(context.Background()), nil)
 	is(t, contractOf(t, hub.Next(t).RecvRegister(t), "ct.Responsive").GetSchemaOverride(), true)
+}
+
+func TestContractsListEveryHandledTypeAndConsumedEvent(t *testing.T) {
+	hub := fakehub.Start(t)
+	app := ctApp(t, hub)
+	is(t, HandleCommand(app, ctPlaceHandler), nil)
+	is(t, HandleQuery(app, ctGetHandler), nil)
+	is(t, HandleStream(app, ctListHandler), nil)
+	_, err := HandleSubscription[ctWatch, ctInitial, ctUpdate](app, ctWatchHandler)
+	is(t, err, nil)
+	is(t, HandleEvent(app, ctShippedAudit, InProcessor("audit")), nil)
+	ctSaga(t, app)
+
+	before, err := app.Contracts() // before Start: what Start will declare
+	is(t, err, nil)
+	var kinds []string
+	for _, m := range before.Messages {
+		kinds = append(kinds, m.Type+"="+m.Kind)
+	}
+	is(t, strings.Join(kinds, ","), "ct.Get=query,ct.List=streaming-query,ct.Place=command,ct.Watch=subscription-query")
+	place := before.Messages[2]
+	is(t, place.Version, uint32(2))
+	var schema, reply map[string]any
+	is(t, json.Unmarshal(place.Schema, &schema), nil)
+	is(t, json.Unmarshal(place.ResponseSchema, &reply), nil)
+	is(t, schema["title"], any("ct.Place"))
+	if _, ok := reply["properties"].(map[string]any)["orderId"]; !ok {
+		t.Fatalf("the reply schema of ct.Place: %s", place.ResponseSchema)
+	}
+	var events []string
+	for _, e := range before.Events {
+		events = append(events, fmt.Sprintf("%s@%d", e.Type, e.Version))
+		if len(e.Schema) == 0 {
+			t.Fatalf("no schema for %s", e.Type)
+		}
+	}
+	// A processor's event, the saga's events; the saga failure notice is not declared.
+	is(t, strings.Join(events, ","), "ct.Paid@2,ct.SagaStarted@7,ct.Shipped@1")
+
+	// After Start: the same, and what the Register carried.
+	is(t, app.Start(context.Background()), nil)
+	r := hub.Next(t).RecvRegister(t)
+	after, err := app.Contracts()
+	is(t, err, nil)
+	is(t, len(after.Messages), len(r.GetContracts()))
+	is(t, len(after.Events), len(r.GetEventContracts()))
+	for i, m := range after.Messages {
+		is(t, m.Type, r.GetContracts()[i].GetType())
+		is(t, string(m.Schema), string(r.GetContracts()[i].GetPayloadSchema()))
+	}
+	// The caller's copy is its own.
+	after.Messages[0].Schema[0] = 'X'
+	again, _ := app.Contracts()
+	is(t, again.Messages[0].Schema[0], byte('{'))
+
+	// A registration that fails is the error, with what could be built.
+	broken := ctApp(t, hub)
+	is(t, HandleEvent(broken, ctTickOneHandler), nil)
+	is(t, HandleEvent(broken, ctTickTwoHandler, InProcessor("audit")), nil)
+	_, err = broken.Contracts()
+	if err == nil || !strings.Contains(err.Error(), "ct.Tick") {
+		t.Fatalf("the conflicting contracts: %v", err)
+	}
 }

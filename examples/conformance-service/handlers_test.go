@@ -68,6 +68,11 @@ func ready(t *testing.T, app *snodra.App) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	// A refusal kept from before is cleared by the ack, which the frame just sent may not have
+	// reached yet: wait for the hub first.
+	for len(app.HubIDs()) == 0 && ctx.Err() == nil {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if err := app.Ready(ctx); err != nil {
 		t.Fatalf("not registered: %v", err)
 	}

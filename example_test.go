@@ -173,6 +173,37 @@ func Example_guards() {
 	// snippet:end
 }
 
+// CancelOrder is cancelled only by the customer who owns the order.
+type CancelOrder struct {
+	OrderID    string `json:"orderId"`
+	CustomerID string `json:"customerId"`
+}
+
+func (CancelOrder) MessageType() string { return "orders.CancelOrder" }
+
+func cancelOrder(context.Context, CancelOrder) (snodra.Empty, error) { return snodra.Empty{}, nil }
+
+func Example_messageGuard() {
+	app, err := snodra.New(snodra.Service("orders-service"), snodra.Hubs("hub.example.test:7000"))
+	if err != nil {
+		return
+	}
+	// snippet:begin message-guard-readme
+	err = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
+		return cmd.CustomerID == c.Subject
+	}))
+	// snippet:end
+	if err != nil {
+		return
+	}
+	// snippet:begin message-guard
+	// Only the customer who owns the order may cancel it.
+	_ = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
+		return cmd.CustomerID == c.Subject
+	}))
+	// snippet:end
+}
+
 func Example_credentials() {
 	// snippet:begin credentials
 	app, err := snodra.New(

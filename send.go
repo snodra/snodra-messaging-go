@@ -319,6 +319,9 @@ func sendRawCommand(ctx context.Context, app *App, typ string, payload []byte, r
 			return nil
 		}
 	}
+	if app.cfg.withoutHubs {
+		return &noLocalHandler{typ: typ}
+	}
 	out, err := preparePayload(ctx, app, typ, hubpb.RequestKind_COMMAND, hubpb.RequestMode_UNARY, payload, versions, opts)
 	if err != nil {
 		return err

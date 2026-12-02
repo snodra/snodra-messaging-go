@@ -223,13 +223,13 @@ func (d idempotentAdapter) String() string { return d.kind + " " + d.name }
 func idempotentInvoker[C Message, R any](app *App, name string, h func(context.Context, C) (R, error),
 	key func(any, MessageInfo) string, partnerIdempotent bool) invoker {
 	adapter := idempotentAdapter{kind: "command", name: name}
-	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func() error) ([]byte, error) {
+	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func(message any) error) ([]byte, error) {
 		msg, err := decodeMessage[C](codec, payload)
 		if err != nil {
 			return nil, err
 		}
 		if admit != nil {
-			if err := admit(); err != nil {
+			if err := admit(msg); err != nil {
 				return nil, err
 			}
 		}

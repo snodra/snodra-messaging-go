@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -52,14 +53,36 @@ func RequireCaller(allow func(Caller) bool) HandlerOption {
 			c.err = errors.Join(c.err, errors.New("snodra: RequireCaller needs a function"))
 			return
 		}
-		c.guards = append(c.guards, allow)
+		c.guards = append(c.guards, func(caller Caller, _ any) bool { return allow(caller) })
+	}
+}
+
+// RequireMessage lets only a caller rule accepts for the message it sent run the handler: rule
+// reads the caller and the decoded message, so a handler may let a caller act on its own records
+// only, for example. As for [RequireCaller], an anonymous caller is answered UNAUTHENTICATED
+// before the payload is decoded, a caller rule refuses PERMISSION_DENIED once it decoded, and the
+// handler does not run; with several guards every one must accept. M is the handler's message
+// type (a streaming or subscription query's too): a rule of another type fails the
+// registration. It needs [JWKS].
+// See https://snodra.damoreira.com/docs/library-authors/messages/ (Forwarded identity).
+func RequireMessage[M Message](rule func(Caller, M) bool) HandlerOption {
+	return func(c *handlerConfig) {
+		if rule == nil {
+			c.err = errors.Join(c.err, errors.New("snodra: RequireMessage needs a function"))
+			return
+		}
+		c.guardTypes = append(c.guardTypes, reflect.TypeFor[M]())
+		c.guards = append(c.guards, func(caller Caller, message any) bool {
+			m, ok := message.(M)
+			return ok && rule(caller, m)
+		})
 	}
 }
 
 // JWKS checks every forwarded token against the issuer's signing keys at url (RS256), its
 // issuer (the iss claim must be issuer) and its expiry, before a handler runs; a token that
 // fails is answered UNAUTHENTICATED, also when the keys cannot be fetched. It is required by every
-// guard ([RequireAuthenticated], [RequireRole], [RequireCaller]). Without it a token is no
+// guard ([RequireAuthenticated], [RequireRole], [RequireCaller], [RequireMessage]). Without it a token is no
 // identity: the caller is anonymous (the token still goes on with the requests the handler
 // sends, see [ForwardJWT]), a token that is not a bearer token, not a JWS or unsigned is still
 // answered UNAUTHENTICATED, and a warning is logged once (see SPEC-GAPS.md, SG-6).
@@ -222,14 +245,15 @@ func anonymousRefusal(cfg handlerConfig, caller *Caller) (code Code, msg string,
 }
 
 // callerRefusal is the code and message a request of type typ from caller is refused with by
-// the guards of cfg, after its payload was decoded; refused is false when every guard accepts
-// (or there is none). A guard that panics refuses the caller, and the panic is logged.
-func (a *App) callerRefusal(cfg handlerConfig, typ string, caller *Caller) (code Code, msg string, refused bool) {
+// the guards of cfg, after its payload was decoded into message; refused is false when every
+// guard accepts (or there is none). A guard that panics refuses the caller, and the panic is
+// logged.
+func (a *App) callerRefusal(cfg handlerConfig, typ string, caller *Caller, message any) (code Code, msg string, refused bool) {
 	if code, msg, refused := anonymousRefusal(cfg, caller); refused || len(cfg.guards) == 0 {
 		return code, msg, refused
 	}
 	for _, allow := range cfg.guards {
-		if !a.accepts(allow, typ, *caller) {
+		if !a.accepts(allow, typ, *caller, message) {
 			return CodePermissionDenied, "access denied", true
 		}
 	}
@@ -238,24 +262,24 @@ func (a *App) callerRefusal(cfg handlerConfig, typ string, caller *Caller) (code
 
 // callerCheck is the admit of an invoker for the guards of cfg: the error a caller they refuse
 // is answered with (PERMISSION_DENIED); nil without a guard.
-func (a *App) callerCheck(cfg handlerConfig, typ string, caller *Caller) func() error {
+func (a *App) callerCheck(cfg handlerConfig, typ string, caller *Caller) func(message any) error {
 	if len(cfg.guards) == 0 {
 		return nil
 	}
-	return func() error {
-		if code, msg, refused := a.callerRefusal(cfg, typ, caller); refused {
+	return func(message any) error {
+		if code, msg, refused := a.callerRefusal(cfg, typ, caller, message); refused {
 			return &handlerError{msg: msg, code: code}
 		}
 		return nil
 	}
 }
 
-func (a *App) accepts(allow func(Caller) bool, typ string, c Caller) (ok bool) {
+func (a *App) accepts(allow func(Caller, any) bool, typ string, c Caller, message any) (ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			a.log.Error("a guard panicked; the caller is refused", "type", typ, "panic", fmt.Sprint(r))
 			ok = false
 		}
 	}()
-	return allow(c)
+	return allow(c, message)
 }

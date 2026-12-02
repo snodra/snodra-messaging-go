@@ -35,7 +35,7 @@ type config struct {
 	// alwaysRouteThroughHub sends every request through a hub, also those of a type this instance
 	// handles itself ([AlwaysRouteThroughHub]).
 	alwaysRouteThroughHub bool
-	// withoutHubs: the app connects to no hub (the test kit's in-memory app, see seam.go).
+	// withoutHubs: the app connects to no hub ([HubDisabled]).
 	withoutHubs bool
 
 	// The message store and the event store of the service, both optional: only events need
@@ -52,11 +52,12 @@ type config struct {
 	forwardJWT      bool   // nested requests carry the handled request's authorization header
 
 	// The instance's own credential towards the hubs: one kind (credentials.go, tls.go).
-	token                 *secret     // Register.credentials.token; nil: none
-	tokenFile             string      // the token's file, read before every connect; wins over token
-	tokenSource           TokenSource // Register.credentials.jwt from it; nil: none
-	tls                   *TLSConfig  // TLS to the hubs; nil: plain text
-	clientCert, clientKey string      // the client certificate pair (mutual TLS)
+	token                 *secret         // Register.credentials.token; nil: none
+	tokenFile             string          // the token's file, read before every connect; wins over token
+	tokenSource           TokenSource     // Register.credentials.jwt from it; nil: none
+	tls                   *TLSConfig      // TLS to the hubs; nil: plain text
+	clientCert, clientKey string          // the client certificate pair (mutual TLS)
+	certAtNew             *clientIdentity // the pair the files held when New checked them
 
 	// writeHook, when set (tests), runs before a stream's writer takes each frame from the
 	// outbound buffer; ctx ends with the stream.
@@ -252,11 +253,26 @@ func Priorities(p map[string]int32) Option {
 // in-process: its handler runs on the caller's goroutine, without a hub, a permit or a handler
 // slot (see [Send]). Turn it on where every request must be seen by the hubs (routing-key
 // affinity across instances, a conformance or an interoperability test). [Gather], [Stream] and
-// [Subscribe] always go through a hub. The library has no mode without hubs, so the option
-// always applies.
+// [Subscribe] always go through a hub. A service without a hub ([HubDisabled]) refuses it.
 func AlwaysRouteThroughHub(on bool) Option {
 	return func(c *config) error {
 		c.alwaysRouteThroughHub = on
+		return nil
+	}
+}
+
+// HubDisabled runs the service without a hub (SNODRA_SERVER_ENABLED=false with [FromEnv]): it
+// needs no hub address, opens no stream and registers nowhere. A [Send] or a [Query] of a type it
+// handles itself, a [Shared] query type too, is answered in-process; any other request fails as
+// never sent ([ErrNeverSent]), and so do [Gather], [Stream] and [Subscribe]. Its event side
+// (relay, processors, sagas, external sources) runs on its stores as with a hub; a saga command
+// that none of its handlers takes is given up at once with the reason NO_HANDLER, which no retry
+// cures. [App.Ready] never reports ready, as there is no hub to acknowledge the registration.
+// Hub settings (addresses, credentials, TLS) are not used; [AlwaysRouteThroughHub] contradicts it
+// and is refused.
+func HubDisabled() Option {
+	return func(c *config) error {
+		c.withoutHubs = true
 		return nil
 	}
 }
@@ -544,6 +560,10 @@ func (c *config) validate() error {
 	if len(c.hubs) == 0 && !c.withoutHubs {
 		return errors.New("snodra: no hub: set it with Hubs or SNODRA_SERVER_ADDRESS")
 	}
+	if c.withoutHubs && c.alwaysRouteThroughHub {
+		return errors.New("snodra: AlwaysRouteThroughHub (SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB) needs a hub, " +
+			"and the service runs without one (HubDisabled, SNODRA_SERVER_ENABLED=false)")
+	}
 	if c.maxConcurrent > math.MaxUint32 {
 		return fmt.Errorf("snodra: MaxConcurrent %d is too large", c.maxConcurrent)
 	}
@@ -713,6 +733,7 @@ func (c *config) validateCredentials() error {
 		if err != nil {
 			return fmt.Errorf("snodra: %w", err)
 		}
+		c.certAtNew = id
 	}
 	if c.tls != nil && c.tls.CAFile != "" {
 		if _, err := readCAFile(c.tls.CAFile); err != nil {

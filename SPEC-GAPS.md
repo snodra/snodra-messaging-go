@@ -162,7 +162,9 @@ settled; where an entry is settled its behaviour is the specification. The code 
   the official libraries log a refusal once per distinct message "and keep it as the connection's last rejection".
 - **This library:** keeps two: a per-connection last rejection that a later accepted `Register` clears, and an
   application-wide latest rejection (over every hub) that only a newer refusal replaces. It exposes the
-  application-wide one, `App.Rejection`, never cleared by an acceptance (`app.go`, `connection.go`).
+  application-wide one, `App.Rejection`, never cleared by an acceptance; `App.Ready` reads the per-connection ones and
+  ends with a `RegistrationRejectedError` when a hub that has not acknowledged the registration keeps one (`app.go`,
+  `connection.go`, `pool.go`).
 - **Question:** is the kept rejection per connection and cleared on acceptance, or the application's latest refusal?
 
 ### SG-12: a request in a mode the handler does not serve
@@ -772,25 +774,6 @@ settled; where an entry is settled its behaviour is the specification. The code 
   `snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/events/EventProcessors.kt:51`).
 - **Question:** refuse at startup (this library), ignore the handler, or run a processor that exists only to hold
   reset handlers?
-
-### SG-52: a permanent NO_HANDLER for a service without a hub
-
-- **Specification:** [writing-a-library.md, Retries and failures](https://snodra.damoreira.com/docs/library-authors/writing-a-library/#retries-and-failures)
-  makes "no handler for the type in a service without a hub" permanent, with reason `NO_HANDLER`; the notice table
-  lists the same reason.
-- **This library:** every saga command with no local handler goes through a hub, and `New` refuses a service without
-  one (`options.go:384`), so a hub's `NO_HANDLER` is the transient row ("a redeploy of the target service looks the
-  same") and a Go saga cannot produce the permanent local `NO_HANDLER`. The reason,
-  `FailureNoHandler`/`SagaCommandFailedNoHandler`, is kept for records and notices written by another library.
-  Kotlin classifies a local `NoHandlerException` as permanent `NO_HANDLER`
-  (`snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/saga/RawCommandSender.kt:74`)
-  and sends through its local invoker when a service has no hub (`RawCommandSender.kt:93`).
-- **Other Snodra libraries:** Python's saga relay gives a command with no local handler and no configured hub up as
-  permanent `NO_HANDLER` before sending (`snodra/_saga_dispatch.py:214-221`), so a Python saga can produce the sixth
-  reason and a Go saga cannot.
-- **Question:** should a future hubless mode classify a local no-handler as permanent `NO_HANDLER`, and should the Go
-  library support the hubless service of the design at all?
-- **Wire change:** no.
 
 ### SG-54: a panic in an external-call adapter body
 

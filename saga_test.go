@@ -2190,13 +2190,63 @@ func TestASagaHandlerCannotUseTheAppLevelSendOrPublish(t *testing.T) {
 	}
 }
 
-// SG-52: without a hubless service, a hub's NO_HANDLER is the transient row; the permanent
-// local NO_HANDLER reason is kept for records and notices from other libraries.
-func TestAHubNoHandlerIsTransientWithoutAHublessService(t *testing.T) {
+// A hub's NO_HANDLER is the transient row: a redeploy of the target service looks the same.
+func TestAHubNoHandlerIsTransient(t *testing.T) {
 	kind, reason, _ := classifySagaSend(&Error{Code: CodeNoHandler, Message: "no handler"})
 	if kind != sagaSendTransient || reason != FailureExhausted {
 		t.Fatalf("the hub NO_HANDLER: %v/%v, want transient/EXHAUSTED", kind, reason)
 	}
+}
+
+// G-41: in a service without a hub, a saga command no handler of the service takes is given up at
+// once with the permanent reason NO_HANDLER; one it handles is sent in-process.
+func TestANoHandlerWithoutAHubIsAPermanentSagaFailure(t *testing.T) {
+	store := NewMemoryMessageStore()
+	app := newApp(t, HubDisabled(), WithStore(store), WithEventStore(NewMemoryEventStore()),
+		withEventSettings(consumerSettings()), OutboxEnabled(false))
+	var placed atomic.Int64
+	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		placed.Add(1)
+		return Empty{}, nil
+	}), nil)
+	var failed SagaCommandFailed
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
+				if err := saga.Send(PlaceOrder{OrderID: event.OrderID}, ""); err != nil {
+					return err
+				}
+				return saga.Send(resolveOrder{OrderID: event.OrderID}, "") // nobody here handles it
+			}))
+		d.OnCommandFailed(CommandFailed(func(_ context.Context, _ *SagaContext, state *sagaState, event SagaCommandFailed) error {
+			failed = event
+			state.Step = string(event.Reason)
+			return nil
+		}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.sagaRuntime = newSagaRuntime(app)
+	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced",
+		correlationID: "c-1", headers: map[string]string{HeaderCorrelationID: "c-1"}}, []byte(`{"orderId":"o-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	relay := newSagaRelay(app)
+	for range 2 {
+		if err := relay.poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is(t, placed.Load(), int64(1))
+	live, _ := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1")
+	state, _ := sagaStateOf(t, store, live[0].ID)
+	if failed.Reason != SagaCommandFailedNoHandler || state.Step != "NO_HANDLER" {
+		t.Fatalf("the notice: %+v, state %+v", failed, state)
+	}
+	if !strings.Contains(failed.Message, "orders.ResolveOrder") {
+		t.Fatalf("the notice's message: %q", failed.Message)
+	}
+	is(t, failed.CommandType, "orders.ResolveOrder")
 }
 
 // An event that matches no live instance and starts none is no match, also in a saga type that a

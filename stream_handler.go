@@ -41,13 +41,13 @@ func HandleStream[Q Message, T any](app *App, h func(context.Context, Q, *Stream
 
 // streamInvokerOf adapts h to the dispatcher: decode a fresh Q, run h with a writer on out.
 func streamInvokerOf[Q Message, T any](h func(context.Context, Q, *StreamWriter[T]) error) streamInvoker {
-	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func() error, out *streamOut) error {
+	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func(message any) error, out *streamOut) error {
 		msg, err := decodeMessage[Q](codec, payload)
 		if err != nil {
 			return err
 		}
 		if admit != nil {
-			if err := admit(); err != nil {
+			if err := admit(msg); err != nil {
 				return err
 			}
 		}

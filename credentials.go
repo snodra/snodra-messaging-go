@@ -570,6 +570,8 @@ type tokenProvider struct {
 	cancel    context.CancelFunc
 	wait      time.Duration // the longest anyone waits for a fetch
 	renewDone chan struct{} // closed when the renewal goroutine has returned
+	fetches   uint64        // the source's answers (tokens and failures), for AuthStatus
+	lastErr   string        // the last fetch's failure; "" when it gave a token
 }
 
 func newTokenProvider(src TokenSource, log *slog.Logger, wait time.Duration) *tokenProvider {
@@ -641,6 +643,11 @@ func (p *tokenProvider) fetch(f *tokenFlight) {
 		}
 		p.mu.Lock()
 		p.flight, f.tok, f.err = nil, tok, err
+		p.fetches++
+		p.lastErr = ""
+		if err != nil {
+			p.lastErr = err.Error()
+		}
 		p.mu.Unlock()
 		close(f.done)
 	}()
@@ -685,6 +692,17 @@ func (p *tokenProvider) publish(at AccessToken, now time.Time) (*issuedToken, er
 		go p.renew()
 	}
 	return tok, nil
+}
+
+// status is the provider's part of [AuthStatus]: the expiry of the token to hand out (zero
+// without one), the last fetch's failure and the fetches so far.
+func (p *tokenProvider) status() (expiresAt time.Time, lastErr string, fetches uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.current != nil {
+		expiresAt = p.current.expiry
+	}
+	return expiresAt, p.lastErr, p.fetches
 }
 
 // follow is the newest token fetched (nil before the first) and a channel closed when a newer
@@ -823,7 +841,7 @@ func (c *hubConn) followTokenFile(ref *streamRef) {
 	}
 	c.token, c.emptyWarned = hide(tok), false
 	if ref.send(credentialsFrame(&hubpb.Credentials{Kind: &hubpb.Credentials_Token{Token: tok}})) == nil {
-		c.app.tel.credentialsRefreshSent()
+		c.app.credentialsRefreshSent()
 		c.log.Debug("the hub token file changed; refreshed on the hub stream")
 	}
 }
@@ -841,7 +859,7 @@ func (c *hubConn) followToken(ref *streamRef, registered bool, tok *issuedToken)
 	}
 	c.sentGen = tok.gen
 	if ref.send(credentialsFrame(&hubpb.Credentials{Kind: &hubpb.Credentials_Jwt{Jwt: tok.value()}})) == nil {
-		c.app.tel.credentialsRefreshSent()
+		c.app.credentialsRefreshSent()
 		c.presentedJWT = tok.secret
 		c.log.Debug("the access token is refreshed on the hub stream", "expires_at", tok.expiry)
 	}

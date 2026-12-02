@@ -20,6 +20,8 @@ const defaultHubAddress = "static://snodra-server:7000"
 //   - SNODRA_SERVER_ADDRESS: [Hubs], a comma-separated list of host:port ("static://" optional),
 //     or one dns:///name:port (default "static://snodra-server:7000" when no hub is configured
 //     yet)
+//   - SNODRA_SERVER_ENABLED: false is [HubDisabled], a service without a hub; true or false
+//     (default true)
 //   - SNODRA_SERVER_STATUS_INTERVAL_MS: [StatusInterval] in milliseconds, at least 1 (default
 //     5000)
 //   - SNODRA_MAX_CONCURRENT_HANDLERS: [MaxConcurrent] (default 256)
@@ -374,6 +376,13 @@ func (c *config) applySecurityEnv(get func(string) (string, bool)) error {
 			return err
 		}
 		c.forwardJWT = on
+	}
+	if v, ok := get("SNODRA_SERVER_ENABLED"); ok {
+		on, err := envFlag("SNODRA_SERVER_ENABLED", v)
+		if err != nil {
+			return err
+		}
+		c.withoutHubs = !on
 	}
 	if v, ok := get("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB"); ok {
 		on, err := envFlag("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", v)

@@ -44,12 +44,10 @@ type App struct {
 	sourcesMu      sync.Mutex
 	sourcesStopped map[string]struct{}
 
-	ready     chan struct{} // closed at the first RegisterAck
-	readyOnce sync.Once
-	stopped   chan struct{} // closed when Shutdown begins
-	closed    chan struct{} // closed when Shutdown has finished
-	killed    chan struct{} // closed to stop every connection at once
-	killOnce  sync.Once
+	stopped  chan struct{} // closed when Shutdown begins
+	closed   chan struct{} // closed when Shutdown has finished
+	killed   chan struct{} // closed to stop every connection at once
+	killOnce sync.Once
 
 	// handlerCtx is the base context of every handler; cancelled at the hard stop.
 	handlerCtx     context.Context
@@ -107,6 +105,11 @@ type App struct {
 	gaugesEnded atomic.Bool    // Shutdown finished: the gauges read zeros
 	certMu      sync.Mutex
 	certSeen    map[string]struct{} // the client certificates any hub presented, for the rotation count
+	certCurrent *clientIdentity     // the newest client certificate presented (at first, the one New read)
+	// certRotations and refreshesSent count the rotations and the credentials refreshes written
+	// since New, for AuthStatus.
+	certRotations atomic.Uint64
+	refreshesSent atomic.Uint64
 
 	// outboxCount is the relay's last count of the outbox, and processorGauges the processors'
 	// last sample, for the gauges (only with an Instrumentation).
@@ -138,7 +141,8 @@ type App struct {
 // token endpoint that failed once at startup leaves it here while the instance runs registered,
 // and it replaces an earlier refusal by a hub.
 type Rejection struct {
-	// Hub is the hub's address (host:port); a refused Register carries no hub id.
+	// Hub is the hub's id (RegisterAck.hub_id) once that hub acknowledged a registration of this
+	// connection, else its address (host:port): a refused Register carries no hub id.
 	Hub string
 	// Code is the gRPC status in upper snake case: "ALREADY_EXISTS", "INVALID_ARGUMENT",
 	// "FAILED_PRECONDITION", "UNAUTHENTICATED" or "PERMISSION_DENIED".
@@ -178,7 +182,6 @@ func New(opts ...Option) (*App, error) {
 		tel:            tel,
 		cfg:            cfg,
 		log:            log,
-		ready:          make(chan struct{}),
 		stopped:        make(chan struct{}),
 		closed:         make(chan struct{}),
 		killed:         make(chan struct{}),
@@ -199,6 +202,7 @@ func New(opts ...Option) (*App, error) {
 		identity:       newIdentityResolver(cfg, log),
 		tokens:         tokens,
 		deadLetterKick: make(chan struct{}, 1),
+		certCurrent:    cfg.certAtNew,
 	}
 	app.control = newControlPlane(app)
 	return app, nil
@@ -206,8 +210,9 @@ func New(opts ...Option) (*App, error) {
 
 // Start opens a connection to every hub and returns at once; each connection registers and
 // reconnects on its own until [App.Shutdown]. Handlers can no longer be registered after it.
-// [App.Ready] waits for the first acknowledged hub. When a registration failed, Start returns
-// every registration error, joined, and starts nothing.
+// [App.Ready] waits until every hub acknowledged the registration. When a registration failed,
+// Start returns every registration error, joined, and starts nothing. With [HubDisabled] it opens
+// no connection.
 //
 // ctx is checked on entry and bounds the message store's schema preparation when the store
 // implements [StoreLifecycle]; it does not bound the app, and cancelling it later stops nothing.
@@ -561,24 +566,33 @@ func backgroundStopBudget(ctx context.Context) time.Duration {
 	return budget
 }
 
-// certPresented notes that a stream went live presenting the client certificate with fingerprint
-// fp: one rotation is counted when no hub presented this certificate before and another one was
+// certPresented notes that a stream went live presenting the client certificate id: one
+// rotation is counted when no hub presented this certificate before and another one was
 // presented already. One renewal is one rotation, however many hubs roll over to it, and a hub
-// reconnecting with an older pair (or acks arriving in reverse order) counts nothing.
-func (a *App) certPresented(fp string) {
+// reconnecting with an older pair (or acks arriving in reverse order) counts nothing. A
+// certificate no hub presented before becomes the current one of AuthStatus.
+func (a *App) certPresented(id *clientIdentity) {
 	a.certMu.Lock()
-	_, seen := a.certSeen[fp]
+	_, seen := a.certSeen[id.fingerprint]
 	first := len(a.certSeen) == 0
 	if !seen {
 		if a.certSeen == nil {
 			a.certSeen = map[string]struct{}{}
 		}
-		a.certSeen[fp] = struct{}{}
+		a.certSeen[id.fingerprint] = struct{}{}
+		a.certCurrent = id
 	}
 	a.certMu.Unlock()
 	if !seen && !first {
+		a.certRotations.Add(1)
 		a.tel.certificateRotated()
 	}
+}
+
+// credentialsRefreshSent counts a credentials refresh written to a registered stream.
+func (a *App) credentialsRefreshSent() {
+	a.refreshesSent.Add(1)
+	a.tel.credentialsRefreshSent()
 }
 
 // gauges are the library's gauges now, read from memory.
@@ -601,21 +615,79 @@ func (a *App) gauges() Gauges {
 	return g
 }
 
-// Ready waits until a hub has acknowledged the registration (its RegisterAck arrived). It
-// returns ctx's error when ctx ends first, and an error when the app shuts down first.
+// readyPoll is how often Ready looks again at the hubs between their changes: a refusal does not
+// change the live hubs.
+const readyPoll = 20 * time.Millisecond
+
+// Ready waits until every hub acknowledged the registration (its RegisterAck arrived): one hub
+// being enough to serve is not enough here, so while a configured hub is down Ready waits,
+// although the instance is reachable through the others ([App.HubIDs] tells that). A second
+// address of one hub, closed as a duplicate, and an address that left the DNS answer are not
+// waited for. When a hub that has not acknowledged the registration refuses it, Ready returns at
+// once a [*RegistrationRejectedError] with that refusal; so does a connection that could get no
+// access token ([JWT]). It returns ctx's error when ctx ends first, and an error when the app
+// shuts down first. An app that is not started yet is waited for; one with [HubDisabled] has no
+// hub and is never ready (Ready returns when ctx ends or the app shuts down).
 func (a *App) Ready(ctx context.Context) error {
-	select {
-	case <-a.ready:
-		return nil
-	default:
+	ticker := time.NewTicker(readyPoll)
+	defer ticker.Stop()
+	for {
+		a.mu.Lock()
+		p := a.pool
+		a.mu.Unlock()
+		var changed <-chan struct{}
+		if p != nil {
+			changed = p.liveChange() // before the look: a change during it wakes the wait
+			if done, err := p.registered(); err != nil {
+				return err
+			} else if done {
+				return nil
+			}
+		}
+		select {
+		case <-changed:
+		case <-ticker.C:
+		case <-a.stopped:
+			return errShutDown
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	select {
-	case <-a.ready:
-		return nil
-	case <-a.stopped:
-		return errShutDown
-	case <-ctx.Done():
-		return ctx.Err()
+}
+
+// RegistrationRejectedError is what [App.Ready] returns when a hub refused the registration
+// while it waited: the refusal, as [App.Rejection] keeps it too.
+type RegistrationRejectedError struct {
+	// Rejection is the hub's refusal.
+	Rejection Rejection
+	noToken   bool // no access token could be had: the hub was not asked
+}
+
+func (e *RegistrationRejectedError) Error() string {
+	r := e.Rejection
+	if e.noToken {
+		return fmt.Sprintf("snodra: not connecting to hub %s: %s", r.Hub, r.Message)
+	}
+	return fmt.Sprintf("snodra: hub %s refused the registration: %s (%s)", r.Hub, r.Code, r.Message)
+}
+
+// HandlersInFlight is the number of requests forwarded by the hubs that this instance's
+// handlers are serving now.
+func (a *App) HandlersInFlight() int { return a.inflight.count() }
+
+// AwaitHandlersIdle waits until no request forwarded by a hub is being served; it returns ctx's
+// error when ctx ends first. New requests keep arriving while the instance is registered: take
+// it out of the routing first (shutting down does) to wait for the last one.
+func (a *App) AwaitHandlersIdle(ctx context.Context) error {
+	for {
+		select {
+		case <-a.inflight.drained():
+			if a.inflight.count() == 0 {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
@@ -809,9 +881,6 @@ func (a *App) recordRejection(r Rejection) {
 	a.rejection = &r
 	a.mu.Unlock()
 }
-
-// connLive is called by a connection whose stream was acknowledged.
-func (a *App) connLive() { a.readyOnce.Do(func() { close(a.ready) }) }
 
 // registerMsg is the Register every stream opens with, identical for every hub.
 func (a *App) registerMsg() *hubpb.Register {

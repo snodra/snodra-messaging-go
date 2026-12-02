@@ -1,7 +1,6 @@
 // Package seam is how the snodratest package reaches the parts of the core it drives and that
 // are not part of the core's API: the application's clock, the saga stage and the deadline firing
-// of an app that is not started, the encoding of a message as the app encodes it, and an app
-// without hub connections. The core sets every hook in its init; being internal, nothing outside
+// of an app that is not started, and the encoding of a message as the app encodes it. The core sets every hook in its init; being internal, nothing outside
 // this module can import it, so the hooks are reachable by a library user only through
 // snodratest.
 //
@@ -45,11 +44,6 @@ var (
 	EventVersion func(message any) (uint32, error)
 	// Describe reads the app's service name, events source and stores.
 	Describe func(app any) Info
-	// WithoutHubs is an Option for an app that connects to no hub: it needs no hub address, its
-	// event side runs on its stores, a request for a type it does not handle itself fails as
-	// never sent, and Ready never reports ready (it returns when its context ends or the app
-	// stops).
-	WithoutHubs func() any
 	// SagaCorrelationHeader is the header of a saga's dispatch entry that carries the
 	// correlation id of the message whose handling recorded it.
 	SagaCorrelationHeader string

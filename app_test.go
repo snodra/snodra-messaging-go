@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/snodra/snodra-messaging-go/internal/fakehub"
 )
 
@@ -120,4 +122,93 @@ func TestStartTwiceAndAfterShutdownIsRefused(t *testing.T) {
 	is(t, app.Shutdown(ctxWithin(t, 5*time.Second)), nil) // a second Shutdown is a no-op
 	is(t, app.Start(context.Background()) != nil, true)
 	is(t, app.Ready(ctxWithin(t, time.Second)) != nil, true) // never ready, and not waiting for it
+}
+
+func TestReadyWaitsForEveryHub(t *testing.T) {
+	fast, slow := fakehub.Start(t), fakehub.Start(t)
+	app := startApp(t, Hubs(fast.Addr(), slow.Addr()))
+	fs := fast.Next(t)
+	fs.RecvRegister(t)
+	fs.Ack(t, fakehub.Ack("hub-1"))
+	ss := slow.Next(t)
+	ss.RecvRegister(t)
+	ready := make(chan error, 1)
+	go func() { ready <- app.Ready(ctxWithin(t, 5*time.Second)) }()
+	// One hub acknowledged is not ready yet.
+	select {
+	case err := <-ready:
+		t.Fatalf("Ready returned %v with one hub of two acknowledged", err)
+	case <-time.After(200 * ms):
+	}
+	ss.Ack(t, fakehub.Ack("hub-2"))
+	is(t, receive(t, ready), nil)
+
+	// A context that ends first is its error.
+	alone := fakehub.Start(t)
+	waiting := startApp(t, Hubs(alone.Addr()))
+	alone.Next(t).RecvRegister(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*ms)
+	defer cancel()
+	is(t, errors.Is(waiting.Ready(ctx), context.DeadlineExceeded), true)
+}
+
+func TestARefusalEndsTheWait(t *testing.T) {
+	accepting, refusing := fakehub.Start(t), fakehub.Start(t)
+	app := startApp(t, Hubs(accepting.Addr(), refusing.Addr()))
+	as := accepting.Next(t)
+	as.RecvRegister(t)
+	as.Ack(t, fakehub.Ack("hub-1"))
+	rs := refusing.Next(t)
+	rs.RecvRegister(t)
+	ready := make(chan error, 1)
+	start := time.Now()
+	go func() { ready <- app.Ready(ctxWithin(t, 5*time.Second)) }()
+	rs.Close(codes.AlreadyExists, "type orders.PlaceOrder is owned by billing-service")
+	err := receive(t, ready)
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("the refusal ended the wait after %v", time.Since(start))
+	}
+	var rejected *RegistrationRejectedError
+	if !errors.As(err, &rejected) {
+		t.Fatalf("Ready returned %v, want a RegistrationRejectedError", err)
+	}
+	is(t, rejected.Rejection.Code, "ALREADY_EXISTS")
+	is(t, rejected.Rejection.Hub, refusing.Addr())
+	is(t, rejected.Rejection.Message, "type orders.PlaceOrder is owned by billing-service")
+	if !strings.Contains(err.Error(), "ALREADY_EXISTS") || !strings.Contains(err.Error(), refusing.Addr()) {
+		t.Fatalf("the error says %q", err)
+	}
+	// Once the hub accepts it, the refusal no longer ends a wait.
+	rs2 := refusing.Next(t)
+	rs2.RecvRegister(t)
+	rs2.Ack(t, fakehub.Ack("hub-2"))
+	awaitHubs(t, app, 2)
+	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
+}
+
+func TestHandlersInFlightAndTheIdleWait(t *testing.T) {
+	hub := fakehub.Start(t)
+	release := make(chan struct{})
+	running := make(chan struct{}, 1)
+	app, s := serving(t, hub, func(app *App) {
+		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+			running <- struct{}{}
+			<-release
+			return Empty{}, nil
+		}), nil)
+	})
+	is(t, app.HandlersInFlight(), 0)
+	is(t, app.AwaitHandlersIdle(ctxWithin(t, time.Second)), nil)
+	s.Send(t, command("r-1", "orders.PlaceOrder", `{}`))
+	receive(t, running)
+	is(t, app.HandlersInFlight(), 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*ms)
+	defer cancel()
+	is(t, errors.Is(app.AwaitHandlersIdle(ctx), context.DeadlineExceeded), true)
+	idle := make(chan error, 1)
+	go func() { idle <- app.AwaitHandlersIdle(ctxWithin(t, 5*time.Second)) }()
+	close(release)
+	is(t, receive(t, idle), nil)
+	is(t, app.HandlersInFlight(), 0)
+	nextReply(t, s)
 }

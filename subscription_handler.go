@@ -419,10 +419,10 @@ func (a *App) admitSubscription(req *hubpb.Request, ref *streamRef, h *handler, 
 	defer sub.settle(nil) // whatever happens: an Emit never waits for it for ever
 	defer a.lastResort(req, func(werr *hubpb.Error) { a.subs.refuse(sub, werr) })
 	var flaw *hubpb.Error
+	var query any // the decoded query, which a guard may read
 	if h != nil {
-		query, werr := a.decodeQuery(h, req)
+		query, flaw = a.decodeQuery(h, req)
 		sub.settle(query)
-		flaw = werr
 	}
 	werr := unserved
 	// TODO(spec-gap): SG-18 (every forwarded token is checked, also for a handler without a guard).
@@ -437,7 +437,7 @@ func (a *App) admitSubscription(req *hubpb.Request, ref *streamRef, h *handler, 
 		if code, msg, refused := anonymousRefusal(h.cfg, caller); refused {
 			werr = &hubpb.Error{RequestId: id, Code: hubpb.ErrorCode(code), Message: lineBreaks.Replace(msg)}
 		} else if werr = flaw; werr == nil {
-			if code, msg, refused := a.callerRefusal(h.cfg, req.GetType(), caller); refused {
+			if code, msg, refused := a.callerRefusal(h.cfg, req.GetType(), caller, query); refused {
 				werr = &hubpb.Error{RequestId: id, Code: hubpb.ErrorCode(code), Message: lineBreaks.Replace(msg)}
 			}
 		}

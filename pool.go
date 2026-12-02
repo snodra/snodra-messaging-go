@@ -162,6 +162,28 @@ func (p *pool) live() []liveHub {
 	return out
 }
 
+// registered reports whether every kept connection (not a parked duplicate, not drained) has its
+// stream acknowledged; false while there is none. It returns the refusal of a kept connection
+// that is not acknowledged, when it keeps one.
+func (p *pool) registered() (bool, error) {
+	kept, waiting := 0, 0
+	for _, c := range p.all() {
+		if c.memberRole() != roleActive {
+			continue
+		}
+		kept++
+		refused, acknowledged := c.registration()
+		if acknowledged {
+			continue
+		}
+		if refused != nil {
+			return false, refused
+		}
+		waiting++
+	}
+	return kept > 0 && waiting == 0, nil
+}
+
 // memberRole is the connection's role in its pool (roleActive without a pool).
 func (c *hubConn) memberRole() memberRole {
 	if c.pool == nil {

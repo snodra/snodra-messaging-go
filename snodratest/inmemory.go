@@ -27,9 +27,10 @@ const inMemoryPoll = 20 * time.Millisecond
 // until what they wait for is there, at most the time given, and fail the test with what they
 // saw.
 //
-// The app connects to no hub: a command or query of a type the service handles itself is answered
-// in-process, any other fails as never sent ([snodra.ErrNeverSent]), and [snodra.App.Ready] never
-// reports ready (it returns when its context ends or the app stops).
+// The app runs without a hub ([snodra.HubDisabled]): a command or query of a type the service
+// handles itself is answered in-process, any other fails as never sent ([snodra.ErrNeverSent]), and
+// [snodra.App.Ready], which waits for every hub, never reports ready (it returns when its context
+// ends or the app stops).
 type InMemory struct {
 	tb      testing.TB
 	app     *snodra.App
@@ -50,7 +51,7 @@ func NewInMemory(t testing.TB, register func(*snodra.App) error, opts ...snodra.
 	logs := &testLog{tb: t}
 	all := append([]snodra.Option{snodra.Service(InMemoryService), snodra.Logger(slog.New(slog.NewTextHandler(logs, nil))),
 		snodra.WithStore(m.store), snodra.WithEventStore(m.events)}, opts...)
-	all = append(all, seam.WithoutHubs().(snodra.Option))
+	all = append(all, snodra.HubDisabled())
 	app, err := snodra.New(all...)
 	if err != nil {
 		t.Fatalf("snodratest: the in-memory app: %v", err)

@@ -540,15 +540,15 @@ func TestAnOlderCertificateComingBackIsNotARotation(t *testing.T) {
 	rec := &recorder{}
 	app := newApp(t, Hubs("127.0.0.1:1"), Telemetry(rec))
 	rotations := func() int { return rec.count(func(r *recorder) int { return r.rotated }) }
-	app.certPresented("aaaa") // the first pair: no rotation
+	app.certPresented(&clientIdentity{fingerprint: "aaaa"}) // the first pair: no rotation
 	is(t, rotations(), 0)
-	app.certPresented("bbbb") // renewed
+	app.certPresented(&clientIdentity{fingerprint: "bbbb"}) // renewed
 	is(t, rotations(), 1)
-	app.certPresented("bbbb") // a second hub rolls over to it
-	app.certPresented("aaaa") // a hub reconnects with the older pair
-	app.certPresented("bbbb")
+	app.certPresented(&clientIdentity{fingerprint: "bbbb"}) // a second hub rolls over to it
+	app.certPresented(&clientIdentity{fingerprint: "aaaa"}) // a hub reconnects with the older pair
+	app.certPresented(&clientIdentity{fingerprint: "bbbb"})
 	is(t, rotations(), 1)
-	app.certPresented("cccc") // renewed again
+	app.certPresented(&clientIdentity{fingerprint: "cccc"}) // renewed again
 	is(t, rotations(), 2)
 }
 

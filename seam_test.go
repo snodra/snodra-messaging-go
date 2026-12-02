@@ -15,7 +15,7 @@ import (
 func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app, err := New(Service("orders-service"), withoutHubs(), WithStore(store), WithEventStore(events),
+	app, err := New(Service("orders-service"), HubDisabled(), WithStore(store), WithEventStore(events),
 		Logger(testLogger()), withEventSettings(consumerSettings()))
 	if err != nil {
 		t.Fatalf("New without a hub: %v", err)
@@ -62,13 +62,10 @@ func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 // The seam is set for the test kit, and its hooks reach the unexported parts they name.
 func TestTheSeamIsSet(t *testing.T) {
 	if seam.SetClock == nil || seam.PrepareSagas == nil || seam.DeliverSagaEvent == nil || seam.FireDeadline == nil ||
-		seam.Encode == nil || seam.EventVersion == nil || seam.Describe == nil || seam.WithoutHubs == nil ||
+		seam.Encode == nil || seam.EventVersion == nil || seam.Describe == nil ||
 		seam.StoreMark == nil || seam.DispatchSince == nil || seam.ScheduledDeadlines == nil || seam.LiveSagas == nil ||
 		seam.ProcessedIDs == nil || seam.SagaCorrelationHeader != sagaCorrelationHeader {
 		t.Fatal("a seam hook is not set")
-	}
-	if _, ok := seam.WithoutHubs().(Option); !ok {
-		t.Fatal("WithoutHubs is not an Option")
 	}
 	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		EventsSource("orders.events"))

@@ -91,6 +91,12 @@ type hubConn struct {
 	acked         *hubpb.RegisterAck // the current stream's RegisterAck, nil until it came
 	presentedCert *clientIdentity    // the client certificate of the current stream
 	rolling       bool               // being rolled over to a renewed client certificate
+	// hubID is the hub id of the last RegisterAck (its address for an empty one); "" before the
+	// first. lastRejection is the connection's last refusal, cleared by an ack (and, for a token
+	// failure, by the next token): what Ready reads.
+	hubID         string
+	lastRejection *Rejection
+	tokenRejected bool // lastRejection is a token failure, not the hub's answer
 }
 
 // String names the connection by its hub, never its credentials.
@@ -115,6 +121,37 @@ func newHubConn(a *App, address string) *hubConn {
 		rollReq:   make(chan *streamRef, 1),
 		reregReq:  make(chan struct{}, 1),
 	}
+}
+
+// hubLabel is how a refusal names the hub: its id once it acknowledged a registration, else its
+// address.
+func (c *hubConn) hubLabel() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hubID != "" {
+		return c.hubID
+	}
+	return c.address
+}
+
+// rejected keeps r as the connection's last refusal and as the app's latest one; noToken: no
+// access token could be had, the hub was not asked.
+func (c *hubConn) rejected(r Rejection, noToken bool) {
+	c.mu.Lock()
+	c.lastRejection, c.tokenRejected = &r, noToken
+	c.mu.Unlock()
+	c.app.recordRejection(r)
+}
+
+// registration is the connection's last refusal as an error (nil when none is kept), and
+// whether its stream is acknowledged now.
+func (c *hubConn) registration() (refused *RegistrationRejectedError, acknowledged bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastRejection != nil {
+		refused = &RegistrationRejectedError{Rejection: *c.lastRejection, noToken: c.tokenRejected}
+	}
+	return refused, c.acked != nil
 }
 
 // livePermits are the permits of the acknowledged stream; nil while there is none.
@@ -282,7 +319,7 @@ func (c *hubConn) run() {
 			// the latest rejection, retried at the ordinary backoff.
 			// TODO(spec-gap): SG-7 (a token source failing before any stream).
 			c.setState(stateBackoff)
-			c.app.recordRejection(Rejection{Hub: c.address, Code: codeName(codes.Unauthenticated), Message: noToken.msg, At: time.Now()})
+			c.rejected(Rejection{Hub: c.hubLabel(), Code: codeName(codes.Unauthenticated), Message: noToken.msg, At: time.Now()}, true)
 			pause = backoff.Jitter(wait, c.t.backoffMax, rand.Float64())
 			wait = backoff.Next(wait, c.t.backoffMin, c.t.backoffMax)
 			level := slog.LevelError
@@ -306,8 +343,8 @@ func (c *hubConn) run() {
 		case isRefusal(st.Code()):
 			// TODO(spec-gap): SG-11 (the latest refusal is kept app-wide, never cleared).
 			c.setState(stateRejected)
-			rej := Rejection{Hub: c.address, Code: codeName(st.Code()), Message: st.Message(), At: time.Now()}
-			c.app.recordRejection(rej)
+			rej := Rejection{Hub: c.hubLabel(), Code: codeName(st.Code()), Message: st.Message(), At: time.Now()}
+			c.rejected(rej, false)
 			// TODO(spec-gap): SG-16 (80-100 % of the configured cap, without the 1 s floor).
 			pause = backoff.Jitter(c.t.backoffMax, c.t.backoffMax, rand.Float64())
 			level, key := slog.LevelError, [2]string{rej.Code, rej.Message}
@@ -366,6 +403,11 @@ func (c *hubConn) runStream() (reached bool, err error) {
 			return false, &noTokenError{msg: fmt.Sprintf("no access token for %s (%s): %v", c.app.cfg.service, c.app.cfg.instance, err)}
 		}
 		c.jwt, c.sentGen, c.presentedJWT = tok, tok.gen, tok.secret
+		c.mu.Lock()
+		if c.tokenRejected { // the endpoint answers again: the failure no longer describes it
+			c.lastRejection, c.tokenRejected = nil, false
+		}
+		c.mu.Unlock()
 	}
 	var id *clientIdentity
 	if c.app.cfg.clientCert != "" {
@@ -713,6 +755,9 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 func (c *hubConn) wentLive(ref *streamRef, ack *hubpb.RegisterAck, interval time.Duration, id *clientIdentity) {
 	c.mu.Lock()
 	var before *clientIdentity
+	// The hub answered: a refusal kept from before no longer describes it, and its refusals are
+	// named by its id from now on.
+	c.hubID, c.lastRejection, c.tokenRejected = hubIDOf(ack.GetHubId(), c.address), nil, false
 	if c.current == ref {
 		c.acked = ack
 		if c.state == stateAwaitingAck {
@@ -730,9 +775,8 @@ func (c *hubConn) wentLive(ref *streamRef, ack *hubpb.RegisterAck, interval time
 		c.log.Info("presenting a renewed client certificate", "fingerprint", id.fingerprint, "not_after", id.notAfter)
 	}
 	if id != nil {
-		c.app.certPresented(id.fingerprint)
+		c.app.certPresented(id)
 	}
-	c.app.connLive()
 	c.changed()
 }
 

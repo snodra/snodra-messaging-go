@@ -29,12 +29,15 @@ streams, permits, retries and timeouts.
 - **Commands and queries** through Snodra Server, with deadlines, retries and routing keys. A command or a query that
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `snodra.AlwaysRouteThroughHub(true)` sends it through the hub like any other request.
+- **A service without a hub**: `snodra.HubDisabled()` (`SNODRA_SERVER_ENABLED=false`) opens no stream; the service's
+  own commands and queries are answered in-process, its events, processors and sagas run on its stores, and a saga
+  command that none of its handlers takes fails at once with the permanent reason `NO_HANDLER`.
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are `iter.Seq2`.
 - **Message contracts**: an optional `MessageVersion()` (default 1) names the version of a message type, and the
   library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
   from the Go types with `reflect` alone (`JSONSchema()` and `ResponseJSONSchema()` replace a generated document).
-  `Register` declares one contract per handled type and one per consumed event type, so Snodra Server 0.8's schema
-  catalogue lists them, and a changed schema at the same version is refused by the hub with `FAILED_PRECONDITION`
+  `Register` declares one contract per handled type and one per consumed event type (`App.Contracts` reads them,
+  before or after `Start`), so Snodra Server 0.8's schema catalogue lists them, and a changed schema at the same version is refused by the hub with `FAILED_PRECONDITION`
   (`App.Rejection`). Every request carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode,
   in-process answers and the saga relay included, and the hub routes it only to an instance serving exactly that
   contract. Every published event carries `snodra-schema-version`, and a consumer skips and acknowledges a record of
@@ -96,9 +99,13 @@ streams, permits, retries and timeouts.
   (`ExternalCallLease`). Each add-on's `FromEnv` reads its connection and, for the message stores, the retentions;
   the RabbitMQ Streams one also a password file, a load balancer and the CA files (TLS needs one).
 - **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown.
+  `App.Ready` waits until every hub acknowledged the registration and fails at once with a
+  `RegistrationRejectedError` when one refuses it; `App.HandlersInFlight` and `App.AwaitHandlersIdle` tell the
+  requests being served.
 - **Credentials and identity**: a token (static, or a file read again), an OAuth2 JWT (renewed) or a client
-  certificate (rolled over to a renewed pair); the caller's token verified against the issuer's keys, and guards on
-  handlers.
+  certificate (rolled over to a renewed pair), with `App.AuthStatus` for a health check (the kind, the token's expiry,
+  the last fetch error, the fetches, refreshes and certificate rotations; never a secret); the caller's token verified
+  against the issuer's keys, and guards on handlers, among them `RequireMessage`, which reads the decoded message.
 - **Telemetry** behind an interface, with an OpenTelemetry implementation in the separate `observability` module:
   the hub client's metrics, the outbox (`snodra.outbox.published`, `.pending`, `.oldest.age`), the consumed events
   and their handling time (`snodra.events.consumed`, `snodra.event.handler.duration`), the event processors
@@ -154,6 +161,15 @@ if err != nil {
 	return err
 }
 return app.Run(ctx) // connects to every hub, serves until ctx ends, then shuts down in order
+```
+
+A guard may read the message: only the customer who owns an order may cancel it (the caller's token is checked
+against `snodra.JWKS` first):
+
+```go
+err = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
+	return cmd.CustomerID == c.Subject
+}))
 ```
 
 A message is a Go type with a `MessageType() string` method; its payload is JSON by default (see `snodra.Codec`).

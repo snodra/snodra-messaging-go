@@ -407,7 +407,7 @@ func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) 
 const sagaHubGuard = 11 * time.Second
 
 // sagaCommandLocal reports whether a command would be answered by this service's own handler
-// rather than through the hub.
+// rather than through the hub. (AlwaysRouteThroughHub is refused without a hub.)
 func (a *App) sagaCommandLocal(typ string) bool {
 	if a.cfg.alwaysRouteThroughHub {
 		return false
@@ -475,18 +475,27 @@ const (
 	sagaSendTransient
 )
 
-// TODO(spec-gap): SG-52 (a permanent local NO_HANDLER needs a service without a hub; the Go
-// library requires a hub, so a hub's NO_HANDLER is the transient row and the permanent reason is
-// only kept for records from other libraries).
-//
+// noLocalHandler is a saga command that a service without a hub ([HubDisabled]) does not handle
+// itself: nobody can take it, so no retry cures it.
+type noLocalHandler struct{ typ string }
+
+func (e *noLocalHandler) Error() string {
+	return "snodra: no handler for " + e.typ + " in this service, which runs without a hub"
+}
+
 // classifySagaSend is the retry taxonomy of a saga command's failed attempt, as the public
-// writing-a-library.md table names it.
+// writing-a-library.md table names it. A hub's NO_HANDLER is transient (a redeploy of the target
+// service looks the same); no handler in a service without a hub is the permanent NO_HANDLER.
 func classifySagaSend(err error) (sagaSendKind, FailureReason, string) {
 	if err == nil {
 		return sagaSendPermanent, "", ""
 	}
 	if errors.Is(err, ErrNeverSent) || errors.Is(err, ErrOutcomeUnknown) {
 		return sagaSendTransient, FailureExhausted, err.Error()
+	}
+	var unhandled *noLocalHandler
+	if errors.As(err, &unhandled) {
+		return sagaSendPermanent, FailureNoHandler, err.Error()
 	}
 	var refused *localRefusal
 	if errors.As(err, &refused) {

@@ -14,9 +14,9 @@ import (
 // localHandler is the handler of this instance that answers a call of kind (a [Send] or a [Query])
 // of m in-process, and m's type; nil when the call goes through a hub: with
 // [AlwaysRouteThroughHub], for a type this instance does not handle in that kind, and for a
-// [Shared] query type (the hub spreads it over every owner, this instance included). The handler of
-// a query type may be a streaming or a subscription query's: it answers INVALID_REQUEST, as through
-// the hub.
+// [Shared] query type (the hub spreads it over every owner, this instance included) unless the
+// service has no hub ([HubDisabled]). The handler of a query type may be a streaming or a
+// subscription query's: it answers INVALID_REQUEST, as through the hub.
 func (a *App) localHandler(kind hubpb.RequestKind, m Message) (*handler, string) {
 	if a == nil || a.cfg.alwaysRouteThroughHub || m == nil {
 		return nil, ""
@@ -35,7 +35,7 @@ func (a *App) localHandler(kind hubpb.RequestKind, m Message) (*handler, string)
 		if h.kind != kindCommand {
 			return nil, ""
 		}
-	case h.kind == kindCommand || h.cfg.shared:
+	case h.kind == kindCommand || h.cfg.shared && !a.cfg.withoutHubs:
 		return nil, ""
 	}
 	return h, typ

@@ -322,3 +322,46 @@ func TestALocalCallGoesThroughTheCodec(t *testing.T) {
 func getOrderHandler(_ context.Context, q GetOrder) (Receipt, error) {
 	return Receipt{OrderID: q.OrderID}, nil
 }
+
+// G-41: a service without a hub opens no stream; its own commands and queries, a shared query
+// type too, are answered in-process, and anything else fails as never sent.
+func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
+	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()))
+	is(t, err, nil) // no hub address needed
+	is(t, HandleCommand(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
+		return Receipt{OrderID: p.OrderID, Total: 3}, nil
+	}), nil)
+	is(t, HandleQuery(app, func(context.Context, ListOrders) (Receipt, error) { return Receipt{Total: 9}, nil }, Shared()), nil)
+	is(t, app.Start(context.Background()), nil)
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"})
+	is(t, err, nil)
+	is(t, r, Receipt{OrderID: "o-1", Total: 3})
+	q, err := Query[Receipt](context.Background(), app, ListOrders{})
+	is(t, err, nil)
+	is(t, q.Total, 9)
+	_, err = Send[Empty](context.Background(), app, AuditOrder{OrderID: "o-1"})
+	if !errors.Is(err, ErrNeverSent) || !strings.Contains(err.Error(), "no hub") {
+		t.Fatalf("a type nobody here handles: %v", err)
+	}
+	is(t, len(app.HubIDs()), 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*ms)
+	defer cancel()
+	is(t, errors.Is(app.Ready(ctx), context.DeadlineExceeded), true) // no hub: never ready
+
+	// The same from the environment; every request through a hub contradicts it.
+	env := func(vars map[string]string) func(string) string { return func(k string) string { return vars[k] } }
+	var cfg config
+	cfg = defaultConfig()
+	is(t, cfg.applyEnv(env(map[string]string{"SNODRA_SERVER_ENABLED": "false"})), nil)
+	is(t, cfg.withoutHubs, true)
+	cfg = defaultConfig()
+	is(t, cfg.applyEnv(env(map[string]string{"SNODRA_SERVER_ENABLED": "true"})), nil)
+	is(t, cfg.withoutHubs, false)
+	cfg = defaultConfig()
+	is(t, cfg.applyEnv(env(map[string]string{"SNODRA_SERVER_ENABLED": "maybe"})) != nil, true)
+	_, err = New(Service("orders-service"), HubDisabled(), AlwaysRouteThroughHub(true))
+	if err == nil || !strings.Contains(err.Error(), "AlwaysRouteThroughHub") {
+		t.Fatalf("a hubless service routing through the hub: %v", err)
+	}
+}

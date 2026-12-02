@@ -10,9 +10,11 @@ import (
 
 // handlerConfig is what the [HandlerOption]s of a registration set.
 type handlerConfig struct {
-	// guards must all accept the caller once the payload is decoded (an anonymous caller of a
-	// guarded handler is refused before); none: any caller.
-	guards []func(Caller) bool
+	// guards must all accept the caller and the decoded message (an anonymous caller of a
+	// guarded handler is refused before the decoding); none: any caller. guardTypes are the
+	// message types the RequireMessage guards were written for.
+	guards     []func(Caller, any) bool
+	guardTypes []reflect.Type
 	// shared registers a query in Register.shared_query_types ([Shared]).
 	shared bool
 	// externalIdempotent says the partner of an idempotent command de-duplicates by the key
@@ -27,7 +29,8 @@ type handlerConfig struct {
 }
 
 // A HandlerOption configures one handler in [HandleCommand], [HandleQuery], [HandleStream] or
-// [HandleSubscription]: its guards ([RequireAuthenticated], [RequireRole], [RequireCaller]) and,
+// [HandleSubscription]: its guards ([RequireAuthenticated], [RequireRole], [RequireCaller],
+// [RequireMessage]) and,
 // for a query, a streaming query or a subscription query, [Shared]; [ExternalIdempotent] and
 // [IdempotencyKey] apply to an idempotent command.
 type HandlerOption func(*handlerConfig)
@@ -70,11 +73,11 @@ func (h *handler) mode() string {
 // invoker runs a handler on a payload: decoded with the codec, then admit (when not nil) decides
 // whether the handler runs (its error is the answer), then the handler's answer is encoded. A
 // payload that does not decode is a *decodeError.
-type invoker func(ctx context.Context, codec PayloadCodec, payload []byte, admit func() error) ([]byte, error)
+type invoker func(ctx context.Context, codec PayloadCodec, payload []byte, admit func(message any) error) ([]byte, error)
 
 // streamInvoker runs a streaming handler on a payload, its items written to out, after admit as
 // for an invoker. A payload that does not decode is a *decodeError.
-type streamInvoker func(ctx context.Context, codec PayloadCodec, payload []byte, admit func() error, out *streamOut) error
+type streamInvoker func(ctx context.Context, codec PayloadCodec, payload []byte, admit func(message any) error, out *streamOut) error
 
 // queryDecoder decodes a subscription query's payload into the registered type, for the
 // matches of [Updates]. A payload that does not decode is a *decodeError.
@@ -152,6 +155,14 @@ func handlerSetup[M Message](kind handlerKind, nilHandler bool, opts []HandlerOp
 	if err == nil && cfg.err != nil {
 		err = fmt.Errorf("%w (%s)", cfg.err, name)
 	}
+	if err == nil {
+		for _, typ := range cfg.guardTypes {
+			if want := reflect.TypeFor[M](); typ != want {
+				err = fmt.Errorf("snodra: RequireMessage of %v guards a handler of %v (%s): write the rule for the handler's message type", typ, want, name)
+				break
+			}
+		}
+	}
 	if err == nil && cfg.shared && kind == kindCommand {
 		err = fmt.Errorf("snodra: commands are never shared: Shared applies to a query (%s)", name)
 	}
@@ -178,13 +189,13 @@ func messageTypeOf[M Message]() (name string, err error) {
 
 // invokerOf adapts h to the dispatcher: decode a fresh M, run h, encode its answer.
 func invokerOf[M Message, R any](h func(context.Context, M) (R, error)) invoker {
-	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func() error) ([]byte, error) {
+	return func(ctx context.Context, codec PayloadCodec, payload []byte, admit func(message any) error) ([]byte, error) {
 		msg, err := decodeMessage[M](codec, payload)
 		if err != nil {
 			return nil, err
 		}
 		if admit != nil {
-			if err := admit(); err != nil {
+			if err := admit(msg); err != nil {
 				return nil, err
 			}
 		}
@@ -249,7 +260,7 @@ func (a *App) checkHandler(h *handler) error {
 	if len(h.cfg.guards) > 0 && a.cfg.jwksURL == "" {
 		// Without the issuer's keys no caller can be verified, so no guard could ever pass on
 		// anything but a forgeable claim.
-		return fmt.Errorf("snodra: %s %s has a guard (RequireAuthenticated, RequireRole or RequireCaller), which needs a JWKS to verify its callers: configure JWKS (or SNODRA_JWKS_URL and SNODRA_ISSUER)", h.kind, h.name)
+		return fmt.Errorf("snodra: %s %s has a guard (RequireAuthenticated, RequireRole, RequireCaller or RequireMessage), which needs a JWKS to verify its callers: configure JWKS (or SNODRA_JWKS_URL and SNODRA_ISSUER)", h.kind, h.name)
 	}
 	if prev, ok := a.handlers[h.name]; ok {
 		if prev.kind != h.kind {

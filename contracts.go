@@ -2,6 +2,7 @@ package snodra
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -185,4 +186,83 @@ func sameSchema(a, b []byte) bool {
 	ca, errA := canonicalJSON(a)
 	cb, errB := canonicalJSON(b)
 	return errA == nil && errB == nil && bytes.Equal(ca, cb)
+}
+
+// MessageContract is the contract of one command or query type an app handles, as its Register
+// declares it to a hub.
+type MessageContract struct {
+	// Type is the wire type name.
+	Type string
+	// Kind is the handler's kind: "command", "query", "streaming-query" or "subscription-query".
+	Kind string
+	// Version is the payload's schema version.
+	Version uint32
+	// Schema is the JSON Schema of the payload.
+	Schema json.RawMessage
+	// ResponseSchema is the JSON Schema of the answer: a command's or a query's reply, a
+	// streaming query's item, a subscription query's initial result.
+	ResponseSchema json.RawMessage
+}
+
+// EventContract is the contract of one event type an app consumes, in an event processor or a
+// saga, as its Register declares it to a hub.
+type EventContract struct {
+	// Type is the event's wire type name.
+	Type string
+	// Version is the payload's schema version.
+	Version uint32
+	// Schema is the JSON Schema of the payload.
+	Schema json.RawMessage
+}
+
+// Contracts are the contracts an app declares to the hubs, each list sorted by type.
+type Contracts struct {
+	// Messages are the commands and queries the app handles.
+	Messages []MessageContract
+	// Events are the event types it consumes; the saga failure notice
+	// ([SagaCommandFailed]), dispatched inside the instance only, is not one.
+	Events []EventContract
+}
+
+// Contracts are the contracts this app declares to a hub: those of the handlers and sagas
+// registered so far before [App.Start], and those every Register carries after it. The error is
+// the registration's, as Start would return it (a contract that cannot be built, two handlers of
+// one event type that disagree); the contracts that could be built come with it. The schemas
+// are the caller's copies.
+// See https://snodra.damoreira.com/docs/library-authors/contracts/.
+func (a *App) Contracts() (Contracts, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	messages := a.messageContracts()
+	events, _ := a.buildEventContracts()
+	out := Contracts{
+		Messages: make([]MessageContract, 0, len(messages)),
+		Events:   make([]EventContract, 0, len(events)),
+	}
+	for _, m := range messages {
+		out.Messages = append(out.Messages, MessageContract{
+			Type: m.GetType(), Kind: a.handlers[m.GetType()].kind.contractKind(), Version: m.GetPayloadVersion(),
+			Schema: bytes.Clone(m.GetPayloadSchema()), ResponseSchema: bytes.Clone(m.GetResponseSchema()),
+		})
+	}
+	for _, e := range events {
+		out.Events = append(out.Events, EventContract{
+			Type: e.GetType(), Version: e.GetPayloadVersion(), Schema: bytes.Clone(e.GetPayloadSchema()),
+		})
+	}
+	return out, a.registrationError()
+}
+
+// contractKind is the kind's name in a [MessageContract].
+func (k handlerKind) contractKind() string {
+	switch k {
+	case kindCommand:
+		return "command"
+	case kindStream:
+		return "streaming-query"
+	case kindSubscription:
+		return "subscription-query"
+	default:
+		return "query"
+	}
 }

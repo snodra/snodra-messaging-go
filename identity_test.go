@@ -385,3 +385,44 @@ func TestTheBearerSchemeInAnyCase(t *testing.T) {
 	code, _ := placeOrder(t, s, "Bearer"+tok, `{}`) // no space: not a bearer token
 	is(t, code, hubpb.ErrorCode_UNAUTHENTICATED)
 }
+
+// G-35: a guard may read the decoded message; a refusal is PERMISSION_DENIED and the handler does
+// not run.
+func TestAMessageGuardReadsTheDecodedMessage(t *testing.T) {
+	key, _ := testKeys(t)
+	srv, _ := testJWKS(t)
+	seen := make(chan string, 4)
+	s, callers := guarded(t, []Option{JWKS(srv.URL, testIssuer)}, RequireMessage(func(c Caller, m PlaceOrder) bool {
+		seen <- c.Subject + ":" + m.OrderID
+		return m.OrderID == "o-"+c.Subject
+	}))
+	bearer := "Bearer " + mint(t, key, "k1", userClaims("u-1", time.Minute, nil))
+	code, msg := placeOrder(t, s, bearer, `{"orderId":"o-2"}`)
+	is(t, code, hubpb.ErrorCode_PERMISSION_DENIED)
+	is(t, msg, "access denied")
+	select {
+	case c := <-callers:
+		t.Fatalf("the handler ran for a refused caller: %+v", c)
+	case <-time.After(50 * ms):
+	}
+	code, _ = placeOrder(t, s, bearer, `{"orderId":"o-u-1"}`)
+	is(t, code, hubpb.ErrorCode(0))
+	is(t, receive(t, callers).Subject, "u-1")
+	is(t, receive(t, seen)+","+receive(t, seen), "u-1:o-2,u-1:o-u-1")
+	code, _ = placeOrder(t, s, "", `{"orderId":"o-u-1"}`) // anonymous: refused before the decoding
+	is(t, code, hubpb.ErrorCode_UNAUTHENTICATED)
+
+	// The guard is written for the handler's message type; another type, or none, is an error.
+	app := newApp(t, Hubs("127.0.0.1:7000"), JWKS(srv.URL, testIssuer))
+	err := HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
+		RequireMessage(func(Caller, GetOrder) bool { return true }))
+	if err == nil || !strings.Contains(err.Error(), "GetOrder") {
+		t.Fatalf("a guard of another message type: %v", err)
+	}
+	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
+		RequireMessage[PlaceOrder](nil)) != nil, true)
+	// Like every guard, it needs a JWKS.
+	without := newApp(t, Hubs("127.0.0.1:7000"))
+	is(t, HandleCommand(without, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
+		RequireMessage(func(Caller, PlaceOrder) bool { return true })) != nil, true)
+}

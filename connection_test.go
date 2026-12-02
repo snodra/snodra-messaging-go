@@ -280,6 +280,7 @@ func TestARefusedRegisterWaitsTheCapAndIsExposed(t *testing.T) {
 	is(t, logs.count(slog.LevelDebug, "the hub refused the registration"), 1)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
+	awaitHubs(t, app, 1)
 	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
 	rej, ok := app.Rejection() // a later acceptance does not clear it (SG-11)
 	is(t, ok, true)
@@ -389,7 +390,7 @@ func TestPickRoundRobinsOverAcknowledgedHubs(t *testing.T) {
 	_, err := app.pool.pick("")
 	is(t, errors.Is(err, ErrNeverSent), true)
 	sa.Ack(t, fakehub.Ack("hub-a"))
-	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
+	awaitHubs(t, app, 1) // Ready waits for b too
 	for i := 0; i < 3; i++ {
 		c, err := app.pool.pick("")
 		is(t, err, nil)
@@ -488,7 +489,7 @@ func shutdownLeavesNoGoroutineBehind(t *testing.T, budget time.Duration) {
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
-	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
+	awaitHubs(t, app, 1) // the second hub never answers: Ready would wait for it
 	err = app.Shutdown(ctxWithin(t, budget))
 	if budget < time.Second {
 		is(t, errors.Is(err, context.DeadlineExceeded), true)
@@ -549,4 +550,41 @@ func TestEachDistinctRefusalIsLoggedAtErrorOnce(t *testing.T) {
 	}
 	is(t, logs.count(slog.LevelError, "the hub refused the registration"), 2)
 	is(t, logs.count(slog.LevelDebug, "the hub refused the registration"), 2)
+}
+
+// G-27: once a hub acknowledged a registration, its refusals name it by its hub id.
+func TestTheRejectionNamesTheHubById(t *testing.T) {
+	hub := fakehub.Start(t)
+	app := startApp(t, Hubs(hub.Addr()))
+	s := hub.Next(t)
+	s.RecvRegister(t)
+	s.Close(codes.PermissionDenied, "no ACL entry")
+	rej, ok := app.Rejection()
+	for !ok {
+		time.Sleep(5 * ms)
+		rej, ok = app.Rejection()
+	}
+	is(t, rej.Hub, hub.Addr()) // no hub id known yet: the address
+	s = hub.Next(t)
+	s.RecvRegister(t)
+	s.Ack(t, fakehub.Ack("hub-7"))
+	awaitHubs(t, app, 1)
+	s.Close(codes.AlreadyExists, "type orders.PlaceOrder is owned by billing-service")
+	hub.Next(t)
+	rej, _ = app.Rejection()
+	is(t, rej.Code, "ALREADY_EXISTS")
+	is(t, rej.Hub, "hub-7")
+}
+
+// awaitHubs waits at most 2 s until n hubs acknowledged app's registration: a refusal kept from
+// before is cleared by the ack, so a Ready right after the ack frame could still read it.
+func awaitHubs(t *testing.T, app *App, n int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(app.HubIDs()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d hubs acknowledged within 2 s, want %d", len(app.HubIDs()), n)
+		}
+		time.Sleep(5 * ms)
+	}
 }

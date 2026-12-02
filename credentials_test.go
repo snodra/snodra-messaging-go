@@ -77,6 +77,7 @@ func TestTokenIsNeverLogged(t *testing.T) {
 	s2 := hub.Next(t)
 	s2.RecvRegister(t)
 	s2.Ack(t, fakehub.Ack("hub-1"))
+	awaitHubs(t, app, 1)
 	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
 	rej, _ := app.Rejection()
 
