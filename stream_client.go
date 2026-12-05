@@ -55,6 +55,11 @@ func Stream[T any](ctx context.Context, app *App, q Message, opts ...SendOption)
 			yield(zero, err)
 			return
 		}
+		if app.cfg.withoutHubs {
+			// A stream is the hub's: no hub exists, so the refusal is permanent (never retried).
+			yield(zero, hublessSendError(out.typ))
+			return
+		}
 		var s *streaming
 		defer func() {
 			if s != nil {

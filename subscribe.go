@@ -78,6 +78,10 @@ func Subscribe[I, U any](ctx context.Context, app *App, q Message, opts ...SendO
 	if err != nil {
 		return nil, err
 	}
+	if app.cfg.withoutHubs {
+		// A subscription is the hub's: no hub exists, so the refusal is permanent (never retried).
+		return nil, hublessSendError(out.typ)
+	}
 	var s *streaming
 	// Retried until the initial part, each attempt sending what is left of the budget (as a
 	// unary query, unlike a stream).

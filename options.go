@@ -265,8 +265,9 @@ func AlwaysRouteThroughHub(on bool) Option {
 // needs no hub address, opens no stream and registers nowhere. A [Send] or a [Query] of a type it
 // handles itself, a [Shared] query type too, is answered in-process; a command or point query of
 // any other type fails at once with NO_HANDLER ([*Error], "no handler for type <type>", never
-// retried: no hub will bring an owner), and [Gather], [Stream] and [Subscribe] fail as never sent
-// ([ErrNeverSent]). Its event side
+// retried: no hub will bring an owner), and [Gather], [Stream] and [Subscribe] fail at once as
+// never sent ([ErrNeverSent], "the app connects to no hub"), never retried: no hub can take them.
+// Its event side
 // (relay, processors, sagas, external sources) runs on its stores as with a hub; a saga command
 // that none of its handlers takes is given up at once with the reason NO_HANDLER, which no retry
 // cures. [App.Ready] never reports ready, as there is no hub to acknowledge the registration.

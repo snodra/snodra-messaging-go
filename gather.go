@@ -57,6 +57,10 @@ func Gather[R any](ctx context.Context, app *App, q Message, opts ...SendOption)
 	if err != nil {
 		return nil, err
 	}
+	if app.cfg.withoutHubs {
+		// A gather is the hub's: no hub exists, so the refusal is permanent (never retried).
+		return nil, hublessSendError(out.typ)
+	}
 	return retrying(ctx, hubpb.RequestKind_QUERY, out.policy, out.budget, out.chosen, func(timeout time.Duration) (*Gathered[R], error) {
 		ans, err := app.attempt(ctx, out.tmpl, timeout)
 		if err != nil {

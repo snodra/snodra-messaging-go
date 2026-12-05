@@ -674,6 +674,14 @@ func hubWait(chosen time.Duration) time.Duration {
 // hubDeadline is the deadline of a call with the timeout chosen that starts now (hubWait).
 func hubDeadline(chosen time.Duration) time.Time { return time.Now().Add(hubWait(chosen)) }
 
+// hublessSendError is the permanent refusal of a request a service without a hub cannot take:
+// no hub exists, so no retry can succeed. The text says no hub is available, as the
+// specification asks of a gather, a stream and a subscription, and [ErrNeverSent] keeps the
+// "the handler never saw it" meaning.
+func hublessSendError(typ string) error {
+	return fmt.Errorf("%w: the app connects to no hub (sending %s)", ErrNeverSent, typ)
+}
+
 // write queues tmpl as the request of c (with c's id and the timeout chosen) for the first hub
 // in the routing order of its key that takes it, skipping the hubs in tried, c recorded as
 // pending, and returns that stream, the request's local guard (the hub's bound plus 1 s) and
@@ -688,7 +696,7 @@ func (a *App) write(ctx context.Context, tmpl *hubpb.Request, chosen time.Durati
 	a.mu.Unlock()
 	if p == nil {
 		if a.cfg.withoutHubs {
-			return nil, 0, nil, fmt.Errorf("%w: the app connects to no hub (sending %s)", ErrNeverSent, typ)
+			return nil, 0, nil, hublessSendError(typ)
 		}
 		return nil, 0, nil, fmt.Errorf("%w: the app is not started (sending %s)", ErrNeverSent, typ)
 	}

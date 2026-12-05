@@ -422,6 +422,46 @@ func isNoHandlerOf(err error, typ string) bool {
 		err.Error() == "NO_HANDLER: no handler for type "+typ
 }
 
+// O3: a scatter-gather, a stream and a subscription are the hub's, so a service without one
+// refuses them at once and permanently (no hub can ever take them), as Kotlin and Python do:
+// the error says no hub is available, and no retry policy sends it again.
+func TestAServiceWithoutAHubRefusesTheHubModesAtOnceWithoutRetrying(t *testing.T) {
+	// A policy whose first wait is two seconds: a retried call could not return quickly.
+	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()),
+		DefaultRetry(RetryPolicy{MaxAttempts: 5, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 2 * time.Second}))
+	is(t, err, nil)
+	const want = "snodra: the request was never sent: the app connects to no hub (sending orders.AuditOrder)"
+	for _, c := range []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{"Gather", func(ctx context.Context) error {
+			_, err := Gather[Empty](ctx, app, AuditOrder{})
+			return err
+		}},
+		{"Stream", func(ctx context.Context) error {
+			for _, err := range Stream[Empty](ctx, app, AuditOrder{}) {
+				return err
+			}
+			return nil
+		}},
+		{"Subscribe", func(ctx context.Context) error {
+			_, err := Subscribe[Empty, Empty](ctx, app, AuditOrder{})
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Now()
+			err := c.call(context.Background())
+			within(t, time.Since(start), 0, 500*ms) // no attempt waited for the first backoff
+			if !errors.Is(err, ErrNeverSent) {
+				t.Fatalf("%s: %v, want ErrNeverSent", c.name, err)
+			}
+			is(t, err.Error(), want)
+		})
+	}
+}
+
 // A service without a hub cannot send every request through a hub: New refuses HubDisabled
 // together with AlwaysRouteThroughHub, whichever order the options come in, and names both.
 func TestHubDisabledWithAlwaysRouteThroughHubIsRefused(t *testing.T) {

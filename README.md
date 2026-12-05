@@ -31,8 +31,9 @@ streams, permits, retries and timeouts.
   `snodra.AlwaysRouteThroughHub(true)` sends it through the hub like any other request.
 - **A service without a hub**: `snodra.HubDisabled()` (`SNODRA_SERVER_ENABLED=false`) opens no stream; the service's
   own commands and queries, shared ones too, are answered in-process, a command or point query of a type none of its
-  handlers takes fails at once with `NO_HANDLER` (never retried), its events, processors and sagas run on its stores,
-  and the saga relay gives up at once a command that none of its handlers takes, with the reason `NO_HANDLER`.
+  handlers takes fails at once with `NO_HANDLER` (never retried), a `Gather`, `Stream` or `Subscribe` fails at once as
+  never sent (no hub can take it, never retried), its events, processors and sagas run on its stores, and the saga
+  relay gives up at once a command that none of its handlers takes, with the reason `NO_HANDLER`.
   `snodra.New` refuses it together with `snodra.AlwaysRouteThroughHub(true)`
   (`SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`).
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are `iter.Seq2`.
