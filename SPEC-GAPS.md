@@ -267,7 +267,9 @@ settled; where an entry is settled its behaviour is the specification. The code 
   (`RESOURCE_EXHAUSTED`; for a subscription the hub's own reason after the colon, a subscriber buffer overflow or an
   instance's subscription limit), the hub's message for `CANCELLED` ("cancelled by the hub" when it gave none), and
   the hub's message for an unknown code (read as `HANDLER_ERROR`). A handler side answers a type it does not serve
-  with `NO_HANDLER` "no handler for type <type>". - **This library:** reads these texts (`errors.go`, `dispatch.go`). The reasons of the `Cancel` it writes are
+  with `NO_HANDLER` "no handler for type <type>", and so does a service without a hub when a command or point query
+  reaches none of its handlers (the same text, from the library itself).
+- **This library:** reads these texts (`errors.go`, `dispatch.go`). The reasons of the `Cancel` it writes are
   ("collector cancelled", "subscriber
   cancelled", "no part within the local guard", "no initial result within the local guard", "<stream or
   subscription> <type> lost <n> part(s)", "collector failed: ...", "initial result unusable: ..."), and a streaming

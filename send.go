@@ -68,6 +68,9 @@ func MaxResults(n uint32) SendOption { return func(c *sendConfig) { c.maxResults
 //   - an [*Error] (test with errors.As): the hub's or the handler's answer, by its [Code], or the
 //     library's own TIMEOUT when no answer came within the hub's bound for the request plus 1 s
 //     (a request still waiting in the library's buffer then is withdrawn and reported as TIMEOUT);
+//   - an [*Error] with [CodeNoHandler] for a command or query of a type the service does not
+//     handle when it runs without a hub ([HubDisabled]): no hub will bring an owner, so the call
+//     fails at once, never retried, with "no handler for type <type>";
 //   - [ErrNeverSent] (test with errors.Is): no hub took the request within the call's timeout
 //     (5 s without one: a call made while no hub is acknowledged, or whose stream broke while the
 //     request was still in the library's buffer, waits for a hub and goes out on it), or the app
@@ -109,7 +112,8 @@ func Query[R any](ctx context.Context, app *App, q Message, opts ...SendOption) 
 	return request[R](ctx, app, hubpb.RequestKind_QUERY, q, opts)
 }
 
-// request is a call: answered in-process when this instance handles it (see local), else its
+// request is a call: answered in-process when this instance handles it (see local), else, in a
+// service without a hub, failed at once as NO_HANDLER (no owner can be found), else its
 // settings, the attempts under the retry policy, the answer decoded. One record goes to the
 // telemetry per call through the hubs, retries included, unless the caller's own cancellation
 // ended it or the call panicked.
@@ -142,6 +146,12 @@ func doRequest[R any](ctx context.Context, app *App, kind hubpb.RequestKind, m M
 	}
 	if err != nil {
 		return zero, typ, err
+	}
+	if app.cfg.withoutHubs {
+		// No hub will bring an owner: answer at once instead of retrying a request nobody can
+		// take. Not in write, which Gather, Stream and Subscribe share, and where NO_HANDLER
+		// stays retryable because another hub may own the type.
+		return zero, out.typ, noHandlerError(out.typ)
 	}
 	answer, err := retrying(ctx, kind, out.policy, out.budget, out.chosen, func(timeout time.Duration) ([]byte, error) {
 		ans, err := app.attempt(ctx, out.tmpl, timeout)

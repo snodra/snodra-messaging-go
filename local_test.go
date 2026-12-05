@@ -324,7 +324,7 @@ func getOrderHandler(_ context.Context, q GetOrder) (Receipt, error) {
 }
 
 // G-41: a service without a hub opens no stream; its own commands and queries, a shared query
-// type too, are answered in-process, and a command or query of any other type fails as never sent.
+// type too, are answered in-process, and a command or query of any other type is NO_HANDLER.
 func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()))
 	is(t, err, nil) // no hub address needed
@@ -347,11 +347,11 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	is(t, err, nil)
 	is(t, g, Receipt{OrderID: "o-1", Total: 7})
 	_, err = Send[Empty](context.Background(), app, AuditOrder{OrderID: "o-1"})
-	if !errors.Is(err, ErrNeverSent) || !strings.Contains(err.Error(), "no hub") {
+	if !isNoHandlerOf(err, "orders.AuditOrder") {
 		t.Fatalf("a type nobody here handles: %v", err)
 	}
 	_, err = Query[Receipt](context.Background(), app, AuditOrder{OrderID: "o-1"})
-	if !errors.Is(err, ErrNeverSent) || !strings.Contains(err.Error(), "no hub") {
+	if !isNoHandlerOf(err, "orders.AuditOrder") {
 		t.Fatalf("a query type nobody here handles: %v", err)
 	}
 	is(t, len(app.HubIDs()), 0)
@@ -370,6 +370,56 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 	is(t, cfg.withoutHubs, false)
 	cfg = defaultConfig()
 	is(t, cfg.applyEnv(env(map[string]string{"SNODRA_SERVER_ENABLED": "maybe"})) != nil, true)
+}
+
+// F1: in a service without a hub, a command or a point query of a type none of its handlers
+// serves is the protocol's NO_HANDLER at once: no hub will bring an owner, so no retry can cure
+// it. A type the service does handle is still answered in-process (D-29).
+func TestAServiceWithoutAHubFailsAnUnhandledTypeAsNoHandlerWithoutRetrying(t *testing.T) {
+	// A policy whose first wait is two seconds: a retried call could not return quickly.
+	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()),
+		DefaultRetry(RetryPolicy{MaxAttempts: 5, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 2 * time.Second}))
+	is(t, err, nil)
+	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Receipt, error) { return Receipt{Total: 3}, nil }), nil)
+	is(t, HandleQuery(app, func(context.Context, GetOrder) (Receipt, error) { return Receipt{Total: 7}, nil }), nil)
+	for _, c := range []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{"Send", func(ctx context.Context) error {
+			_, err := Send[Empty](ctx, app, AuditOrder{OrderID: "o-1"})
+			return err
+		}},
+		{"Query", func(ctx context.Context) error {
+			_, err := Query[Empty](ctx, app, AuditOrder{OrderID: "o-1"})
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Now()
+			err := c.call(context.Background())
+			within(t, time.Since(start), 0, 500*ms) // no attempt waited for the first backoff
+			if !isNoHandlerOf(err, "orders.AuditOrder") {
+				t.Fatalf("%s: %v, want NO_HANDLER", c.name, err)
+			}
+			is(t, errors.Is(err, ErrNeverSent), false)
+		})
+	}
+	// D-29: the service's own command and query types are still answered in-process.
+	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"})
+	is(t, err, nil)
+	is(t, r.Total, 3)
+	q, err := Query[Receipt](context.Background(), app, GetOrder{OrderID: "o-1"})
+	is(t, err, nil)
+	is(t, q.Total, 7)
+}
+
+// isNoHandlerOf is true when err is the protocol's NO_HANDLER for typ, with the specification's
+// exact text, as every official library answers a type nobody handles.
+func isNoHandlerOf(err error, typ string) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == CodeNoHandler &&
+		err.Error() == "NO_HANDLER: no handler for type "+typ
 }
 
 // A service without a hub cannot send every request through a hub: New refuses HubDisabled

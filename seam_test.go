@@ -2,7 +2,6 @@ package snodra
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -11,7 +10,7 @@ import (
 
 // An app without hubs needs no hub address, starts its event side on the stores (the relay
 // publishes, the processors consume) and stops at once; a request for a type it does not handle
-// fails as never sent, naming why.
+// fails at once as NO_HANDLER, naming the type.
 func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
@@ -39,7 +38,7 @@ func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the published event was not handled")
 	}
-	if _, err := Send[Empty](context.Background(), app, resolveOrder{OrderID: "o-1"}); !errors.Is(err, ErrNeverSent) {
+	if _, err := Send[Empty](context.Background(), app, resolveOrder{OrderID: "o-1"}); !isNoHandlerOf(err, "orders.ResolveOrder") {
 		t.Fatalf("a remote command without hubs: %v", err)
 	}
 	is(t, len(app.HubIDs()), 0)

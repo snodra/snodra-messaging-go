@@ -33,7 +33,8 @@ func (c Code) String() string {
 	return hubpb.ErrorCode_ERROR_CODE_UNSPECIFIED.String()
 }
 
-// Error is an error answered by the hub or by a remote handler. Details holds
+// Error is an error answered by the hub, by a remote handler, or by the library itself for a
+// command or query a service without a hub cannot answer. Details holds
 // the handler's machine-readable details (JSON), only for CodeHandlerError. Detail is the hub's
 // own message of a CodeNoHandler that names the contracts that are live for the type
 // ("no handler for orders.PlaceOrder (payload 1, response 1); live: (payload 2, response 2)"),
@@ -165,8 +166,15 @@ func fromWire(typ string, e *hubpb.Error, subscription bool) *Error {
 // noHandlerText is the message of NO_HANDLER for typ the caller reads.
 func noHandlerText(typ string) string { return "No handler registered for '" + typ + "'" }
 
-// noHandlerWireText is the message of the NO_HANDLER a handler side answers for typ.
+// noHandlerWireText is the message of a NO_HANDLER answer for typ.
 func noHandlerWireText(typ string) string { return "no handler for type " + typ }
+
+// noHandlerError is the NO_HANDLER a service without a hub answers for a command or point query
+// of a type none of its handlers serves: no hub will bring an owner, so it is permanent (never
+// retried), with the protocol's own text.
+func noHandlerError(typ string) *Error {
+	return &Error{Code: CodeNoHandler, Message: noHandlerWireText(typ)}
+}
 
 // timeoutText is the message of TIMEOUT for typ.
 func timeoutText(typ string) string { return "Timed out waiting for reply to '" + typ + "'" }
