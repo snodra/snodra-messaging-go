@@ -14,7 +14,7 @@
   <a href="https://pkg.go.dev/github.com/snodra/snodra-messaging-go"><img alt="Go reference" src="https://pkg.go.dev/badge/github.com/snodra/snodra-messaging-go.svg"></a>
   <a href="https://github.com/snodra/snodra-messaging-go/releases"><img alt="release" src="https://img.shields.io/github/v/release/snodra/snodra-messaging-go"></a>
   <img alt="Go" src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white">
-  <a href="https://snodra.damoreira.com/"><img alt="docs" src="https://img.shields.io/badge/docs-snodra.damoreira.com-0B5FFF"></a>
+  <a href="https://snodra.damoreira.com/docs/messaging/go/"><img alt="docs" src="https://img.shields.io/badge/docs-snodra.damoreira.com-0B5FFF"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -127,14 +127,14 @@ streams, permits, retries and timeouts.
 ## Install
 
 ```sh
-go get github.com/snodra/snodra-messaging-go@latest
-go get github.com/snodra/snodra-messaging-go/observability@latest   # optional: OpenTelemetry
+go get github.com/snodra/snodra-messaging-go@v0.22.1
+go get github.com/snodra/snodra-messaging-go/observability@v0.22.1   # optional: OpenTelemetry
 
 # One event store and one message store, when the service publishes or handles events:
-go get github.com/snodra/snodra-messaging-go/kafka@latest           # Kafka event store, and partner topics
-go get github.com/snodra/snodra-messaging-go/rabbitmq@latest        # RabbitMQ Streams event store
-go get github.com/snodra/snodra-messaging-go/mongo@latest           # MongoDB message store
-go get github.com/snodra/snodra-messaging-go/sql@latest             # SQL message store (PostgreSQL, MySQL)
+go get github.com/snodra/snodra-messaging-go/kafka@v0.22.1           # Kafka event store, and partner topics
+go get github.com/snodra/snodra-messaging-go/rabbitmq@v0.22.1        # RabbitMQ Streams event store
+go get github.com/snodra/snodra-messaging-go/mongo@v0.22.1           # MongoDB message store
+go get github.com/snodra/snodra-messaging-go/sql@v0.22.1             # SQL message store (PostgreSQL, MySQL)
 ```
 
 The modules are on the Go module proxy and need Go 1.26 or later; the core depends only on gRPC and protobuf. The
@@ -144,15 +144,34 @@ modules of a release share its version. Each add-on depends on the core and on i
 
 | Add-on | Module | Holds |
 |---|---|---|
-| Kafka event store | `github.com/snodra/snodra-messaging-go/kafka` | Events, in ordered partitions; it also reads a partner's topic (`NewExternalSource`) |
-| RabbitMQ Streams event store | `github.com/snodra/snodra-messaging-go/rabbitmq` | Events, in partitioned streams |
-| MongoDB message store | `github.com/snodra/snodra-messaging-go/mongo` | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared collections |
-| SQL message store | `github.com/snodra/snodra-messaging-go/sql` | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared V1 tables |
+| Kafka event store | [`github.com/snodra/snodra-messaging-go/kafka`](kafka/) | Events, in ordered partitions; it also reads a partner's topic (`NewExternalSource`) |
+| RabbitMQ Streams event store | [`github.com/snodra/snodra-messaging-go/rabbitmq`](rabbitmq/) | Events, in partitioned streams |
+| MongoDB message store | [`github.com/snodra/snodra-messaging-go/mongo`](mongo/) | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared collections |
+| SQL message store | [`github.com/snodra/snodra-messaging-go/sql`](sql/) | Outbox, markers, dead letters, processor control, external calls and saga records, in the shared V1 tables |
+| OpenTelemetry | [`github.com/snodra/snodra-messaging-go/observability`](observability/) | Metrics and traces with the standard Snodra instrument names |
 
 A service needs one event store and one message store, each passed to `snodra.New` with `WithEventStore` and
 `WithStore`. The event stores follow the shared wire layouts and declare their capabilities; the message stores follow
 the shared SQL V1 and MongoDB layouts. The Go event-store add-ons have no event browser, so they declare no `browse`.
 The settings and guarantees are on <https://snodra.damoreira.com/docs/add-ons/>.
+
+## A message type
+
+```go
+// A message is a Go type with a MessageType method: the wire name, declared once, on the type.
+type PlaceOrder struct {
+	OrderID string `json:"orderId"` // "orderId" on the wire
+	Cents   int64  `json:"cents"`
+}
+
+func (PlaceOrder) MessageType() string { return "orders.PlaceOrder" }
+```
+
+A message is a Go type with a `MessageType() string` method; its payload is JSON by default (see `snodra.Codec`). An
+optional `MessageVersion() uint32` names the version of its contract (1 by default), and the library generates its
+JSON Schema from the Go type; `JSONSchema()` and `ResponseJSONSchema()` replace a generated document with a checked-in
+one, and a type it cannot describe fails the registration, and so `Start`, before any connection opens. A result type,
+such as `Receipt`, needs no `MessageType` of its own.
 
 ## A handler
 
@@ -179,7 +198,6 @@ err = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra
 }))
 ```
 
-A message is a Go type with a `MessageType() string` method; its payload is JSON by default (see `snodra.Codec`).
 Settings are options, and `snodra.FromEnv()` reads the `SNODRA_*` variables; options given after it win:
 
 ```go
@@ -192,18 +210,76 @@ app, err := snodra.New(
 )
 ```
 
+## An event
+
+An event is a message type too. Build the service with one event store and one message store, publish inside the
+transaction that holds the service's own writes, and handle it in the processor that owns the subscription:
+
+```go
+app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+	snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
+	snodra.WithEventStore(events), // the event store: where the relay publishes and the processors read
+)
+if err != nil {
+	return err
+}
+err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+	// One transaction: the service's own writes and the outbox entry commit together.
+	txctx, tx, err := store.Begin(ctx)
+	if err != nil {
+		return Receipt{}, err
+	}
+	defer func() { _ = tx.Rollback(txctx) }() // a no-op after the commit
+	err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := tx.Commit(txctx); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{OrderID: cmd.OrderID, Total: cmd.Cents}, nil
+})
+if err != nil {
+	return err
+}
+// In this service or any other: the handler's writes and its processed-event marker commit together.
+err = snodra.HandleEvent(app, func(ctx context.Context, e OrderPlaced) error {
+	return projectOrder(ctx, e)
+}, snodra.InProcessor("orders"))
+if err != nil {
+	return err
+}
+return app.Run(ctx)
+```
+
+The relay in every instance publishes what the outbox holds, at least once; a redelivered event finds its
+`processor:orders:<eventId>` marker and is skipped. `snodra.Key` is the order key: events with one key reach a
+processor in publish order. A handler without `InProcessor` runs in the `default` processor.
+
+The service's own code works the dead letters, the parked saga events and the pause as the hub's dashboard does:
+in mode `collection`, `app.DeadLetters().Retry(ctx, id)` returns a `RetryResult` whose outcome is `RetryRetried`,
+`RetryFailed`, `RetryBlocked` (behind its key's head) and so on, `app.SagaFailures().Retry(ctx, id)` applies a parked
+saga event once, and `app.PauseProcessor(ctx, "orders")` pauses the processor on every instance.
+
 ## Documentation
 
 The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
-contracts (this library declares them). Go generates its own schemas and the generators of the libraries differ, so a service in another language that serves the same type must declare the same checked-in schema as this one ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)). Quick start, the settings map, the API, events and testing: **<https://snodra.damoreira.com/docs/messaging/go/>**, and
-`go doc -all` for the package. A complete service is [`examples/quickstart`](examples/quickstart/main.go). The
-library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent, [SPEC-GAPS.md](SPEC-GAPS.md)
-records what this library does. Other languages: <https://snodra.damoreira.com/>.
+contracts (this library declares them). Go generates its own schemas and the generators of the libraries differ, so a
+service in another language that serves the same type must declare the same checked-in schema as this one
+([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
 
-- Events, the outbox, the relay and processors: [Go API, Events](https://snodra.damoreira.com/docs/messaging/go/api/#events)
-- Every `SNODRA_*` variable, the core's and the add-ons': [Go configuration](https://snodra.damoreira.com/docs/messaging/go/configuration/)
-- The four add-ons: [Add-ons](https://snodra.damoreira.com/docs/add-ons/)
-- Testing handlers and sagas (the saga fixture, the in-memory service), the add-on kits and the conformance runner: [Go testing](https://snodra.damoreira.com/docs/messaging/go/testing/)
+- [Quick start](https://snodra.damoreira.com/docs/messaging/go/quickstart/),
+  [configuration](https://snodra.damoreira.com/docs/messaging/go/configuration/) (every `SNODRA_*` variable, the core's
+  and the add-ons'), [API](https://snodra.damoreira.com/docs/messaging/go/api/) (events, the outbox, the relay and
+  processors: [Go API, Events](https://snodra.damoreira.com/docs/messaging/go/api/#events)) and
+  [testing](https://snodra.damoreira.com/docs/messaging/go/testing/) (the saga fixture, the in-memory service, the
+  add-on kits and the conformance runner): **<https://snodra.damoreira.com/docs/messaging/go/>**, and `go doc -all`
+  for the package.
+- The add-ons: [Add-ons](https://snodra.damoreira.com/docs/add-ons/), and each module's README.
+- A complete service: [`examples/quickstart`](examples/quickstart/main.go).
+- The library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent,
+  [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
+- The other languages: <https://snodra.damoreira.com/>.
 
 ## Contributing
 
@@ -219,8 +295,8 @@ or `perf` is the next patch. Anything else (`docs`, `test`, `chore`, `ci`, `refa
 The six modules share one version, and each has its own tag: `vX.Y.Z` for
 `github.com/snodra/snodra-messaging-go` and `observability/vX.Y.Z`, `kafka/vX.Y.Z`, `rabbitmq/vX.Y.Z`, `mongo/vX.Y.Z`
 and `sql/vX.Y.Z` for the add-on modules under it. CI commits `release: X.Y.Z` (`Version` in `version.go`, the
-requirement of each add-on's `go.mod` on the root module with its hashes in `go.sum`, and the `go.work` replacement)
-and tags that commit six times. Before anything is pushed, every module is built and tested as a consumer gets them,
+requirement of each add-on's `go.mod` on the root module with its hashes in `go.sum`, the `go.work` replacement, and
+the `go get` lines of this README and of the five module READMEs, which name `@vX.Y.Z`) and tags that commit six times. Before anything is pushed, every module is built and tested as a consumer gets them,
 from the new tags. A last job, which builds nothing, pushes the commit and all six tags together or not at all. The
 release workflow then has the Go proxy fetch every version and creates the GitHub release. Pull
 before you push: `main` then carries that commit.

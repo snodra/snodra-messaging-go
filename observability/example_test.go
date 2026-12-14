@@ -5,7 +5,8 @@ import (
 	"github.com/snodra/snodra-messaging-go/observability"
 )
 
-// The documentation's snippet: compiled here so it cannot rot (see example_test.go in the root module).
+// The documentation's snippet (the repository README's, the module README's and the site's Go
+// pages'): compiled here so it cannot rot (see example_test.go and readme_test.go in the root module).
 func Example() {
 	// snippet:begin observability
 	app, err := snodra.New(

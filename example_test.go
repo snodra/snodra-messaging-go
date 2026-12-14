@@ -18,12 +18,16 @@ import (
 // readme_test.go checks that every Go block of the README is the lines between a pair of snippet
 // markers.
 
+// snippet:begin message-type
+// A message is a Go type with a MessageType method: the wire name, declared once, on the type.
 type PlaceOrder struct {
-	OrderID string `json:"orderId"`
+	OrderID string `json:"orderId"` // "orderId" on the wire
 	Cents   int64  `json:"cents"`
 }
 
 func (PlaceOrder) MessageType() string { return "orders.PlaceOrder" }
+
+// snippet:end
 
 type Receipt struct {
 	OrderID string `json:"orderId"`
@@ -70,6 +74,58 @@ func Example_handler() {
 			return err
 		}
 		return app.Run(ctx) // connects to every hub, serves until ctx ends, then shuts down in order
+		// snippet:end
+	}
+	_ = serve
+}
+
+// OrderPlaced is the event a placed order records.
+type OrderPlaced struct {
+	OrderID string `json:"orderId"`
+	Total   int64  `json:"total"`
+}
+
+func (OrderPlaced) MessageType() string { return "orders.OrderPlaced" }
+
+func projectOrder(context.Context, OrderPlaced) error { return nil }
+
+func Example_event() {
+	serve := func(ctx context.Context, store snodra.MessageStore, events snodra.EventStore) error {
+		// snippet:begin event
+		app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+			snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
+			snodra.WithEventStore(events), // the event store: where the relay publishes and the processors read
+		)
+		if err != nil {
+			return err
+		}
+		err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+			// One transaction: the service's own writes and the outbox entry commit together.
+			txctx, tx, err := store.Begin(ctx)
+			if err != nil {
+				return Receipt{}, err
+			}
+			defer func() { _ = tx.Rollback(txctx) }() // a no-op after the commit
+			err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
+			if err != nil {
+				return Receipt{}, err
+			}
+			if err := tx.Commit(txctx); err != nil {
+				return Receipt{}, err
+			}
+			return Receipt{OrderID: cmd.OrderID, Total: cmd.Cents}, nil
+		})
+		if err != nil {
+			return err
+		}
+		// In this service or any other: the handler's writes and its processed-event marker commit together.
+		err = snodra.HandleEvent(app, func(ctx context.Context, e OrderPlaced) error {
+			return projectOrder(ctx, e)
+		}, snodra.InProcessor("orders"))
+		if err != nil {
+			return err
+		}
+		return app.Run(ctx)
 		// snippet:end
 	}
 	_ = serve

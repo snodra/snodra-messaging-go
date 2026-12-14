@@ -1,6 +1,7 @@
 package kafka_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -9,8 +10,30 @@ import (
 	"github.com/snodra/snodra-messaging-go/kafka"
 )
 
-// The example below is the documentation's snippet (the site's Go pages'): it is compiled here
-// (and only compiled: it has no Output) so it cannot rot.
+// The examples below are the documentation's snippets (the module README's and the site's Go
+// pages'): they are compiled here (and only compiled: they have no Output) so they cannot rot, and
+// readme_test.go in the root module checks that every Go block of kafka/README.md is one of them.
+
+func Example_usage() {
+	serve := func(ctx context.Context, store snodra.MessageStore) error {
+		// snippet:begin kafka-usage
+		events, err := kafka.New(kafka.FromEnv()) // SNODRA_KAFKA_BOOTSTRAP; nothing connects before the first call
+		if err != nil {
+			return err
+		}
+		defer func() { _ = events.Close() }() // after the app shut down
+		app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+			snodra.WithEventStore(events), // where the relay publishes and the processors read
+			snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
+		)
+		if err != nil {
+			return err
+		}
+		return app.Run(ctx)
+		// snippet:end
+	}
+	_ = serve
+}
 
 // PrinterNotification is a record the printing partner produces to its own topic.
 type PrinterNotification struct {
