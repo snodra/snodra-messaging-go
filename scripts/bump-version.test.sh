@@ -17,12 +17,16 @@ files="version.go go.work"
 for m in $modules; do
   files="$files $m/go.mod"
 done
+readmes="README.md"
+for m in $modules; do
+  readmes="$readmes $m/README.md"
+done
 
 mkdir "$work/scripts"
 for m in $modules; do
   mkdir "$work/$m"
 done
-for f in $files; do cp "$root/$f" "$work/$f"; done
+for f in $files $readmes; do cp "$root/$f" "$work/$f"; done
 cp "$root/scripts/bump-version.sh" "$work/scripts/"
 cd "$work" || exit 1
 
@@ -43,10 +47,21 @@ for f in $files; do
   [ "$n" -eq 1 ] && echo "ok   one line in $f" || fail "$n lines changed in $f"
 done
 
+# Every README's go get lines ask for the release, and only those lines change.
+for f in $readmes; do
+  lines=$(grep -c '^[[:space:]]*go get ' "$root/$f")
+  [ "$lines" -gt 0 ] || fail "$f has no go get line to test"
+  bumped=$(grep '^[[:space:]]*go get ' "$f" | grep -c "@v9\.8\.7\([[:space:]]\|$\)")
+  [ "$bumped" -eq "$lines" ] && echo "ok   $f asks for @v9.8.7 on its $lines go get line(s)" \
+    || fail "$f: $bumped of $lines go get lines ask for @v9.8.7: $(grep 'go get ' "$f")"
+  n=$(diff "$root/$f" "$f" | grep -c '^>')
+  [ "$n" -eq "$lines" ] && echo "ok   only the go get lines of $f change" || fail "$n lines changed in $f"
+done
+
 # Twice is the same as once: the release of the version already written still runs.
-for f in $files; do cp "$f" "$f.once"; done
+for f in $files $readmes; do cp "$f" "$f.once"; done
 sh scripts/bump-version.sh 9.8.7 || fail "a second run"
-for f in $files; do cmp -s "$f" "$f.once" || fail "a second run changed $f"; done
+for f in $files $readmes; do cmp -s "$f" "$f.once" || fail "a second run changed $f"; done
 echo "ok   a second run changes nothing"
 
 # The single-line form, and only the exact module path: not the module itself, not a longer name.
@@ -74,7 +89,7 @@ if sh scripts/bump-version.sh 9.8.8; then
 else
   fail "a single-line require"
 fi
-for f in $files; do cp "$f.once" "$f"; done
+for f in $files $readmes; do cp "$f.once" "$f"; done
 
 # A file without the expected line fails the bump.
 printf 'package snodra\n' >version.go
@@ -90,6 +105,32 @@ done
 printf 'go 1.26.0\n\nuse (\n\t.\n\t./observability\n)\n' >go.work
 if sh scripts/bump-version.sh 9.8.9 2>/dev/null; then fail "a missing go.work replace fails"; else echo "ok   a missing go.work replace fails"; fi
 cp go.work.once go.work
+
+# A README without a go get line, or with one that names no version, fails the bump and writes
+# nothing: the release commit is the whole bump or none of it.
+for f in $files $readmes; do cp "$f" "$f.before"; done
+printf '# Nothing to install\n' >kafka/README.md
+if sh scripts/bump-version.sh 9.8.9 2>/dev/null; then fail "a README without a go get line fails"; else echo "ok   a README without a go get line fails"; fi
+cp kafka/README.md.once kafka/README.md
+for f in $files $readmes; do cmp -s "$f" "$f.before" || fail "a failed bump changed $f"; done
+echo "ok   a failed bump writes nothing"
+
+sed 's|^go get github.com/snodra/snodra-messaging-go@v9.8.7$|go get github.com/snodra/snodra-messaging-go@latest|' README.md.once >README.md
+grep -q '@latest' README.md || fail "the test README has no @latest line"
+if sh scripts/bump-version.sh 9.8.9 2>/dev/null; then fail "a go get line without a version fails"; else echo "ok   a go get line without a version fails"; fi
+cp README.md.once README.md
+for f in $files $readmes; do cmp -s "$f" "$f.before" || fail "a failed bump changed $f"; done
+
+if sh scripts/bump-version.sh 9.9.9; then
+  for f in $readmes; do
+    lines=$(grep -c '^[[:space:]]*go get ' "$f")
+    bumped=$(grep '^[[:space:]]*go get ' "$f" | grep -c "@v9\.9\.9\([[:space:]]\|$\)")
+    [ "$bumped" -eq "$lines" ] && echo "ok   $f asks for @v9.9.9 after a bump to 9.9.9" || fail "$f after a bump to 9.9.9"
+  done
+else
+  fail "a bump to 9.9.9"
+fi
+for f in $files $readmes; do cp "$f.once" "$f"; done
 
 refused=yes
 for v in 1.x 1.2 01.2.3 1.2.3-rc1 v1.2.3 ''; do

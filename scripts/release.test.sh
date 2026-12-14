@@ -47,6 +47,11 @@ for m in $modules; do
   printf 'package %s\n\nimport snodra "%s"\n\n// V is the root version.\nvar V = snodra.Version\n' "$m" "$module" >"$m/o.go"
   printf 'package %s\n\nimport "testing"\n\nfunc TestV(t *testing.T) {\n\tif V == "" {\n\t\tt.Fatal("empty")\n\t}\n}\n' "$m" >"$m/o_test.go"
 done
+# The READMEs' install lines, which the release commit rewrites.
+printf '# root\n\n```sh\ngo get %s@v0.0.0\n```\n' "$module" >README.md
+for m in $modules; do
+  printf '# %s\n\n```sh\ngo get %s/%s@v0.0.0\n```\n' "$m" "$module" "$m" >"$m/README.md"
+done
 printf 'go 1.21\n\nuse (\n\t.\n' >go.work
 for m in $modules; do
   printf '\t./%s\n' "$m" >>go.work
@@ -97,14 +102,21 @@ for m in $modules; do
 done
 [ "$all_tagged" = yes ] && echo "ok   six annotated tags on it" || fail "the tags"
 
-expected_files="go.work"
+expected_files="go.work README.md"
 for m in $modules; do
-  expected_files="$expected_files $m/go.mod $m/go.sum"
+  expected_files="$expected_files $m/go.mod $m/go.sum $m/README.md"
 done
 actual_files=$(git diff --name-only "$base" HEAD | sort | tr '\n' ' ' | sed 's/ $//')
 expected_sorted=$(printf '%s\n' $expected_files | sort | tr '\n' ' ' | sed 's/ $//')
 [ "$actual_files" = "$expected_sorted" ] \
-  && echo "ok   it writes go.work, all module go.mod and go.sum files" || fail "files: $(git diff --name-only "$base" HEAD)"
+  && echo "ok   it writes go.work, all module go.mod and go.sum files and every README" || fail "files: $(git diff --name-only "$base" HEAD)"
+
+all_readmes=yes
+grep -qx "go get $module@v0.1.0" README.md || all_readmes=no
+for m in $modules; do
+  grep -qx "go get $module/$m@v0.1.0" "$m/README.md" || all_readmes=no
+done
+[ "$all_readmes" = yes ] && echo "ok   every README installs v0.1.0" || fail "the READMEs: $(cat README.md */README.md)"
 
 all_sums=yes
 for m in $modules; do
@@ -153,7 +165,9 @@ if sh scripts/release-commit.sh 0.2.0 >/dev/null; then
     grep -q "^require $module v0.2.0$" "$m/go.mod" || ok_second=no
     [ "$(grep -c "^$module v0.2.0" "$m/go.sum")" -eq 2 ] || ok_second=no
     grep -q "^$module v0.1.0" "$m/go.sum" && ok_second=no
+    grep -qx "go get $module/$m@v0.2.0" "$m/README.md" || ok_second=no
   done
+  grep -qx "go get $module@v0.2.0" README.md || ok_second=no
   [ "$ok_second" = yes ] && echo "ok   the second release moves everything to 0.2.0" || fail "second release: $(git show --stat HEAD)"
   out=$(sh scripts/release-check.sh 0.2.0 2>&1) && echo "ok   its check passes" || fail "second check: $out"
 else
