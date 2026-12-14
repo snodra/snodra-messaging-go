@@ -296,8 +296,8 @@ The six modules share one version, and each has its own tag: `vX.Y.Z` for
 `github.com/snodra/snodra-messaging-go` and `observability/vX.Y.Z`, `kafka/vX.Y.Z`, `rabbitmq/vX.Y.Z`, `mongo/vX.Y.Z`
 and `sql/vX.Y.Z` for the add-on modules under it. CI commits `release: X.Y.Z` (`Version` in `version.go`, the
 requirement of each add-on's `go.mod` on the root module with its hashes in `go.sum`, the `go.work` replacement, and
-the `go get` lines of this README and of the five module READMEs, which name `@vX.Y.Z`) and tags that commit six times. Before anything is pushed, every module is built and tested as a consumer gets them,
-from the new tags. A last job, which builds nothing, pushes the commit and all six tags together or not at all. The
+the `go get` lines of this README and of the five module READMEs, which name `@vX.Y.Z`) and tags that commit six
+times. Before anything is pushed, every module is built and tested as a consumer gets them, from the new tags. A last job, which builds nothing, pushes the commit and all six tags together or not at all. The
 release workflow then has the Go proxy fetch every version and creates the GitHub release. Pull
 before you push: `main` then carries that commit.
 

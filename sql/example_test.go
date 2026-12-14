@@ -64,7 +64,7 @@ func Example_transaction() {
 		if !ok {
 			return snodra.Empty{}, errors.New("no message-store transaction in this context")
 		}
-		if _, err := sqlTx.ExecContext(txctx, "INSERT INTO orders (id) VALUES ($1)", cmd.OrderID); err != nil {
+		if _, err := sqlTx.ExecContext(txctx, "INSERT INTO orders (id) VALUES ($1)", cmd.OrderID); err != nil { // ? on MySQL
 			return snodra.Empty{}, err
 		}
 		err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))

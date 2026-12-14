@@ -223,6 +223,10 @@ func TestReadmeInstallLinesNameTheVersion(t *testing.T) {
 				continue
 			}
 			f := strings.Fields(line)
+			if len(f) < 3 {
+				t.Errorf("%s: a go get line names no module: %q", path, line)
+				continue
+			}
 			module, version, ok := strings.Cut(f[2], "@")
 			if !ok || version != "v"+Version {
 				t.Errorf("%s: an install line does not ask for @v%s: %s", path, Version, line)
