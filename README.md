@@ -41,7 +41,7 @@ streams, permits, retries and timeouts.
   library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
   from the Go types with `reflect` alone (`JSONSchema()` and `ResponseJSONSchema()` replace a generated document).
   `Register` declares one contract per handled type and one per consumed event type (`App.Contracts` reads them,
-  before or after `Start`), so Snodra Server 0.8's schema catalogue lists them, and a changed schema at the same version is refused by the hub with `FAILED_PRECONDITION`
+  before or after `Start`), so the hub's schema catalogue lists them, and a changed schema at the same version is refused by the hub with `FAILED_PRECONDITION`
   (`App.Rejection`). Every request carries `snodra-schema-version` and `snodra-response-schema-version`, in every mode,
   in-process answers and the saga relay included, and the hub routes it only to an instance serving exactly that
   contract. Every published event carries `snodra-schema-version`, and a consumer skips and acknowledges a record of
@@ -256,16 +256,19 @@ The relay in every instance publishes what the outbox holds, at least once; a re
 `processor:orders:<eventId>` marker and is skipped. `snodra.Key` is the order key: events with one key reach a
 processor in publish order. A handler without `InProcessor` runs in the `default` processor.
 
-The service's own code works the dead letters, the parked saga events and the pause as the hub's dashboard does:
-in mode `collection`, `app.DeadLetters().Retry(ctx, id)` returns a `RetryResult` whose outcome is `RetryRetried`,
-`RetryFailed`, `RetryBlocked` (behind its key's head) and so on, `app.SagaFailures().Retry(ctx, id)` applies a parked
-saga event once, and `app.PauseProcessor(ctx, "orders")` pauses the processor on every instance.
+The service's own code works the dead letters and the pause as the hub's dashboard does: in mode `collection`,
+`app.DeadLetters().Retry(ctx, id)` returns a `RetryResult` whose outcome is `RetryRetried`, `RetryFailed`,
+`RetryBlocked` (behind its key's head) and so on, and `app.PauseProcessor(ctx, "orders")` pauses the processor on
+every instance. It also works the parked saga events, which the dashboard does not: `app.SagaFailures().Retry(ctx, id)`
+applies a parked saga event once.
 
 ## Documentation
 
-The hub must be Snodra Server 0.8 or later, whose schema catalogue is on by default and refuses a `Register` without
-contracts (this library declares them). Go generates its own schemas and the generators of the libraries differ, so a
-service in another language that serves the same type must declare the same checked-in schema as this one
+The hub must be Snodra Server 0.8 or later: the library speaks its `hub.proto` (CI tests against 0.8.0), and a 0.7 hub
+reports a dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and
+refuses a `Register` without contracts (this library declares them). Go generates its own schemas and the generators
+of the libraries differ, so a service in another language that serves the same type must declare the same
+checked-in schema as this one
 ([Services in different languages](https://snodra.damoreira.com/docs/library-authors/contracts/#services-in-different-languages)).
 
 - [Quick start](https://snodra.damoreira.com/docs/messaging/go/quickstart/),
