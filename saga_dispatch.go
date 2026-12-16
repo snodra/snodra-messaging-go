@@ -226,8 +226,8 @@ func (r *sagaRelay) dispatchEvent(ctx context.Context, entry SagaDispatch) bool 
 		app.log.Warn("could not begin a saga event's outbox transaction", "saga", entry.SagaID, "entry", entry.ID, "error", err)
 		return false
 	}
-	correlation, present := entry.Headers[sagaCorrelationHeader]
-	if !present {
+	correlation := entry.Headers[sagaCorrelationHeader]
+	if correlation == "" { // missing or empty: no correlation id
 		correlation = entry.ID
 	}
 	version, ok := headerVersion(entry.Headers, payloadVersionHeader)
@@ -282,8 +282,8 @@ func (r *sagaRelay) invalidEvent(ctx context.Context, entry SagaDispatch, cause 
 
 func (r *sagaRelay) dispatchCommand(ctx context.Context, entry SagaDispatch) bool {
 	app := r.app
-	correlation, present := entry.Headers[sagaCorrelationHeader]
-	if !present {
+	correlation := entry.Headers[sagaCorrelationHeader]
+	if correlation == "" { // missing or empty: no correlation id
 		correlation = entry.ID
 	}
 	sendCtx := withHandling(ctx, &handling{info: MessageInfo{

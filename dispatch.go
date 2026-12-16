@@ -303,9 +303,9 @@ func (a *App) admit(run *runningRequest, req *hubpb.Request, streaming bool) (*h
 		authorization: authorization,
 		caller:        caller,
 	}
-	// The id stands in only for a missing header: a present but empty one stays empty, and the
-	// requests sent while handling get a new correlation id.
-	if _, present := req.GetHeaders()[correlationIDHeader]; !present {
+	// A present but empty correlationId is no correlation id: the id stands in, as for a missing
+	// header.
+	if scope.info.CorrelationID == "" {
 		scope.info.CorrelationID = id
 	}
 	if tp := req.GetHeaders()[traceparentHeader]; traceparent.Valid(tp) {
