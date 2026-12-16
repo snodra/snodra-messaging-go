@@ -319,20 +319,21 @@ func New(config Config) (*EventStore, error) {
 // Name returns "kafka".
 func (s *EventStore) Name() string { return Name }
 
-// Capabilities returns replay, lag and native-dead-letter, in protocol order. The Go library
-// has no event browser, so browse is not declared.
+// Capabilities returns replay, browse, lag and native-dead-letter, in protocol order. The Go
+// library has no event browser, but another program can read the topics, so browse is declared.
 func (s *EventStore) Capabilities() []snodra.Capability {
 	return []snodra.Capability{
 		snodra.CapabilityReplay,
+		snodra.CapabilityBrowse,
 		snodra.CapabilityLag,
 		snodra.CapabilityNativeDeadLetter,
 	}
 }
 
 // Publish appends event to the topic named by its source and returns once the brokers
-// acknowledged it (acks=all; idempotent unless Config.Options disables it). A blank source, an
-// oversized record, an invalid topic or a refused authorization is snodra.ErrRejected (the outbox
-// relay gives it up); any other failure is snodra.ErrFailed (another try may succeed).
+// acknowledged it (acks=all; idempotent unless Config.Options disables it). An empty source is
+// snodra.ErrInvalid; an oversized record, an invalid topic or a refused authorization is
+// snodra.ErrRejected (the outbox relay gives both up); any other failure is snodra.ErrFailed (another try may succeed).
 func (s *EventStore) Publish(ctx context.Context, event snodra.OutgoingEvent) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -340,8 +341,8 @@ func (s *EventStore) Publish(ctx context.Context, event snodra.OutgoingEvent) er
 	if s.closed.Load() {
 		return snodra.ErrClosed
 	}
-	if strings.TrimSpace(event.Source) == "" {
-		return fmt.Errorf("%w: an event needs a source", snodra.ErrRejected)
+	if event.Source == "" {
+		return fmt.Errorf("%w: the event has no source", snodra.ErrInvalid)
 	}
 	record := &kgo.Record{
 		Topic:   event.Source,

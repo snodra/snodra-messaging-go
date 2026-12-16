@@ -123,6 +123,8 @@ func TestStatsEnabled(t *testing.T) {
 	}{
 		{"metrics are on", `{"disable_stats":false}`, true, false},
 		{"metrics are off", `{"disable_stats":true}`, false, false},
+		{"the metrics collector is off", `{"disable_stats":false,"disable_metrics_collector":true}`, false, false},
+		{"both on", `{"disable_stats":false,"disable_metrics_collector":false}`, true, false},
 		{"an older answer without the field", `{}`, true, false},
 		{"a non-boolean field fails", `{"disable_stats":"no"}`, false, true},
 		{"a bad answer fails", `{"disable_stats":`, false, true},

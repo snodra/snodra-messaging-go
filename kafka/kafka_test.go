@@ -110,6 +110,7 @@ func TestTheStoreIsNamedAndDeclaresReplayLagAndDeadLetters(t *testing.T) {
 	}
 	want := []snodra.Capability{
 		snodra.CapabilityReplay,
+		snodra.CapabilityBrowse,
 		snodra.CapabilityLag,
 		snodra.CapabilityNativeDeadLetter,
 	}
@@ -121,9 +122,6 @@ func TestTheStoreIsNamedAndDeclaresReplayLagAndDeadLetters(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("capabilities %v, want %v", got, want)
 		}
-	}
-	if snodra.Supports(store, snodra.CapabilityBrowse) {
-		t.Fatal("the store declares no browse: the Go library has no event browser")
 	}
 }
 
@@ -269,8 +267,8 @@ func TestAPublishWithoutASourceIsRejected(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	if err := store.Publish(t.Context(), snodra.OutgoingEvent{Source: " "}); !errors.Is(err, snodra.ErrRejected) {
-		t.Fatalf("publish without a source: %v, want ErrRejected", err)
+	if err := store.Publish(t.Context(), snodra.OutgoingEvent{Source: ""}); !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "the event has no source") {
+		t.Fatalf("publish without a source: %v, want ErrInvalid", err)
 	}
 }
 

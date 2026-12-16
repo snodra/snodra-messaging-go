@@ -95,7 +95,7 @@ func TestStatusCarriesOneProcessorPerStartedProcessor(t *testing.T) {
 		}
 		is(t, processor.GetDeadLetterMode(), DeadLetterModeCollection)
 		caps := processor.GetCapabilities()
-		if len(caps) != 2 || caps[0] != "lag" || caps[1] != "replay" {
+		if len(caps) != 3 || caps[0] != "browse" || caps[1] != "lag" || caps[2] != "replay" {
 			t.Fatalf("%s capabilities: %v", name, caps)
 		}
 	}

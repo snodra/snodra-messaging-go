@@ -34,15 +34,21 @@ func (m *management) statsEnabled(ctx context.Context) (bool, error) {
 	if err := m.get(ctx, "overview", &overview); err != nil {
 		return false, err
 	}
-	value, ok := overview["disable_stats"]
-	if !ok {
-		return true, nil
+	// Either switch is enough to leave the consumer list empty.
+	for _, field := range []string{"disable_stats", "disable_metrics_collector"} {
+		value, ok := overview[field]
+		if !ok {
+			continue
+		}
+		disabled, ok := value.(bool)
+		if !ok {
+			return false, fmt.Errorf("%w: the RabbitMQ management API's overview: %s is %v", snodra.ErrFailed, field, value)
+		}
+		if disabled {
+			return false, nil
+		}
 	}
-	disabled, ok := value.(bool)
-	if !ok {
-		return false, fmt.Errorf("%w: the RabbitMQ management API's overview: disable_stats is %v", snodra.ErrFailed, value)
-	}
-	return !disabled, nil
+	return true, nil
 }
 
 // consumers is every stream consumer of the virtual host.

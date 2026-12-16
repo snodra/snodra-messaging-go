@@ -39,6 +39,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if snodra.Supports(store, snodra.CapabilityReplay) {
 		t.Fatal("no management API, no replay")
 	}
+	if !snodra.Supports(store, snodra.CapabilityBrowse) {
+		t.Fatal("browse is declared without a management API too (an event browser can read the streams)")
+	}
 
 	withManagement, err := New(Config{ManagementURL: "http://rabbitmq:15672"})
 	if err != nil {
@@ -52,8 +55,8 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 			t.Fatalf("%s is declared", capability)
 		}
 	}
-	if snodra.Supports(withManagement, snodra.CapabilityBrowse) {
-		t.Fatal("no event browser, no browse")
+	if !snodra.Supports(withManagement, snodra.CapabilityBrowse) {
+		t.Fatal("browse is declared")
 	}
 
 	for _, invalid := range []Config{
@@ -356,5 +359,21 @@ func TestTheConfirmTimeoutVariableIsRead(t *testing.T) {
 			t.Setenv("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", value)
 			wantInvalid(t, FromEnv(), "SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS")
 		})
+	}
+}
+
+// An empty source is invalid on every add-on, with the shared texts.
+func TestAnEmptySourceOrNameIsInvalid(t *testing.T) {
+	store, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Publish(t.Context(), snodra.OutgoingEvent{Source: ""}); !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "the event has no source") {
+		t.Fatalf("publish without a source: %v", err)
+	}
+	for _, spec := range []snodra.SubscriptionSpec{{Name: "", Source: "s"}, {Name: "p", Source: ""}} {
+		if _, err := store.Admin(spec); !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "a subscription needs a name and a source") {
+			t.Fatalf("admin %+v: %v", spec, err)
+		}
 	}
 }

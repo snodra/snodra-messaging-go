@@ -88,11 +88,26 @@ func TestTheAbsentCapabilityChecks(t *testing.T) {
 	t.Run("no_browser_without_capability", func(t *testing.T) {
 		kit := &snodratest.EventStoreKit{
 			Source:  "conformance.l3-absent",
-			Open:    func() snodra.EventStore { return store },
+			Open:    func() snodra.EventStore { return withoutBrowse{EventStore: store} },
 			Markers: newMarkers(),
 		}
 		snodratest.NoBrowserWithoutCapability(t, kit)
 	})
+}
+
+// withoutBrowse hides the browse capability the in-memory store declares.
+type withoutBrowse struct {
+	snodra.EventStore
+}
+
+func (s withoutBrowse) Capabilities() []snodra.Capability {
+	var kept []snodra.Capability
+	for _, capability := range s.EventStore.Capabilities() {
+		if capability != snodra.CapabilityBrowse {
+			kept = append(kept, capability)
+		}
+	}
+	return kept
 }
 
 // withBrowse declares the browse capability.

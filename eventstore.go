@@ -18,8 +18,7 @@ const (
 	// handlers and replay ranges (SubscriptionAdmin).
 	CapabilityReplay Capability = "replay"
 	// CapabilityBrowse: an event browser can read the store. The Go library has no event
-	// browser, so its add-ons do not offer one; the capability still says another program
-	// may read the store.
+	// browser; every official add-on declares it, since another program can read the store.
 	CapabilityBrowse Capability = "browse"
 	// CapabilityLag: how far a subscription is behind, per segment (SegmentStatus.Lag).
 	CapabilityLag Capability = "lag"

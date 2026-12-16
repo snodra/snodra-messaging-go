@@ -31,9 +31,8 @@ const (
 //     another member only after the one holding it saw it revoked (its next Next) or closed.
 //     Close is the only way to give a segment up; Go has no drop notification. The committed
 //     positions are kept per name in memory.
-//   - Capabilities are CapabilityReplay and CapabilityLag; not CapabilityNativeDeadLetter (the
-//     dead letters stay in the message store) and not CapabilityBrowse (this library has no
-//     event browser).
+//   - Capabilities are CapabilityReplay, CapabilityBrowse and CapabilityLag; not
+//     CapabilityNativeDeadLetter (the dead letters stay in the message store).
 //   - It is not durable: it keeps every event it is given until the process ends, and loses
 //     them all then. Bounding what it holds is the caller's concern (a test, a demo); the
 //     service's builder warns at startup that it is not durable.
@@ -132,22 +131,22 @@ func (g *memoryGroup) leave(member uint64) {
 // Name returns "memory".
 func (s *MemoryEventStore) Name() string { return memoryEventStoreName }
 
-// Capabilities returns what the memory store offers: replay and lag. Like the reference in-memory
-// event stores, it does not declare native-dead-letter, so the event-store dead-letter mode needs
+// Capabilities returns what the memory store offers: replay, browse and lag. Like every official
+// in-memory event store, it declares browse and not native-dead-letter, so the event-store dead-letter mode needs
 // a durable event store (or a test store that declares the capability). A fresh slice is returned
 // on every call.
 func (s *MemoryEventStore) Capabilities() []Capability {
-	return []Capability{CapabilityReplay, CapabilityLag}
+	return []Capability{CapabilityReplay, CapabilityBrowse, CapabilityLag}
 }
 
-// Publish appends event at once. An event without a source fails with ErrRejected. The store
+// Publish appends event at once. An event without a source fails with ErrInvalid. The store
 // keeps its own copies of the key, headers and payload.
 func (s *MemoryEventStore) Publish(ctx context.Context, event OutgoingEvent) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if event.Source == "" {
-		return fmt.Errorf("%w: an event needs a source", ErrRejected)
+		return fmt.Errorf("%w: the event has no source", ErrInvalid)
 	}
 	s.mu.Lock()
 	s.initLocked()

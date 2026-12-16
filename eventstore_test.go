@@ -45,15 +45,15 @@ func TestMemoryEventStoreNameAndCapabilities(t *testing.T) {
 	if got := store.Name(); got != "memory" {
 		t.Fatalf("name: got %q, want memory", got)
 	}
-	want := []Capability{CapabilityReplay, CapabilityLag}
+	want := []Capability{CapabilityReplay, CapabilityBrowse, CapabilityLag}
 	if got := store.Capabilities(); !slices.Equal(got, want) {
 		t.Fatalf("capabilities: got %v, want %v", got, want)
 	}
 	if !Supports(store, CapabilityReplay) || !Supports(store, CapabilityLag) {
 		t.Fatal("the store declares replay and lag")
 	}
-	if Supports(store, CapabilityBrowse) || Supports(store, CapabilityNativeDeadLetter) {
-		t.Fatal("the store declares no browse and no native dead letter")
+	if !Supports(store, CapabilityBrowse) || Supports(store, CapabilityNativeDeadLetter) {
+		t.Fatal("the store declares browse, and no native dead letter")
 	}
 }
 
@@ -222,7 +222,7 @@ func TestMemoryFirstAssignmentWithin(t *testing.T) {
 
 func TestMemoryMisuseIsAnError(t *testing.T) {
 	store := NewMemoryEventStore()
-	if err := store.Publish(context.Background(), eventFor("", nil, "no-source")); !errors.Is(err, ErrRejected) {
+	if err := store.Publish(context.Background(), eventFor("", nil, "no-source")); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "the event has no source") {
 		t.Fatalf("an event without a source: %v", err)
 	}
 	for _, spec := range []SubscriptionSpec{{Name: "", Source: "s"}, {Name: "p", Source: ""}} {

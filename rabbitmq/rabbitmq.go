@@ -33,8 +33,8 @@
 //
 // The store declares `lag` and `native-dead-letter` always, and `replay` only when the
 // management API is configured (only it lists the instances reading a subscription, which a
-// reset needs). It has no event browser and declares no `browse`. It never creates or changes
-// streams: the infrastructure does.
+// reset needs), and `browse` always: the Go library has no event browser, but another program can
+// read the streams. It never creates or changes streams: the infrastructure does.
 //
 // # The client spike
 //
@@ -490,10 +490,11 @@ func validateTLS(config *Config) error {
 // Name is the event store's name ("rabbitmq-streams").
 func (s *EventStore) Name() string { return Name }
 
-// Capabilities is what the store offers: `lag` and `native-dead-letter` always, `replay` only
-// with the management API. No event browser, so no `browse`.
+// Capabilities is what the store offers: `browse`, `lag` and `native-dead-letter` always (an event
+// browser, another program, can read the streams), `replay` only with the management API.
 func (s *EventStore) Capabilities() []snodra.Capability {
 	capabilities := []snodra.Capability{
+		snodra.CapabilityBrowse,
 		snodra.CapabilityLag,
 		snodra.CapabilityNativeDeadLetter,
 	}
@@ -515,8 +516,8 @@ func (s *EventStore) Publish(ctx context.Context, event snodra.OutgoingEvent) er
 	if s.closed.Load() {
 		return snodra.ErrClosed
 	}
-	if strings.TrimSpace(event.Source) == "" {
-		return fmt.Errorf("%w: the event's source is empty", snodra.ErrInvalid)
+	if event.Source == "" {
+		return fmt.Errorf("%w: the event has no source", snodra.ErrInvalid)
 	}
 	return s.publisher.publish(ctx, event)
 }
