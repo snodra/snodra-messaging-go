@@ -201,8 +201,9 @@ func TestAnUnreachableJWKSIsSigningKeysUnavailable(t *testing.T) {
 	v := jwt.NewVerifier(j.URL, issuer, nil, time.Minute)
 	_, err := v.Verify(context.Background(), token)
 	is(t, reason(err), "signing keys unavailable")
-	// The first load is not throttled: once the endpoint answers, the keys load.
+	// Once the endpoint answers, the keys load at the next try of the backoff.
 	j.set(http.StatusOK, jwk("k1", key))
+	time.Sleep(600 * time.Millisecond)
 	_, err = v.Verify(context.Background(), token)
 	is(t, err, nil)
 
@@ -248,11 +249,11 @@ func TestConcurrentFirstLoadsOfAHangingJWKSFailTogether(t *testing.T) {
 			t.Fatalf("a verify returned after %v, want within about one fetch timeout (%v)", r.elapsed, timeout)
 		}
 	}
-	// A failed first load is not remembered: the next token fetches again.
+	// A failed first load is tried again on the backoff, not by the next token.
 	before := fetches.Load()
 	_, err := v.Verify(context.Background(), token)
 	is(t, reason(err), "signing keys unavailable")
-	is(t, fetches.Load(), before+1)
+	is(t, fetches.Load(), before)
 }
 
 func TestATokenOfManyDotsIsRefusedCheaply(t *testing.T) {
@@ -386,6 +387,7 @@ func TestAPanickingFetchLeavesNoCallerBlocked(t *testing.T) {
 	token := sign(t, key, header("k1"), claims("u-1", time.Minute))
 	_, err := v.Verify(context.Background(), token)
 	is(t, reason(err), "signing keys unavailable")
+	time.Sleep(600 * time.Millisecond) // past the first load's backoff
 	done := make(chan error, 1)
 	go func() {
 		_, err := v.Verify(context.Background(), token)
@@ -397,4 +399,40 @@ func TestAPanickingFetchLeavesNoCallerBlocked(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a later caller is blocked on the panicked fetch")
 	}
+}
+
+// C2: a fetch follows no redirect.
+func TestAJWKSFetchFollowsNoRedirect(t *testing.T) {
+	key, _ := keys(t)
+	token := sign(t, key, header("k1"), claims("u-1", time.Minute))
+	target := newJWKS(t, jwk("k1", key))
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
+	_, err := jwt.NewVerifier(redirect.URL, issuer, nil, time.Minute).Verify(context.Background(), token)
+	is(t, reason(err), "signing keys unavailable")
+	is(t, target.fetches.Load(), int32(0))
+}
+
+// C2: a first load that fails is tried again on the reconnect backoff (500 ms doubling to 5 s),
+// not on every token; until a load succeeds every token fails.
+func TestAFailedFirstLoadIsRetriedOnTheBackoff(t *testing.T) {
+	key, _ := keys(t)
+	token := sign(t, key, header("k1"), claims("u-1", time.Minute))
+	j := newJWKS(t, jwk("k1", key))
+	j.set(http.StatusInternalServerError)
+	v := jwt.NewVerifier(j.URL, issuer, nil, time.Minute)
+	for range 3 {
+		_, err := v.Verify(context.Background(), token)
+		is(t, reason(err), "signing keys unavailable")
+	}
+	is(t, j.fetches.Load(), int32(1)) // within the first 500 ms: no second fetch
+	j.set(http.StatusOK, jwk("k1", key))
+	_, err := v.Verify(context.Background(), token)
+	is(t, reason(err), "signing keys unavailable") // still waiting
+	time.Sleep(650 * time.Millisecond)             // the backoff is the behaviour under test
+	_, err = v.Verify(context.Background(), token)
+	is(t, err, nil)
+	is(t, j.fetches.Load(), int32(2))
 }

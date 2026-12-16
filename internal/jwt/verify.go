@@ -48,17 +48,27 @@ type Verifier struct {
 	fetched    bool
 	keys       map[string]*rsa.PublicKey // by key id; nil: published but unusable
 	lastForced time.Time                 // the last fetch an unknown key id caused
+	retryAt    time.Time                 // a failed first load is not tried again before this
+	retryWait  time.Duration             // the wait after the next failed first load
 	inflight   *flight                   // the fetch in progress, shared; nil when none
 }
 
 // NewVerifier checks tokens of issuer against the JWKS at jwksURL, fetched with hc (nil: a
-// client with a 5 s timeout).
+// client with a 5 s timeout); a fetch follows no redirect, whatever hc says.
 func NewVerifier(jwksURL, issuer string, hc *http.Client, minRefresh time.Duration) *Verifier {
 	if hc == nil {
 		hc = &http.Client{Timeout: fetchTimeout}
 	}
-	return &Verifier{url: jwksURL, issuer: issuer, hc: hc, minRefresh: minRefresh}
+	noRedirect := *hc
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Verifier{url: jwksURL, issuer: issuer, hc: &noRedirect, minRefresh: minRefresh}
 }
+
+// The backoff of a first load that failed: 500 ms doubling to 5 s, as the reconnect backoff.
+const (
+	firstLoadBackoffMin = 500 * time.Millisecond
+	firstLoadBackoffMax = 5 * time.Second
+)
 
 // header is what a token's header says.
 type header struct {

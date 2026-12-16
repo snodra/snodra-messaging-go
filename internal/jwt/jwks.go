@@ -45,8 +45,8 @@ func (v *Verifier) lookup(kid string) (*rsa.PublicKey, bool) {
 	return k, ok
 }
 
-// load fetches the keys: the first load (forced false) until one succeeds, with no limit on
-// the attempts after a failure; a forced one (an unknown key id) at most once per minRefresh,
+// load fetches the keys: the first load (forced false) until one succeeds, a failed one tried
+// again on the backoff (500 ms doubling to 5 s; a token meanwhile fails at once); a forced one (an unknown key id) at most once per minRefresh,
 // whether it succeeds or not. No lock is held across the fetch: a request that needs the keys
 // while a fetch is in flight waits for that fetch (or its own ctx) and shares its outcome, so
 // concurrent requests all fail within one fetch's timeout when the endpoint is down. The fetch
@@ -61,6 +61,9 @@ func (v *Verifier) load(ctx context.Context, forced bool) error {
 	case !forced && v.fetched:
 		v.mu.Unlock()
 		return nil
+	case !forced && v.inflight == nil && time.Now().Before(v.retryAt):
+		v.mu.Unlock()
+		return refused("signing keys unavailable", errors.New("the JWKS could not be loaded; the next try is on the backoff"))
 	}
 	f := v.inflight
 	if f == nil {
@@ -95,6 +98,13 @@ func (v *Verifier) run(ctx context.Context, f *flight) {
 		v.mu.Lock()
 		if err == nil {
 			v.keys, v.fetched = keys, true
+		} else if !v.fetched {
+			wait := v.retryWait
+			if wait == 0 {
+				wait = firstLoadBackoffMin
+			}
+			v.retryAt = time.Now().Add(wait)
+			v.retryWait = min(wait*2, firstLoadBackoffMax)
 		}
 		v.inflight, f.err = nil, err
 		v.mu.Unlock()

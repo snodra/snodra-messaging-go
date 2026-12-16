@@ -119,7 +119,7 @@ const (
 const (
 	// jwksMinRefresh is how often, at most, a token with a key id the cached JWKS does not know
 	// fetches the JWKS again.
-	jwksMinRefresh = 60 * time.Second
+	jwksMinRefresh = 30 * time.Second
 	// jwksFetchTimeout bounds a JWKS fetch.
 	jwksFetchTimeout = 5 * time.Second
 )
