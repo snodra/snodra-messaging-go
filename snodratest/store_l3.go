@@ -698,3 +698,71 @@ func sameControlState(got, want snodra.ProcessorControlState) bool {
 	}
 	return true
 }
+
+// AnExpiredDeadLetterDoesNotBlockItsKey: a letter whose ExpireAt passed is gone for every read and
+// write (head, earlier, keys, list, summaries, count, get, a failed retry, a delete) before the
+// database's own expiry removes it; its id is free to park again.
+func AnExpiredDeadLetterDoesNotBlockItsKey(tb testing.TB, store snodra.MessageStore) {
+	anExpiredDeadLetterDoesNotBlockItsKey(tb, store)
+}
+
+func anExpiredDeadLetterDoesNotBlockItsKey(tb storeTB, store snodra.MessageStore) {
+	tb.Helper()
+	ctx := context.Background()
+	letters := store.DeadLetters()
+	processor := fresh("conformance")
+	now := storeTime(time.Now())
+	expired := storeLetter(tb, processor, "0", "3", "k1", snodra.DeadLetterHandlerFailed, now.Add(-48*time.Hour), 3)
+	expired.ExpireAt = now.Add(-time.Minute)
+	live := storeLetter(tb, processor, "0", "5", "k1", snodra.DeadLetterSequenced, now, 0)
+	live.BlockedBy = expired.ID
+	live.Error = snodra.SequencedDeadLetterError(expired.ID)
+	expiredAlone := storeLetter(tb, processor, "1", "4", "k2", snodra.DeadLetterHandlerFailed, now.Add(-48*time.Hour), 3)
+	expiredAlone.ExpireAt = now.Add(-time.Minute)
+	for _, letter := range []snodra.DeadLetter{expired, live, expiredAlone} {
+		if result, err := letters.Park(ctx, letter); err != nil || result != snodra.ParkNew {
+			tb.Fatalf("park %s: %v %v", letter.ID, result, err)
+		}
+	}
+	if head, ok, err := letters.Head(ctx, processor, "k1"); err != nil || !ok || head != live.ID {
+		tb.Fatalf("the expired head no longer blocks its key: head %q %v %v", head, ok, err)
+	}
+	if head, ok, err := letters.Head(ctx, processor, "k2"); err != nil || ok {
+		tb.Fatalf("head of k2: %q %v %v", head, ok, err)
+	}
+	if id, ok, err := letters.Earlier(ctx, processor, "k1", "5"); err != nil || ok {
+		tb.Fatalf("earlier: %q %v %v", id, ok, err)
+	}
+	if got, err := letters.Get(ctx, expired.ID); err != nil || got != nil {
+		tb.Fatalf("get: %v %v", got, err)
+	}
+	if keys, err := letters.ParkedKeys(ctx, processor, "snodra.events", []string{"0", "1"}); err != nil || len(keys) != 1 || keys[0] != "k1" {
+		tb.Fatalf("parked keys: %v %v", keys, err)
+	}
+	if n, err := letters.Count(ctx, processor); err != nil || n != 1 {
+		tb.Fatalf("count: %d %v", n, err)
+	}
+	if listed, err := letters.List(ctx, processor, 100); err != nil || len(listed) != 1 || listed[0].ID != live.ID {
+		tb.Fatalf("list: %v %v", storeLetterIDs(listed), err)
+	}
+	if summaries, err := letters.Summaries(ctx, processor); err != nil || len(summaries) != 1 || summaries[0].ID != live.ID {
+		tb.Fatalf("summaries: %v %v", summaries, err)
+	}
+	if updated, err := letters.RecordFailure(ctx, expired.ID, snodra.DeadLetterError{Type: "Boom", Message: "gone"}, now); err != nil || updated {
+		tb.Fatalf("record failure: %v %v", updated, err)
+	}
+	if deleted, err := letters.Delete(ctx, expired.ID); err != nil || deleted {
+		tb.Fatalf("delete: %v %v", deleted, err)
+	}
+	anew := expired
+	anew.ExpireAt = now.Add(24 * time.Hour)
+	if result, err := letters.Park(ctx, anew); err != nil || result != snodra.ParkNew {
+		tb.Fatalf("the id is free again: %v %v", result, err)
+	}
+	if head, ok, err := letters.Head(ctx, processor, "k1"); err != nil || !ok || head != expired.ID {
+		tb.Fatalf("head after the park anew: %q %v %v", head, ok, err)
+	}
+	for _, id := range []string{expired.ID, live.ID, expiredAlone.ID} {
+		_, _ = letters.Delete(ctx, id)
+	}
+}

@@ -695,7 +695,7 @@ type SagaDeadlineStore interface {
 	// ClaimDue claims the SCHEDULED deadline due first (DueAt <= now) that nobody holds or whose
 	// claim has passed (ClaimedUntil < now), for owner until claimedUntil, atomically: of two
 	// schedulers asking at once, one gets it. It runs outside any transaction; nil when nothing
-	// is due.
+	// is due. An empty owner is ErrInvalid, before anything is read.
 	ClaimDue(ctx context.Context, owner string, now, claimedUntil time.Time) (*SagaDeadline, error)
 	// CountOverdueByName is how many SCHEDULED deadlines are due (DueAt <= now) per name,
 	// claimed or not; a name without one is absent.
@@ -780,7 +780,8 @@ type SagaDispatchStore interface {
 	ClaimLease(ctx context.Context, sagaID, owner string, now, until time.Time) (bool, error)
 	// RenewLease moves the lease owner holds to until; false when it holds it no longer.
 	RenewLease(ctx context.Context, sagaID, owner string, until time.Time) (bool, error)
-	// ReleaseLease lets go of the lease when owner holds it.
+	// ReleaseLease lets go of the lease when owner holds it. An empty owner is ErrInvalid for
+	// ClaimLease, RenewLease and ReleaseLease, before anything is read or written.
 	ReleaseLease(ctx context.Context, sagaID, owner string) error
 	// Pending is how many entries are pending.
 	Pending(ctx context.Context) (int64, error)

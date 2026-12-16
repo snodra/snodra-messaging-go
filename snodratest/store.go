@@ -30,7 +30,7 @@ const storeLongLease = 60 * time.Second
 // Every check is exported, so a failing one can be run by itself.
 //
 // TODO(follow-up): a level-2-only entry point for a third-party store that has not implemented
-// the level-3 and level-4 ports; this kit always runs the 28 checks.
+// the level-3 and level-4 ports; this kit always runs the 30 checks.
 func MessageStore(t *testing.T, open func() snodra.MessageStore) {
 	t.Helper()
 	if open == nil {
@@ -89,6 +89,7 @@ var messageStoreChecks = []struct {
 	{"expired_lease_is_reclaimed", ExpiredLeaseIsReclaimed},
 	{"purge_removes_only_sent_before", PurgeRemovesOnlySentBefore},
 	{"dead_letters_sequence_per_key", DeadLettersSequencePerKey},
+	{"an_expired_dead_letter_does_not_block_its_key", AnExpiredDeadLetterDoesNotBlockItsKey},
 	{"dead_letter_parked_inside_rolled_back_transaction_is_kept", DeadLetterParkedInsideRolledBackTransactionIsKept},
 	{"dead_letter_deleted_in_a_transaction_goes_with_it", DeadLetterDeletedInATransactionGoesWithIt},
 	{"control_lock_is_exclusive_until_lease_expires", ControlLockIsExclusiveUntilLeaseExpires},
@@ -100,6 +101,7 @@ var messageStoreChecks = []struct {
 	{"two_transactions_starting_one_saga_key_leave_one_live_saga", TwoTransactionsStartingOneSagaKeyLeaveOneLiveSaga},
 	{"two_transactions_updating_one_saga_version_commit_once", TwoTransactionsUpdatingOneSagaVersionCommitOnce},
 	{"saga_dispatch_store_refuses_an_event_the_outbox_would_refuse", SagaDispatchStoreRefusesAnEventTheOutboxWouldRefuse},
+	{"an_empty_claim_owner_is_refused", AnEmptyClaimOwnerIsRefused},
 	{"due_deadline_is_claimed_once_until_its_lease_passes", DueDeadlineIsClaimedOnceUntilItsLeasePasses},
 	{"an_empty_deadline_correlation_id_reads_as_absent", AnEmptyDeadlineCorrelationIDReadsAsAbsent},
 	{"two_schedulers_claim_each_due_deadline_once", TwoSchedulersClaimEachDueDeadlineOnce},

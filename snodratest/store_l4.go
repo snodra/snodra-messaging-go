@@ -1311,3 +1311,64 @@ func storeDispatch(tb storeTB, sagaID string, seq int64, kind snodra.DispatchKin
 		Kind: kind, Type: "conformance.Dispatched", Payload: payload,
 		Headers: map[string]string{"correlation-id": "c-1"}, CreatedAt: createdAt}
 }
+
+// AnEmptyClaimOwnerIsRefused: an empty owner is invalid for an outbox claim, a saga dispatch
+// lease's claim, renewal and release, and a deadline's claim, and nothing is held.
+func AnEmptyClaimOwnerIsRefused(tb testing.TB, store snodra.MessageStore) {
+	anEmptyClaimOwnerIsRefused(tb, store)
+}
+
+func anEmptyClaimOwnerIsRefused(tb storeTB, store snodra.MessageStore) {
+	tb.Helper()
+	ctx := context.Background()
+	outbox := store.Outbox()
+	drainOutbox(tb, outbox)
+	now := storeTime(time.Now())
+	entry := storeEntry(tb, "conformance.Owned", now, 1)
+	appendStore(tb, outbox, ctx, entry)
+	sagas := store.Sagas()
+	sagaID := fresh("saga")
+	deadline := snodra.SagaDeadline{ID: fresh("deadline"), SagaType: "conformance.Owned", SagaID: sagaID,
+		Name: "owned-" + fresh(""), DueAt: now.Add(-5 * time.Second), Status: snodra.DeadlineScheduled}
+	txctx, tx := beginStore(tb, store)
+	if err := sagas.Deadlines.Insert(txctx, deadline); err != nil {
+		tb.Fatalf("insert deadline: %v", err)
+	}
+	commitStore(tb, tx, txctx)
+	refused := func(what string, err error) {
+		tb.Helper()
+		if !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "owner") {
+			tb.Fatalf("%s with an empty owner: %v, want ErrInvalid naming the owner", what, err)
+		}
+	}
+	_, err := outbox.Claim(ctx, "", storeLongLease, 10)
+	refused("outbox claim", err)
+	_, err = sagas.Dispatch.ClaimLease(ctx, sagaID, "", now, now.Add(30*time.Second))
+	refused("dispatch lease claim", err)
+	_, err = sagas.Dispatch.RenewLease(ctx, sagaID, "", now.Add(30*time.Second))
+	refused("dispatch lease renewal", err)
+	refused("dispatch lease release", sagas.Dispatch.ReleaseLease(ctx, sagaID, ""))
+	_, err = sagas.Deadlines.ClaimDue(ctx, "", now, now.Add(30*time.Second))
+	refused("deadline claim", err)
+	claimed := claimStore(tb, outbox, "relay", storeLongLease, 10)
+	if len(claimed) != 1 || claimed[0].ID != entry.ID {
+		tb.Fatalf("nothing was held by the refused claim: %v", storeIDs(claimed))
+	}
+	if held, err := sagas.Dispatch.ClaimLease(ctx, sagaID, "relay", now, now.Add(30*time.Second)); err != nil || !held {
+		tb.Fatalf("the saga lease is free: %v %v", held, err)
+	}
+	_ = sagas.Dispatch.ReleaseLease(ctx, sagaID, "relay")
+	for {
+		d, err := sagas.Deadlines.ClaimDue(ctx, "scheduler", now, now.Add(30*time.Second))
+		if err != nil {
+			tb.Fatalf("claim due: %v", err)
+		}
+		if d == nil {
+			tb.Fatal("the deadline is free: no claim got it")
+		}
+		if d.ID == deadline.ID {
+			break
+		}
+	}
+	drainOutbox(tb, outbox)
+}

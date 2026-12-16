@@ -540,6 +540,9 @@ func (q memorySagaDispatch) ScheduleNoticeRetry(ctx context.Context, id string, 
 
 // ClaimLease takes the dispatch lease of sagaID for owner until until.
 func (q memorySagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string, now, until time.Time) (bool, error) {
+	if owner == "" {
+		return false, fmt.Errorf("%w: a claim needs a non-empty owner", ErrInvalid)
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -556,6 +559,9 @@ func (q memorySagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string
 
 // RenewLease moves the lease owner holds to until.
 func (q memorySagaDispatch) RenewLease(ctx context.Context, sagaID, owner string, until time.Time) (bool, error) {
+	if owner == "" {
+		return false, fmt.Errorf("%w: a claim needs a non-empty owner", ErrInvalid)
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -574,6 +580,9 @@ func (q memorySagaDispatch) RenewLease(ctx context.Context, sagaID, owner string
 
 // ReleaseLease lets go of the lease when owner holds it.
 func (q memorySagaDispatch) ReleaseLease(ctx context.Context, sagaID, owner string) error {
+	if owner == "" {
+		return fmt.Errorf("%w: a claim needs a non-empty owner", ErrInvalid)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -711,6 +720,9 @@ func (d memorySagaDeadlines) MarkFired(ctx context.Context, id string, now time.
 
 // ClaimDue claims the SCHEDULED deadline due first that nobody holds.
 func (d memorySagaDeadlines) ClaimDue(ctx context.Context, owner string, now, claimedUntil time.Time) (*SagaDeadline, error) {
+	if owner == "" {
+		return nil, fmt.Errorf("%w: a claim needs a non-empty owner", ErrInvalid)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

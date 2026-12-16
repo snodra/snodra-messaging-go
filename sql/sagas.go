@@ -559,6 +559,9 @@ func (q sqlSagaDispatch) ScheduleNoticeRetry(ctx context.Context, id string, not
 
 // ClaimLease takes the dispatch lease of sagaID for owner until until.
 func (q sqlSagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string, now, until time.Time) (bool, error) {
+	if owner == "" {
+		return false, invalidf("needs a non-empty claim owner")
+	}
 	s := q.store
 	var claimed bool
 	err := s.ownTx(ctx, func(tx *stdSQL.Tx) error {
@@ -604,12 +607,18 @@ func (q sqlSagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string, n
 
 // RenewLease moves the lease owner holds to until.
 func (q sqlSagaDispatch) RenewLease(ctx context.Context, sagaID, owner string, until time.Time) (bool, error) {
+	if owner == "" {
+		return false, invalidf("needs a non-empty claim owner")
+	}
 	return q.store.affected(ctx, q.store.bind("UPDATE snodra_saga_dispatch_leases SET lease_until = ? WHERE saga_id = ? AND owner = ?"),
 		millis(until), sagaID, owner)
 }
 
 // ReleaseLease lets go of the lease when owner holds it.
 func (q sqlSagaDispatch) ReleaseLease(ctx context.Context, sagaID, owner string) error {
+	if owner == "" {
+		return invalidf("needs a non-empty claim owner")
+	}
 	return q.store.ownUpdate(ctx, "DELETE FROM snodra_saga_dispatch_leases WHERE saga_id = ? AND owner = ?", sagaID, owner)
 }
 
@@ -793,6 +802,9 @@ func (d sqlSagaDeadlines) MarkFired(ctx context.Context, id string, now time.Tim
 
 // ClaimDue claims the SCHEDULED deadline due first that nobody holds.
 func (d sqlSagaDeadlines) ClaimDue(ctx context.Context, owner string, now, claimedUntil time.Time) (*snodra.SagaDeadline, error) {
+	if owner == "" {
+		return nil, invalidf("needs a non-empty claim owner")
+	}
 	s := d.store
 	tx, err := s.beginOwn(ctx)
 	if err != nil {

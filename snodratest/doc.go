@@ -56,8 +56,8 @@
 //		})
 //	}
 //
-// It runs the nine level-2 outbox and processed-event checks, the eight level-3 control and
-// dead-letter checks and the eleven level-4 saga and external-call checks on a store over empty
+// It runs the nine level-2 outbox and processed-event checks, the nine level-3 control and
+// dead-letter checks and the twelve level-4 saga and external-call checks on a store over empty
 // state. Each check gets its own store (open is called
 // once per check), so checks never see each other's data; every check is exported as a function
 // taking a testing.TB and a store, so a failing one can be run by itself.
@@ -78,5 +78,5 @@
 // check naming the step.
 //
 // The event-store kit has the nine level-2 checks and the level-3 capability checks above; the
-// message-store kit has 28 checks: nine level-2, eight level-3 and eleven level-4.
+// message-store kit has 30 checks: nine level-2, nine level-3 and twelve level-4.
 package snodratest

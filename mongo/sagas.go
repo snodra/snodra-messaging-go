@@ -458,6 +458,9 @@ func (q mongoSagaDispatch) ScheduleNoticeRetry(ctx context.Context, id string, n
 
 // ClaimLease takes the dispatch lease of sagaID for owner until until.
 func (q mongoSagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string, now, until time.Time) (bool, error) {
+	if owner == "" {
+		return false, invalidf("needs a non-empty claim owner")
+	}
 	ctx = q.store.committed(ctx)
 	filter := bson.D{{Key: "_id", Value: sagaID}, {Key: "until", Value: bson.D{{Key: "$lt", Value: controlDate(now)}}}}
 	update := bson.D{{Key: "$set", Value: bson.D{{Key: "owner", Value: owner}, {Key: "until", Value: controlDate(until)}}}}
@@ -474,6 +477,9 @@ func (q mongoSagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string,
 
 // RenewLease moves the lease owner holds to until.
 func (q mongoSagaDispatch) RenewLease(ctx context.Context, sagaID, owner string, until time.Time) (bool, error) {
+	if owner == "" {
+		return false, invalidf("needs a non-empty claim owner")
+	}
 	ctx = q.store.committed(ctx)
 	result, err := q.store.db.Collection(collectionSagaDispatchLease).UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: sagaID}, {Key: "owner", Value: owner}},
@@ -486,6 +492,9 @@ func (q mongoSagaDispatch) RenewLease(ctx context.Context, sagaID, owner string,
 
 // ReleaseLease lets go of the lease when owner holds it.
 func (q mongoSagaDispatch) ReleaseLease(ctx context.Context, sagaID, owner string) error {
+	if owner == "" {
+		return invalidf("needs a non-empty claim owner")
+	}
 	ctx = q.store.committed(ctx)
 	_, err := q.store.db.Collection(collectionSagaDispatchLease).DeleteOne(ctx,
 		bson.D{{Key: "_id", Value: sagaID}, {Key: "owner", Value: owner}})
@@ -644,6 +653,9 @@ func (d mongoSagaDeadlines) MarkFired(ctx context.Context, id string, now time.T
 
 // ClaimDue claims the SCHEDULED deadline due first that nobody holds.
 func (d mongoSagaDeadlines) ClaimDue(ctx context.Context, owner string, now, claimedUntil time.Time) (*snodra.SagaDeadline, error) {
+	if owner == "" {
+		return nil, invalidf("needs a non-empty claim owner")
+	}
 	ctx = d.store.committed(ctx)
 	filter := bson.D{
 		{Key: "status", Value: string(snodra.DeadlineScheduled)},
