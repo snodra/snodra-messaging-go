@@ -26,7 +26,7 @@ into the service's events (`NewExternalSource`).
 ## Install
 
 ```sh
-go get github.com/snodra/snodra-messaging-go/kafka@v0.23.0
+go get github.com/snodra/snodra-messaging-go/kafka@v0.23.1
 ```
 
 It needs Go 1.26 or later and depends on the core module of the same version and on franz-go. The core never imports a

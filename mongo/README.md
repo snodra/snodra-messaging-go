@@ -27,7 +27,7 @@ Snodra library stays readable without a migration.
 ## Install
 
 ```sh
-go get github.com/snodra/snodra-messaging-go/mongo@v0.23.0
+go get github.com/snodra/snodra-messaging-go/mongo@v0.23.1
 ```
 
 It needs Go 1.26 or later and depends on the core module of the same version and on the official MongoDB Go driver
