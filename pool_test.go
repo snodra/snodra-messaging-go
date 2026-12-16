@@ -896,3 +896,23 @@ func TestTheNextUnkeyedHubIsPickedFromTheUntriedOnes(t *testing.T) {
 	is(t, got[0], c)
 	is(t, got[1], a)
 }
+
+// SG-23: a hub being rolled over to a renewed client certificate leaves N when its roll begins:
+// the other live hubs are topped up at once, before its old stream drained.
+func TestARollingHubLeavesThePermitSplitWhenItsRollBegins(t *testing.T) {
+	a, b := fakehub.Start(t), fakehub.Start(t)
+	app := startApp(t, HubAddress(a.Addr(), b.Addr()), MaxConcurrentHandlers(5))
+	rolledStream, _ := registered(t, a, "hub-a")
+	sb, _ := registered(t, b, "hub-b")
+	hubIDsAre(t, app, "hub-a", "hub-b")
+	rolled := app.pool.all()[0]
+	rolled.setRolling(true)
+	defer rolled.setRolling(false)
+	p := sb.RecvPermits(t)
+	is(t, p.GetCount(), uint32(2))
+	is(t, p.GetGrant(), uint32(5))
+	sa := rolledStream
+	sa.Nothing(t, 200*ms, "permits") // the rolled hub itself is not topped up
+	// Its new stream counts itself again: ceil(5 / 2).
+	is(t, app.pool.initialPermits(rolled), uint32(3))
+}

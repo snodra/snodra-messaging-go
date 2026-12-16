@@ -607,6 +607,10 @@ func (c *hubConn) setRolling(on bool) {
 	c.mu.Unlock()
 	if c.pool != nil {
 		c.pool.signal() // the hubs a request may go to changed
+		if on {
+			// It left the routing: the other live hubs are topped up as when N shrinks.
+			c.pool.changed()
+		}
 	}
 }
 

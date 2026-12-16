@@ -310,7 +310,7 @@ func (p *pool) firstAck() *hubpb.RegisterAck {
 }
 
 // hubCount is N of the permit split: the kept connections whose stream is acknowledged or that
-// are still on their first connect attempt, and including (when not nil).
+// are still on their first connect attempt, not being rolled over, and including (when not nil).
 func (p *pool) hubCount(including *hubConn) int {
 	p.mu.Lock()
 	conns := slices.Clone(p.conns)
@@ -321,7 +321,12 @@ func (p *pool) hubCount(including *hubConn) int {
 	p.mu.Unlock()
 	n := 0
 	for i, c := range conns {
-		if roles[i] == roleActive && (c == including || c.ack() != nil || !c.failedOnce.Load()) {
+		if roles[i] != roleActive {
+			continue
+		}
+		// A hub being rolled over to a renewed client certificate left the routing: it is not
+		// counted until its new stream counts itself.
+		if c == including || (!c.isRolling() && (c.ack() != nil || !c.failedOnce.Load())) {
 			n++
 		}
 	}
@@ -341,6 +346,9 @@ func (p *pool) changed() {
 	defer p.reportStatus()
 	share := shareOf(p.app.cfg.maxConcurrent, p.hubCount(nil))
 	for _, h := range p.live() {
+		if h.conn.isRolling() {
+			continue // leaving: its new stream offers its own share
+		}
 		if perms := h.conn.livePermits(); perms != nil {
 			if n := perms.topUp(share); n > 0 {
 				h.conn.log.Debug("permits topped up", "count", n, "share", share)
