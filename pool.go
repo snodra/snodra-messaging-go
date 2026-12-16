@@ -217,26 +217,53 @@ func (p *pool) routable() []liveHub {
 	return staying
 }
 
-// ranked is the hubs a request with key tries, in order: round-robin from the next turn for an
-// unkeyed request, by descending rendezvous score for a keyed one.
-func (p *pool) ranked(key string) []*hubConn {
-	return p.order(key, true)
+// ranked is the hubs a request with key tries, in order, without those in tried: for an unkeyed
+// request the untried live hubs from list[counter % size], taking a round-robin turn; for a keyed
+// one by descending rendezvous score.
+func (p *pool) ranked(key string, tried []*hubConn) []*hubConn {
+	if key == "" {
+		hubs := p.routable()
+		conns := make([]*hubConn, len(hubs))
+		for i, h := range hubs {
+			conns[i] = h.conn
+		}
+		return rotation(conns, tried, p.turn.Add(1)-1)
+	}
+	var out []*hubConn
+	for _, conn := range p.order(key) {
+		if !slices.Contains(tried, conn) {
+			out = append(out, conn)
+		}
+	}
+	return out
 }
 
-// order is ranked; an unkeyed request takes a round-robin turn only when turn is set.
-func (p *pool) order(key string, turn bool) []*hubConn {
+// rotation is conns without those in tried, beginning at list[counter % size] of what is left.
+func rotation(conns, tried []*hubConn, counter uint64) []*hubConn {
+	var list []*hubConn
+	for _, conn := range conns {
+		if !slices.Contains(tried, conn) {
+			list = append(list, conn)
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	first := int(counter % uint64(len(list)))
+	return append(list[first:len(list):len(list)], list[:first]...)
+}
+
+// order is the routable hubs for key, without taking a round-robin turn: in the connections'
+// order for an unkeyed request, by descending rendezvous score for a keyed one.
+func (p *pool) order(key string) []*hubConn {
 	hubs := p.routable()
 	if len(hubs) == 0 {
 		return nil
 	}
 	out := make([]*hubConn, 0, len(hubs))
 	if key == "" {
-		first := 0
-		if turn {
-			first = int((p.turn.Add(1) - 1) % uint64(len(hubs)))
-		}
-		for i := range hubs {
-			out = append(out, hubs[(first+i)%len(hubs)].conn)
+		for _, h := range hubs {
+			out = append(out, h.conn)
 		}
 		return out
 	}
@@ -266,7 +293,7 @@ func (p *pool) order(key string, turn bool) []*hubConn {
 // pick is the hub a request with key goes to first (taking a round-robin turn); with none, an
 // error wrapping ErrNeverSent.
 func (p *pool) pick(key string) (*hubConn, error) {
-	ranked := p.ranked(key)
+	ranked := p.ranked(key, nil)
 	if len(ranked) == 0 {
 		return nil, fmt.Errorf("%w: no hub has acknowledged the registration", ErrNeverSent)
 	}

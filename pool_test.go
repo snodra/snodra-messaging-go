@@ -879,3 +879,20 @@ func TestInstanceStatusAfterADNSRemoval(t *testing.T) {
 	})
 	within(t, time.Since(removed), 0, time.Second)
 }
+
+// SG-25: after a hub declined an unkeyed request, the next hub is list[counter % size] over the
+// untried live hubs, the counter being the one round-robin counter, advanced at every pick.
+func TestTheNextUnkeyedHubIsPickedFromTheUntriedOnes(t *testing.T) {
+	a, b, c := &hubConn{address: "a"}, &hubConn{address: "b"}, &hubConn{address: "c"}
+	all := []*hubConn{a, b, c}
+	is(t, rotation(all, nil, 0)[0], a)
+	is(t, rotation(all, nil, 4)[0], b)
+	// a declined; the counter is 1 now: [b c][1 % 2] = c
+	is(t, rotation(all, []*hubConn{a}, 1)[0], c)
+	// a declined; the counter is 2: [b c][0] = b
+	is(t, rotation(all, []*hubConn{a}, 2)[0], b)
+	got := rotation(all, []*hubConn{b}, 3) // [a c][1] = c, then the rest
+	is(t, len(got), 2)
+	is(t, got[0], c)
+	is(t, got[1], a)
+}

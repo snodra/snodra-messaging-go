@@ -627,7 +627,7 @@ func (a *App) untried(key string, skip []*hubConn) bool {
 	if p == nil {
 		return false
 	}
-	for _, conn := range p.order(key, false) {
+	for _, conn := range p.order(key) {
 		if slices.Contains(skip, conn) {
 			continue
 		}
@@ -752,15 +752,12 @@ func shuttingDownError(typ string) error {
 // writeOnce is one try of write over the hubs routable now and not in tried.
 func (a *App) writeOnce(ctx context.Context, p *pool, tmpl *hubpb.Request, chosen time.Duration, c *call, tried *triedHubs) (*streamRef, time.Duration, *hubConn, error) {
 	typ := tmpl.GetType()
-	ranked := p.ranked(tmpl.GetRoutingKey())
-	if len(ranked) == 0 {
+	if len(p.order(tmpl.GetRoutingKey())) == 0 {
 		return nil, 0, nil, fmt.Errorf("%w: no hub has acknowledged the registration (sending %s)", ErrNeverSent, typ)
 	}
+	ranked := p.ranked(tmpl.GetRoutingKey(), tried.hubs)
 	offered := false
 	for _, conn := range ranked {
-		if slices.Contains(tried.hubs, conn) {
-			continue
-		}
 		ref, ack := conn.live()
 		if ref == nil {
 			continue
