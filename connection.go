@@ -139,7 +139,9 @@ func (c *hubConn) rejected(r Rejection, noToken bool) {
 	c.mu.Lock()
 	c.lastRejection, c.tokenRejected = &r, noToken
 	c.mu.Unlock()
-	c.app.recordRejection(r)
+	if !noToken { // a failure to get an access token is not a hub's refusal
+		c.app.recordRejection(r)
+	}
 }
 
 // registration is the connection's last refusal as an error (nil when none is kept), and
@@ -316,7 +318,8 @@ func (c *hubConn) run() {
 		switch {
 		case errors.As(err, &noToken):
 			// No stream was opened: the token endpoint refused or could not be reached. Kept as
-			// the latest rejection, retried at the ordinary backoff.
+			// the connection's rejection (not the application's latest refusal of a hub),
+			// retried at the ordinary backoff.
 			c.setState(stateBackoff)
 			c.rejected(Rejection{Hub: c.hubLabel(), Code: codeName(codes.Unauthenticated), Message: noToken.msg, At: time.Now()}, true)
 			pause = backoff.Jitter(wait, c.t.backoffMax, rand.Float64())

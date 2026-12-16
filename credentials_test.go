@@ -290,11 +290,20 @@ func TestATokenEndpointFailureIsExposedAndRetried(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := startApp(t, HubAddress(hub.Addr()), JWT(e.source()), ReconnectBackoff(50*ms, 2*s))
 	hub.NoStreamWithin(t, 300*ms)
-	rej, ok := app.Rejection()
-	if !ok || !strings.Contains(rej.Message, "access token") || !strings.Contains(rej.Message, "HTTP 500") {
-		t.Fatalf("rejection %+v, %v", rej, ok)
+	// No hub refused anything: the failure is the connection's (Ready) and the token's
+	// (AuthStatus), never the application-wide latest refusal of a hub.
+	if rej, ok := app.Rejection(); ok {
+		t.Fatalf("a token failure is not a hub's refusal: %+v", rej)
 	}
-	is(t, rej.Code, "UNAUTHENTICATED")
+	var refused *RegistrationRejectedError
+	if err := app.Ready(ctxWithin(t, time.Second)); !errors.As(err, &refused) ||
+		!strings.Contains(refused.Rejection.Message, "access token") || !strings.Contains(refused.Rejection.Message, "HTTP 500") {
+		t.Fatalf("Ready: %v", err)
+	}
+	is(t, refused.Rejection.Code, "UNAUTHENTICATED")
+	if status := app.AuthStatus(); !strings.Contains(status.LastTokenError, "HTTP 500") {
+		t.Fatalf("auth status: %+v", status)
+	}
 	// Retried at the ordinary backoff (50, 100, 200 ms ...), not at the cap (1.6 to 2 s).
 	if f := e.fetches.Load(); f < 3 {
 		t.Fatalf("%d fetches in 300 ms", f)
@@ -493,9 +502,10 @@ func TestATokenSourceThatNeverAnswersIsATokenFailure(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := startApp(t, HubAddress(hub.Addr()), JWT(src), withTimings(tm))
 	hub.NoStreamWithin(t, 400*ms)
-	rej, ok := app.Rejection()
-	if !ok || !strings.Contains(rej.Message, "access token") || !strings.Contains(rej.Message, "did not answer") {
-		t.Fatalf("rejection %+v, %v", rej, ok)
+	var refused *RegistrationRejectedError
+	if err := app.Ready(ctxWithin(t, time.Second)); !errors.As(err, &refused) ||
+		!strings.Contains(refused.Rejection.Message, "access token") || !strings.Contains(refused.Rejection.Message, "did not answer") {
+		t.Fatalf("Ready: %v", err)
 	}
 	start := time.Now()
 	is(t, app.Shutdown(ctxWithin(t, 2*time.Second)), nil)
@@ -549,8 +559,8 @@ func TestAPanickingTokenSourceIsLoggedWithItsStack(t *testing.T) {
 	}
 	rec.mu.Unlock()
 	is(t, hasStack, true)
-	rej, _ := app.Rejection()
-	if !strings.Contains(rej.Message, "source defect") {
-		t.Fatalf("rejection %+v", rej)
+	var refused *RegistrationRejectedError
+	if err := app.Ready(ctxWithin(t, time.Second)); !errors.As(err, &refused) || !strings.Contains(refused.Rejection.Message, "source defect") {
+		t.Fatalf("Ready: %v", err)
 	}
 }
