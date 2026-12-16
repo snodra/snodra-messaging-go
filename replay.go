@@ -21,8 +21,12 @@ func (a *App) inReplay(p *processor, d Delivery) bool {
 		if replay.Source != p.subscription.Source || replay.Segment != d.Segment || replay.Until == "" {
 			continue
 		}
-		if a.cfg.eventStore.Compare(d.Segment, replay.From, d.Position) <= 0 &&
-			a.cfg.eventStore.Compare(d.Segment, d.Position, replay.Until) < 0 {
+		// A position the event store cannot order is not placed in the range.
+		from, err := a.cfg.eventStore.Compare(d.Segment, replay.From, d.Position)
+		if err != nil || from > 0 {
+			continue
+		}
+		if until, err := a.cfg.eventStore.Compare(d.Segment, d.Position, replay.Until); err == nil && until < 0 {
 			return true
 		}
 	}

@@ -162,10 +162,14 @@ func (a *App) replayUntil(p *processor, segment SegmentStatus, ranges []ReplayRa
 			replay.Until == "" {
 			continue
 		}
-		if progress != "" && a.cfg.eventStore.Compare(segment.Segment, progress, replay.Until) >= 0 {
-			continue
+		if progress != "" {
+			if order, err := a.cfg.eventStore.Compare(segment.Segment, progress, replay.Until); err == nil && order >= 0 {
+				continue
+			}
 		}
-		if until == "" || a.cfg.eventStore.Compare(segment.Segment, until, replay.Until) < 0 {
+		if until == "" {
+			until = replay.Until
+		} else if order, err := a.cfg.eventStore.Compare(segment.Segment, until, replay.Until); err == nil && order < 0 {
 			until = replay.Until
 		}
 	}

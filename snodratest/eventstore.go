@@ -100,7 +100,7 @@ func SameKeyArrivesInPublishOrder(tb testing.TB, kit *EventStoreKit) {
 	last := make(map[string]string)
 	for _, delivery := range got {
 		if before, ok := last[delivery.Segment]; ok {
-			if events.Compare(delivery.Segment, before, delivery.Position) >= 0 {
+			if mustCompare(tb, events, delivery.Segment, before, delivery.Position) >= 0 {
 				tb.Fatalf("segment %s: %s before %s", delivery.Segment, before, delivery.Position)
 			}
 		}

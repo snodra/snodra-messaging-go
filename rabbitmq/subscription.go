@@ -863,9 +863,9 @@ func (s *subscription) part(segment string) *part {
 }
 
 func parseOffset(position string) (uint64, error) {
-	offset, err := strconv.ParseUint(position, 10, 64)
+	offset, err := snodra.DecimalPosition(position)
 	if err != nil {
-		return 0, fmt.Errorf("%w: position %q is not an offset", snodra.ErrInvalid, position)
+		return 0, err
 	}
-	return offset, nil
+	return uint64(offset), nil
 }

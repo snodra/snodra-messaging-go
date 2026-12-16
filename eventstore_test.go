@@ -40,25 +40,6 @@ func TestProtocolNames(t *testing.T) {
 	}
 }
 
-func TestMemoryCompareOrdersPositions(t *testing.T) {
-	store := NewMemoryEventStore()
-	for _, test := range []struct {
-		a, b string
-		want int
-	}{
-		{"2", "10", -1},
-		{"10", "2", 1},
-		{"5", "5", 0},
-		{"x", "10", 1},
-		{"10", "x", -1},
-		{"007", "7", -1},
-	} {
-		if got := store.Compare("0", test.a, test.b); got != test.want {
-			t.Errorf("Compare(%q, %q) = %d, want %d", test.a, test.b, got, test.want)
-		}
-	}
-}
-
 func TestMemoryEventStoreNameAndCapabilities(t *testing.T) {
 	store := NewMemoryEventStore()
 	if got := store.Name(); got != "memory" {
@@ -270,8 +251,8 @@ func TestMemoryMisuseIsAnError(t *testing.T) {
 			t.Errorf("redeliver %s %s: %v", segment, position, err)
 		}
 	}
-	if got := store.Compare("0", "x", "10"); got <= 0 {
-		t.Fatalf("Compare(x, 10) = %d, want greater", got)
+	if _, err := store.Compare("0", "x", "10"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Compare(x, 10): %v, want ErrInvalid", err)
 	}
 	admin, err := store.Admin(spec)
 	if err != nil {
@@ -410,7 +391,7 @@ func TestMemoryReplay(t *testing.T) {
 		if replay.From != "3" || replay.Until != "3" {
 			t.Fatalf("latest: %+v", replay)
 		}
-		if store.Compare(segment, replay.From, replay.Until) < 0 {
+		if order, _ := store.Compare(segment, replay.From, replay.Until); order < 0 {
 			t.Fatalf("latest replays nothing: %+v", replay)
 		}
 	}

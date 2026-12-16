@@ -1,9 +1,6 @@
 package rabbitmq
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 // hashSeed is the seed of the stream clients' hash routing: murmur3 x86_32 with seed 104729.
 const hashSeed uint32 = 104729
@@ -81,28 +78,3 @@ func segmentOf(source, stream string) string {
 
 // singleSegment is the segment of a source that is one plain stream (a dead-letter stream).
 const singleSegment = "0"
-
-// comparePositions orders two offsets: decimal offsets by value; any text that is not an offset
-// comes after every offset, by its bytes among themselves. Compare has no error to report for a
-// position that is not an offset.
-func comparePositions(a, b string) int {
-	x, xErr := strconv.ParseInt(a, 10, 64)
-	y, yErr := strconv.ParseInt(b, 10, 64)
-	switch {
-	case xErr == nil && yErr == nil:
-		switch {
-		case x < y:
-			return -1
-		case x > y:
-			return 1
-		default:
-			return 0
-		}
-	case xErr == nil:
-		return -1
-	case yErr == nil:
-		return 1
-	default:
-		return strings.Compare(a, b)
-	}
-}

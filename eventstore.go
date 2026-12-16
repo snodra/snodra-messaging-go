@@ -309,8 +309,10 @@ type EventStore interface {
 	// CapabilityReplay.
 	Admin(spec SubscriptionSpec) (SubscriptionAdmin, error)
 	// Compare orders two positions a and b of segment: a negative number when a comes first,
-	// zero when they are equal, and a positive number when b comes first.
-	Compare(segment, a, b string) int
+	// zero when they are equal, and a positive number when b comes first. A position the store
+	// cannot read is an error wrapping ErrInvalid, never ordered by a fallback; the core takes it
+	// as "order unknown".
+	Compare(segment, a, b string) (int, error)
 }
 
 // Supports reports whether store declares capability.

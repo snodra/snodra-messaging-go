@@ -166,7 +166,11 @@ func (a *App) closePassedReplayRanges(ctx context.Context, p *processor, now tim
 			}
 			break
 		}
-		if progress == "" || a.cfg.eventStore.Compare(replay.Segment, progress, replay.Until) < 0 {
+		// A range the event store cannot place is not treated as passed.
+		if progress == "" {
+			continue
+		}
+		if order, err := a.cfg.eventStore.Compare(replay.Segment, progress, replay.Until); err != nil || order < 0 {
 			continue
 		}
 		removed, err := a.cfg.store.Control().RemoveRange(ctx, p.name, replay, now)

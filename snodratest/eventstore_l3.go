@@ -99,11 +99,22 @@ func waitMembers(tb testing.TB, admin snodra.SubscriptionAdmin, want int, reader
 	}
 }
 
+// mustCompare is events' order of a and b; an error fails the check: every position the kit
+// orders is one the store handed out.
+func mustCompare(tb testing.TB, events snodra.EventStore, segment, a, b string) int {
+	tb.Helper()
+	order, err := events.Compare(segment, a, b)
+	if err != nil {
+		tb.Fatalf("compare %q and %q of segment %s: %v", a, b, segment, err)
+	}
+	return order
+}
+
 // inRange reports whether position is inside replay's [from, until) by events' order.
-func inRange(events snodra.EventStore, replay snodra.ReplayRange, position string) bool {
+func inRange(tb testing.TB, events snodra.EventStore, replay snodra.ReplayRange, position string) bool {
 	return replay.Until != "" &&
-		events.Compare(replay.Segment, replay.From, position) <= 0 &&
-		events.Compare(replay.Segment, position, replay.Until) < 0
+		mustCompare(tb, events, replay.Segment, replay.From, position) <= 0 &&
+		mustCompare(tb, events, replay.Segment, position, replay.Until) < 0
 }
 
 // L3 cap: replay_from_earliest_redelivers_history. While an instance reads the subscription its
@@ -141,7 +152,7 @@ func ReplayFromEarliestRedeliversHistory(tb testing.TB, kit *EventStoreKit) {
 		found := false
 		for _, replay := range earliest {
 			if replay.Segment == delivery.Segment && replay.Source == kit.Source &&
-				inRange(events, replay, delivery.Position) {
+				inRange(tb, events, replay, delivery.Position) {
 				found = true
 				break
 			}
@@ -163,7 +174,7 @@ func ReplayFromEarliestRedeliversHistory(tb testing.TB, kit *EventStoreKit) {
 		}
 	}
 	for _, replay := range latest {
-		if replay.Until != "" && events.Compare(replay.Segment, replay.From, replay.Until) < 0 {
+		if replay.Until != "" && mustCompare(tb, events, replay.Segment, replay.From, replay.Until) < 0 {
 			tb.Fatalf("latest replays nothing: %v", latest)
 		}
 	}
@@ -171,7 +182,7 @@ func ReplayFromEarliestRedeliversHistory(tb testing.TB, kit *EventStoreKit) {
 	at := adminPlan(tb, admin, snodra.ResetTimestamp{TimestampMs: oldest.TimestampMs})
 	found := false
 	for _, replay := range at {
-		if replay.Segment == oldest.Segment && events.Compare(replay.Segment, oldest.Position, replay.From) >= 0 {
+		if replay.Segment == oldest.Segment && mustCompare(tb, events, replay.Segment, oldest.Position, replay.From) >= 0 {
 			found = true
 		}
 	}
@@ -189,7 +200,7 @@ func ReplayFromEarliestRedeliversHistory(tb testing.TB, kit *EventStoreKit) {
 		found = false
 		for _, replay := range past {
 			if replay.Segment == delivery.Segment &&
-				events.Compare(replay.Segment, delivery.Position, replay.From) < 0 {
+				mustCompare(tb, events, replay.Segment, delivery.Position, replay.From) < 0 {
 				found = true
 			}
 		}

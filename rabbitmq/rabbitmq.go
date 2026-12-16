@@ -551,9 +551,11 @@ func (s *EventStore) Admin(spec snodra.SubscriptionSpec) (snodra.SubscriptionAdm
 	return &admin{store: s, spec: spec}, nil
 }
 
-// Compare orders two offsets: decimal offsets by value; text that is not an offset comes after
-// every offset, by its bytes among themselves.
-func (s *EventStore) Compare(segment, a, b string) int { return comparePositions(a, b) }
+// Compare orders two offsets by value; a position that is not a canonical offset (0 to 2^63-1,
+// no sign, no leading zero) is snodra.ErrInvalid.
+func (s *EventStore) Compare(segment, a, b string) (int, error) {
+	return snodra.CompareDecimalPositions(a, b)
+}
 
 // Close releases the publisher's connections. It does not close the subscriptions: the caller
 // closes each. Close is idempotent.

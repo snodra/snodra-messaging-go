@@ -277,8 +277,14 @@ func (c *controlPlane) runReset(ctx context.Context, req *hubpb.ControlRequest, 
 		return c.resetStoreRefusal(req, err, changed)
 	}
 	open := state.Replay
+	// Every position the ranges are ordered by must be one the event store reads: one it cannot
+	// is refused before anything changes, never ordered by a fallback.
+	if err := checkComparable(a.cfg.eventStore, plan, open); err != nil {
+		return c.resetStoreRefusal(req, err, changed)
+	}
 	compare := func(segment, left, right string) int {
-		return a.cfg.eventStore.Compare(segment, left, right)
+		order, _ := a.cfg.eventStore.Compare(segment, left, right)
+		return order
 	}
 	ranges := replayingRanges(plan, target, open, compare)
 	resetContext := ResetContext{
@@ -699,4 +705,33 @@ func wireRanges(ranges []ReplayRange) []*hubpb.ReplayRange {
 		out = append(out, &hubpb.ReplayRange{Segment: replay.Segment, From: replay.From, Until: replay.Until})
 	}
 	return out
+}
+
+// checkComparable is an error wrapping ErrInvalid when a position of the plan or of a still-open
+// range of the same source is one the event store cannot order.
+func checkComparable(store EventStore, plan, open []ReplayRange) error {
+	check := func(segment string, positions ...string) error {
+		for _, position := range positions {
+			if position == "" {
+				continue
+			}
+			if _, err := store.Compare(segment, position, position); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, move := range plan {
+		if err := check(move.Segment, move.From, move.Until); err != nil {
+			return err
+		}
+		for _, still := range open {
+			if still.Source == move.Source && still.Segment == move.Segment {
+				if err := check(still.Segment, still.From, still.Until); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

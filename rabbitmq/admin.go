@@ -195,9 +195,9 @@ func (a *admin) Plan(ctx context.Context, target snodra.ResetTarget) ([]snodra.R
 			if found == nil {
 				return nil, fmt.Errorf("%w: the source %s has no segment %s", snodra.ErrInvalid, a.spec.Source, requested.Segment)
 			}
-			from, err := strconv.ParseUint(requested.Position, 10, 64)
+			from, err := parseOffset(requested.Position)
 			if err != nil {
-				return nil, fmt.Errorf("%w: position %q is not an offset", snodra.ErrInvalid, requested.Position)
+				return nil, err
 			}
 			if from > found.head {
 				return nil, fmt.Errorf("%w: position %d is past the head (%d) of segment %s", snodra.ErrInvalid, from, found.head, requested.Segment)
@@ -246,9 +246,9 @@ func (a *admin) Apply(ctx context.Context, ranges []snodra.ReplayRange) error {
 		if found == nil {
 			return fmt.Errorf("%w: the source %s has no segment %s", snodra.ErrInvalid, a.spec.Source, requested.Segment)
 		}
-		from, err := strconv.ParseUint(requested.From, 10, 64)
+		from, err := parseOffset(requested.From)
 		if err != nil {
-			return fmt.Errorf("%w: position %q is not an offset", snodra.ErrInvalid, requested.From)
+			return err
 		}
 		if from > found.head {
 			return fmt.Errorf("%w: position %d is past the head (%d) of segment %s", snodra.ErrInvalid, from, found.head, requested.Segment)

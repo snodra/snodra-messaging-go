@@ -1,7 +1,10 @@
 package rabbitmq
 
 import (
+	"errors"
 	"testing"
+
+	snodra "github.com/snodra/snodra-messaging-go"
 )
 
 // The stream clients' hash routing is murmur3 x86_32 of the routing key with seed 104729, taken
@@ -61,7 +64,10 @@ func TestSegmentsArePartitionSuffixes(t *testing.T) {
 	}
 }
 
-func TestPositionsAreOffsets(t *testing.T) {
+// SG-38, B15: a position is a canonical decimal offset from 0 to 2^63-1; Compare, ack, redeliver
+// and a reset target refuse anything else as invalid.
+func TestPositionsAreCanonicalOffsets(t *testing.T) {
+	store := &EventStore{}
 	for _, pinned := range []struct {
 		a, b string
 		want int
@@ -70,13 +76,19 @@ func TestPositionsAreOffsets(t *testing.T) {
 		{"2", "10", -1},
 		{"10", "2", 1},
 		{"7", "7", 0},
-		{"", "0", 1},
-		{"x", "0", 1},
-		{"x", "y", -1},
+		{"0", "9223372036854775807", -1},
 	} {
-		got := comparePositions(pinned.a, pinned.b)
-		if (got < 0) != (pinned.want < 0) || (got > 0) != (pinned.want > 0) {
-			t.Fatalf("comparePositions(%q, %q): got %d, want sign %d", pinned.a, pinned.b, got, pinned.want)
+		got, err := store.Compare("0", pinned.a, pinned.b)
+		if err != nil || (got < 0) != (pinned.want < 0) || (got > 0) != (pinned.want > 0) {
+			t.Fatalf("Compare(%q, %q): got %d, %v, want sign %d", pinned.a, pinned.b, got, err, pinned.want)
+		}
+	}
+	for _, bad := range []string{"", "x", "007", "+5", "-1", "9223372036854775808", "18446744073709551615"} {
+		if _, err := store.Compare("0", bad, "0"); !errors.Is(err, snodra.ErrInvalid) {
+			t.Fatalf("Compare(%q): %v", bad, err)
+		}
+		if _, err := parseOffset(bad); !errors.Is(err, snodra.ErrInvalid) {
+			t.Fatalf("parseOffset(%q): %v", bad, err)
 		}
 	}
 }

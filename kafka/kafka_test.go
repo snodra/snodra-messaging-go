@@ -18,7 +18,6 @@ func TestTheCommittedOffsetIsTheNextOne(t *testing.T) {
 		{"0", 1},
 		{"1", 2},
 		{"41", 42},
-		{"007", 8},
 	}
 	for _, c := range cases {
 		got, err := committedOffset(c.position)
@@ -32,7 +31,7 @@ func TestTheCommittedOffsetIsTheNextOne(t *testing.T) {
 }
 
 func TestBadPositionsAreInvalid(t *testing.T) {
-	for _, position := range []string{"", "-1", "1.5", "x", "9223372036854775808"} {
+	for _, position := range []string{"", "-1", "1.5", "x", "9223372036854775808", "007", "+5", "01"} {
 		if _, err := committedOffset(position); !errors.Is(err, snodra.ErrInvalid) {
 			t.Fatalf("position %q: %v, want ErrInvalid", position, err)
 		}
@@ -64,7 +63,9 @@ func TestSegmentsArePartitionNumbers(t *testing.T) {
 	}
 }
 
-func TestCompareOrdersOffsetsByValueAndTextAfterThem(t *testing.T) {
+// SG-38, B15: Compare orders canonical offsets by value and refuses anything else as invalid.
+func TestCompareRefusesAPositionThatIsNotAnOffset(t *testing.T) {
+	store := &EventStore{}
 	cases := []struct {
 		a, b string
 		want int
@@ -72,15 +73,16 @@ func TestCompareOrdersOffsetsByValueAndTextAfterThem(t *testing.T) {
 		{"9", "10", -1},
 		{"10", "9", 1},
 		{"7", "7", 0},
-		{"07", "7", 0},
-		{"7", "x", -1},
-		{"x", "7", 1},
-		{"a", "b", -1},
 	}
 	for _, c := range cases {
-		got := comparePositions(c.a, c.b)
-		if sign(got) != c.want {
-			t.Fatalf("compare(%q, %q) = %d, want sign %d", c.a, c.b, got, c.want)
+		got, err := store.Compare("0", c.a, c.b)
+		if err != nil || sign(got) != c.want {
+			t.Fatalf("compare(%q, %q) = %d, %v, want sign %d", c.a, c.b, got, err, c.want)
+		}
+	}
+	for _, pair := range [][2]string{{"07", "7"}, {"7", "x"}, {"x", "7"}, {"+7", "7"}} {
+		if _, err := store.Compare("0", pair[0], pair[1]); !errors.Is(err, snodra.ErrInvalid) {
+			t.Fatalf("compare(%q, %q): %v, want ErrInvalid", pair[0], pair[1], err)
 		}
 	}
 }

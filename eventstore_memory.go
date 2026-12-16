@@ -213,9 +213,11 @@ func (s *MemoryEventStore) Admin(spec SubscriptionSpec) (SubscriptionAdmin, erro
 	return &memoryAdmin{store: s, spec: spec}, nil
 }
 
-// Compare orders two positions of one segment. Positions are decimal indexes; anything else is
-// ordered as a segment name would be, so Compare is total and never panics.
-func (s *MemoryEventStore) Compare(segment, a, b string) int { return SegmentOrder(a, b) }
+// Compare orders two positions of one segment by value. A position that is not a canonical
+// decimal index is ErrInvalid ([DecimalPosition]).
+func (s *MemoryEventStore) Compare(segment, a, b string) (int, error) {
+	return CompareDecimalPositions(a, b)
+}
 
 // Events returns every event of source so far, as a subscription would deliver it, in append
 // order: what a test reads back. It is empty for a source nothing was published to. It is not
