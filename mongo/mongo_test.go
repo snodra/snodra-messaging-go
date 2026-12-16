@@ -881,3 +881,31 @@ func TestTheRetentionsFollowTheSharedDurationRules(t *testing.T) {
 		t.Fatalf("got %v, want both forms named", err)
 	}
 }
+
+// SNODRA_STORE_MONGO_DATABASE is optional when the URI names a database; set, it wins; with
+// neither naming one, New fails naming both settings.
+func TestTheDatabaseComesFromTheVariableOrTheURI(t *testing.T) {
+	for _, c := range []struct{ uri, database, want string }{
+		{"mongodb://127.0.0.1:1/orders?directConnection=true", "", "orders"},
+		{"mongodb://127.0.0.1:1/orders?directConnection=true", "billing", "billing"},
+		{"mongodb://127.0.0.1:1/?directConnection=true", "billing", "billing"},
+	} {
+		t.Setenv("SNODRA_STORE_MONGO_URI", c.uri)
+		t.Setenv("SNODRA_STORE_MONGO_DATABASE", c.database)
+		store, err := New(FromEnv())
+		if err != nil {
+			t.Fatalf("%s %q: %v", c.uri, c.database, err)
+		}
+		if got := store.db.Name(); got != c.want {
+			t.Fatalf("%s %q: database %q, want %q", c.uri, c.database, got, c.want)
+		}
+		_ = store.Close(context.Background())
+	}
+	t.Setenv("SNODRA_STORE_MONGO_URI", "mongodb://127.0.0.1:1/?directConnection=true")
+	t.Setenv("SNODRA_STORE_MONGO_DATABASE", " ")
+	_, err := New(FromEnv())
+	if !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "SNODRA_STORE_MONGO_DATABASE") ||
+		!strings.Contains(err.Error(), "SNODRA_STORE_MONGO_URI") {
+		t.Fatalf("got %v, want a refusal naming both settings", err)
+	}
+}

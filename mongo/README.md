@@ -54,7 +54,8 @@ return app.Run(ctx) // Start creates the indexes, or checks them with SNODRA_STO
 
 ### Settings
 
-`mongo.FromEnv()` reads `SNODRA_STORE_MONGO_URI` and `SNODRA_STORE_MONGO_DATABASE` (both required) and the retentions,
+`mongo.FromEnv()` reads `SNODRA_STORE_MONGO_URI` (required), `SNODRA_STORE_MONGO_DATABASE` (optional when the URI names a
+database; set, it wins) and the retentions,
 each positive: `SNODRA_OUTBOX_RETENTION_MS` (7 days), `SNODRA_IDEMPOTENCY_RETENTION_MS` (30 days),
 `SNODRA_EXTERNAL_CALLS_RETENTION_MS` (30 days), `SNODRA_SAGAS_ENDED_RETENTION_MS` (30 days),
 `SNODRA_SAGAS_DISPATCH_RETENTION_MS` (7 days), `SNODRA_SAGAS_FAILED_RETENTION_MS` (30 days) and

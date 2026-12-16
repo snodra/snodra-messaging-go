@@ -52,6 +52,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/connstring"
 
 	snodra "github.com/snodra/snodra-messaging-go"
 	"github.com/snodra/snodra-messaging-go/env"
@@ -81,14 +82,14 @@ const (
 )
 
 // Config is how the store reaches its database and how long it keeps what the retentions let go.
-// URI and Database are required; a client the service already owns is passed to
+// URI is required, and Database unless the URI names one; a client the service already owns is passed to
 // [NewWithClient] instead.
 type Config struct {
 	// URI is the MongoDB connection string (mongodb://... or mongodb+srv://...). It is required
 	// for [New]; [NewWithClient] ignores it.
 	URI string
-	// Database is the service's own database, which holds the shared collections. It is
-	// required.
+	// Database is the service's own database, which holds the shared collections. Empty, [New]
+	// takes the database URI names; with neither, New fails. [NewWithClient] takes its own.
 	Database string
 	// OutboxRetention keeps sent outbox entries this long (default 7 days).
 	OutboxRetention time.Duration
@@ -113,7 +114,8 @@ type Config struct {
 
 // FromEnv returns a Config from the shared variables
 // (https://snodra.damoreira.com/docs/library-authors/configuration/#sql-and-mongodb-add-ons):
-// SNODRA_STORE_MONGO_URI and SNODRA_STORE_MONGO_DATABASE, both required, and the retentions, each
+// SNODRA_STORE_MONGO_URI (required) and SNODRA_STORE_MONGO_DATABASE (optional when the URI names a
+// database; set, it wins over the URI's), and the retentions, each
 // positive and each also in its unit form (SNODRA_OUTBOX_RETENTION=7d), never both:
 // SNODRA_OUTBOX_RETENTION_MS (OutboxRetention), SNODRA_IDEMPOTENCY_RETENTION_MS
 // (IdempotencyRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS (ExternalCallsRetention),
@@ -229,7 +231,8 @@ var (
 	_ snodra.StoreLifecycle = (*Store)(nil)
 )
 
-// New creates the store over config.URI and config.Database, with a client it owns and
+// New creates the store over config.URI and config.Database (the database the URI names when
+// Database is empty; Database wins when both name one), with a client it owns and
 // [Store.Close] disconnects. It does not reach the server: [Store.InitSchema] or the first
 // operation connects, and a bad URI or a missing database fails here with snodra.ErrInvalid.
 func New(config Config) (*Store, error) {
@@ -242,7 +245,15 @@ func New(config Config) (*Store, error) {
 	}
 	database := strings.TrimSpace(config.Database)
 	if database == "" {
-		return nil, invalidf("needs a database (Config.Database, SNODRA_STORE_MONGO_DATABASE)")
+		// The database the connection string names, as Spring's spring.mongodb.uri gives it.
+		parsed, err := connstring.Parse(uri)
+		if err != nil {
+			return nil, invalidf("cannot read the connection string: %v", err)
+		}
+		database = parsed.Database
+	}
+	if database == "" {
+		return nil, invalidf("needs a database: set Config.Database (SNODRA_STORE_MONGO_DATABASE) or name one in the connection string (Config.URI, SNODRA_STORE_MONGO_URI)")
 	}
 	settings, err := settingsOf(config, database)
 	if err != nil {
