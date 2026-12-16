@@ -176,3 +176,24 @@ func TestNoRetryAfterTheLastAttemptOrWithNoRetry(t *testing.T) {
 	s.Nothing(t, 200*ms, "request")
 	is(t, aliveFrame(s.Recv(t)), true) // the stream is alive: no retry was written to it
 }
+
+// The budget without a caller timeout reads the first live hub's ack, never the ack of the hub a
+// keyed request goes to (the hubs of a deployment are configured alike).
+func TestTheRetryBudgetReadsTheFirstLiveHubsAck(t *testing.T) {
+	a, b := fakehub.Start(t), fakehub.Start(t)
+	app := startApp(t, HubAddress(a.Addr(), b.Addr()))
+	sa := a.Next(t)
+	sa.RecvRegister(t)
+	sa.Recv(t)
+	ackA := fastAck("hub-1")
+	ackA.DefaultTimeoutMs = 1000
+	sa.Ack(t, ackA)
+	sb := b.Next(t)
+	sb.RecvRegister(t)
+	sb.Recv(t)
+	ackB := fastAck("hub-2")
+	ackB.DefaultTimeoutMs = 9000
+	sb.Ack(t, ackB)
+	hubIDsAre(t, app, "hub-1", "hub-2")
+	is(t, retryBudget(app.firstAck(), "x.Y", 0), time.Second)
+}

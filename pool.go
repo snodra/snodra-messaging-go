@@ -273,13 +273,11 @@ func (p *pool) pick(key string) (*hubConn, error) {
 	return ranked[0], nil
 }
 
-// ackFor is the RegisterAck of the hub a request with key would go to first now, without
-// taking a round-robin turn; nil when no hub is acknowledged.
-func (p *pool) ackFor(key string) *hubpb.RegisterAck {
-	for _, c := range p.order(key, false) {
-		if ack := c.ack(); ack != nil {
-			return ack
-		}
+// firstAck is the RegisterAck of the first live hub, in the order of the connections (the hubs
+// of a deployment are configured alike); nil when no hub is acknowledged.
+func (p *pool) firstAck() *hubpb.RegisterAck {
+	if live := p.live(); len(live) > 0 {
+		return live[0].ack
 	}
 	return nil
 }

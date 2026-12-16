@@ -285,7 +285,7 @@ func preparePayload(ctx context.Context, app *App, typ string, kind hubpb.Reques
 	}
 	out := &outgoing{typ: typ, tmpl: tmpl, policy: policy, chosen: chosen}
 	if policy.MaxAttempts > 1 {
-		out.budget = retryBudget(app.ackFor(tmpl.GetRoutingKey()), typ, chosen)
+		out.budget = retryBudget(app.firstAck(), typ, chosen)
 	}
 	return out, nil
 }
@@ -806,13 +806,13 @@ func answered(typ string, ans answer) ([]byte, error) {
 	return ans.payload, nil
 }
 
-// ackFor is the RegisterAck of the hub a request with key would go to now; nil when none.
-func (a *App) ackFor(key string) *hubpb.RegisterAck {
+// firstAck is the RegisterAck of the first live hub; nil when none.
+func (a *App) firstAck() *hubpb.RegisterAck {
 	a.mu.Lock()
 	p := a.pool
 	a.mu.Unlock()
 	if p == nil {
 		return nil
 	}
-	return p.ackFor(key)
+	return p.firstAck()
 }

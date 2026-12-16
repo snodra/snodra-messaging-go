@@ -92,7 +92,8 @@ func retryable(kind hubpb.RequestKind, err error) bool {
 }
 
 // retryBudget is the time every attempt of a call shares: the caller's chosen timeout; else the
-// hub's per-type override, else its default request timeout (from ack); else 5 s.
+// hub's per-type override, else its default request timeout (from ack, the first live hub's);
+// else 5 s.
 func retryBudget(ack *hubpb.RegisterAck, typ string, chosen time.Duration) time.Duration {
 	if chosen > 0 {
 		return chosen
