@@ -199,3 +199,33 @@ func TestATimestampWithACommaIsRefused(t *testing.T) {
 		}
 	}
 }
+
+type codecListed struct {
+	Items []string          `json:"items"`
+	Tags  map[string]string `json:"tags"`
+	Any   any               `json:"any"`
+}
+
+func (codecListed) MessageType() string { return "codec.Listed" }
+
+// The codec and the generated schema agree: a slice, map or interface field without omitempty
+// is required (the schema lists it), so a missing one is a failure; null still reads as empty,
+// as encoding/json writes a nil slice or map.
+func TestASliceOrMapFieldIsRequiredAsTheSchemaSays(t *testing.T) {
+	var m codecListed
+	if err := JSON.Unmarshal([]byte(`{"items":null,"tags":null,"any":null}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{`{"tags":{},"any":1}`, `{"items":[],"any":1}`, `{"items":[],"tags":{}}`} {
+		if err := JSON.Unmarshal([]byte(payload), &m); err == nil {
+			t.Errorf("%s accepted", payload)
+		}
+	}
+	doc, err := payloadDocument[codecListed]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(doc.schema), `"required":["any","items","tags"]`) {
+		t.Fatalf("schema: %s", doc.schema)
+	}
+}

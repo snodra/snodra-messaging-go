@@ -21,7 +21,9 @@ import (
 //     field only a string, a boolean only true or false;
 //   - a required field (not a pointer, not omitempty or omitzero) that is missing or null, and a
 //     whole payload that is null, are decoding failures; an optional field (a pointer,
-//     omitempty, omitzero) given null reads as absent, as a missing one does;
+//     omitempty, omitzero) given null reads as absent, as a missing one does. Required is what the
+//     generated schema says: a slice, map or interface field without omitempty is required too,
+//     and its null reads as empty (encoding/json writes a nil one as null);
 //   - a field the type does not declare is ignored, also one that differs from a declared name in
 //     letter case only (encoding/json alone would take it);
 //   - a timestamp (time.Time) is RFC 3339 with a zone or an offset and at most 9 fraction digits
@@ -250,7 +252,7 @@ func (w *tableWalker) object(value any, t reflect.Type, path string) (any, error
 	for _, f := range structFields(t) {
 		v, present := object[f.name]
 		if !present {
-			if !f.optional && !f.viaPointer && f.typ.Kind() != reflect.Pointer && !nilable(f.typ) {
+			if !f.optional && !f.viaPointer && f.typ.Kind() != reflect.Pointer {
 				return nil, w.fail(joinPath(path, f.name), "is missing")
 			}
 			continue
