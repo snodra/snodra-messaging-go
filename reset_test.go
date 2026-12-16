@@ -1025,6 +1025,7 @@ func TestAnotherInstancesResetNeverHoldsTheControlBehindAHandler(t *testing.T) {
 	timings := controlTimings()
 	timings.prepareBound, timings.prepareCancelAfter = 300*time.Millisecond, 150*time.Millisecond
 	var calls atomic.Int64
+	counted := &countingControl{ProcessorControlStore: store.Control()}
 	_, s := l3Serving(t, hub, func(app *App) {
 		if err := EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
 			if calls.Add(1) == 1 {
@@ -1036,14 +1037,19 @@ func TestAnotherInstancesResetNeverHoldsTheControlBehindAHandler(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-	}, WithStore(store), WithEventStore(events), withTimings(timings))
+	}, WithStore(&countingStore{MemoryMessageStore: store, control: counted}), WithEventStore(events), withTimings(timings))
 	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
 	<-entered
 	now := time.Now()
 	if outcome, err := store.Control().Lock(context.Background(), DefaultProcessor, "other-op", now.Add(time.Minute), now); err != nil || !outcome.Taken {
 		t.Fatalf("another instance's lock: %+v %v", outcome, err)
 	}
-	time.Sleep(50 * time.Millisecond) // a poll sees the lock
+	// The poll that finds the lock stops the consumer within the bound and goes on: polls keep
+	// coming (every 5 ms) while the handler still runs, each after at most one bound (300 ms).
+	before := counted.gets.Load()
+	stopped := time.Now()
+	waitUntil(t, "polls after the stop's bound", func() bool { return counted.gets.Load() >= before+3 })
+	within(t, time.Since(stopped), 0, 3*300*time.Millisecond+time.Second)
 	started := time.Now()
 	okReply(t, sendControl(t, s, pauseControl("pause-1", DefaultProcessor)), "a pause while another reset holds the lock")
 	within(t, time.Since(started), 0, 2*time.Second)
@@ -2022,3 +2028,24 @@ func TestAResetHandlerOfDefaultStartsBesideASaga(t *testing.T) {
 func TestAnOutlivedExecuteNamesItsLimitInTheSharedForm(t *testing.T) {
 	is(t, executeOutlived(2*time.Minute), "lease lost: the reset ran longer than 2m")
 }
+
+// countingControl counts the control reads of processors (the polls).
+type countingControl struct {
+	ProcessorControlStore
+	gets atomic.Int64
+}
+
+func (c *countingControl) Get(ctx context.Context, processor string) (ProcessorControlState, error) {
+	if processor != startupProbe {
+		c.gets.Add(1)
+	}
+	return c.ProcessorControlStore.Get(ctx, processor)
+}
+
+// countingStore is a memory store whose control port counts its reads.
+type countingStore struct {
+	*MemoryMessageStore
+	control *countingControl
+}
+
+func (s *countingStore) Control() ProcessorControlStore { return s.control }
