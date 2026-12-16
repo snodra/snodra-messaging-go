@@ -98,7 +98,7 @@ func (VersionedAnswer) JSONSchema() []byte {
 
 // Sleep sleeps Ms milliseconds, then answers (command).
 type Sleep struct {
-	Ms int64 `json:"ms"`
+	Ms int64 `json:"ms,omitempty"`
 }
 
 // MessageType is the contract's type name.
@@ -114,7 +114,7 @@ func (Sleep) ResponseJSONSchema() []byte {
 
 // SleepQuery is Sleep as a query.
 type SleepQuery struct {
-	Ms int64 `json:"ms"`
+	Ms int64 `json:"ms,omitempty"`
 }
 
 // MessageType is the contract's type name.
@@ -130,7 +130,7 @@ func (SleepQuery) ResponseJSONSchema() []byte {
 
 // Fail fails as a handler raising an application error.
 type Fail struct {
-	Message string          `json:"message"`
+	Message string          `json:"message,omitempty"`
 	Details json.RawMessage `json:"details,omitempty"`
 }
 
@@ -224,7 +224,7 @@ func (View) ResponseJSONSchema() []byte {
 
 // Relay sends Payload on to the runner's Probe (Target "probe") or Missing ("missing").
 type Relay struct {
-	Target  string          `json:"target"`
+	Target  string          `json:"target,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -305,8 +305,8 @@ func (SharedQuery) ResponseJSONSchema() []byte {
 
 // Stream is the contract's streaming query: Count items {n: 1..Count}, each after DelayMs.
 type Stream struct {
-	Count   int64 `json:"count"`
-	DelayMs int64 `json:"delayMs"`
+	Count   int64 `json:"count,omitempty"`
+	DelayMs int64 `json:"delayMs,omitempty"`
 }
 
 // MessageType is the contract's type name.

@@ -138,7 +138,7 @@ func TestTheServiceAnswersAsTheContractSays(t *testing.T) {
 			t.Fatalf("%s: %s", typ, got.GetPayload())
 		}
 	}
-	if r := call(t, s, cmd, "conformance.Done", `null`, nil); string(r.GetPayload()) != "{}" {
+	if r := call(t, s, cmd, "conformance.Done", `{}`, nil); string(r.GetPayload()) != "{}" {
 		t.Fatalf("Done %v", r)
 	}
 	for _, typ := range []string{"conformance.Sleep", "conformance.SleepQuery"} {
@@ -535,7 +535,7 @@ func TestStreamGoesThroughTheLibrarysStream(t *testing.T) {
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "r-stream-2", Kind: cmd, Type: "conformance.Send",
 		Payload: []byte(`{"op":"stream","target":"stream","payload":{"count":4},"read":1}`)}))
 	req, _ = nextFrame(t, s)
-	if req.GetType() != "conformance.Stream" || req.GetInitialCredit() != 64 || string(req.GetPayload()) != `{"count":4,"delayMs":0}` {
+	if req.GetType() != "conformance.Stream" || req.GetInitialCredit() != 64 || string(req.GetPayload()) != `{"count":4}` {
 		t.Fatalf("the library sent %v", req)
 	}
 	s.Send(t, part(req.GetId(), 1))
