@@ -84,8 +84,8 @@ func (h *resetHandler) call(ctx context.Context, reset ResetContext) (err error)
 	return h.invoke(ctx, reset)
 }
 
-// checkResetStartup refuses a reset handler whose processor has no event handler: no reset of it
-// could ever run.
+// checkResetStartup refuses a reset handler whose processor runs nothing (no event handler and,
+// for default, no saga): no reset of it could ever run.
 func (a *App) checkResetStartup() error {
 	names := make([]string, 0, len(a.resetHandlers))
 	for name := range a.resetHandlers {
@@ -93,8 +93,8 @@ func (a *App) checkResetStartup() error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if len(a.eventHandlers[name]) == 0 {
-			return fmt.Errorf("snodra: the reset handler for processor %s needs an event handler in that processor", name)
+		if len(a.eventHandlers[name]) == 0 && (name != DefaultProcessor || len(a.sagaTypes) == 0) {
+			return fmt.Errorf("snodra: the reset handler for processor %s needs an event handler in that processor (or, for default, a saga)", name)
 		}
 	}
 	return nil

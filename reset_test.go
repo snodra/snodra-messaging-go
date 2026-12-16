@@ -1894,3 +1894,21 @@ func TestAPrepareBetweenTheGuardAndTheHeldReadSurvives(t *testing.T) {
 		t.Fatalf("the paired read after the prepare: %+v at %d, stale count %d", held, at, readAt)
 	}
 }
+
+// B12: a reset handler of default runs beside a saga, even with no event handler in default.
+func TestAResetHandlerOfDefaultStartsBesideASaga(t *testing.T) {
+	app, _, _ := sagaTestApp(t)
+	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
+		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
+			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetHandler(app, DefaultProcessor, func(context.Context, ResetContext) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(context.Background()); err != nil {
+		t.Fatalf("a reset handler of default beside a saga: %v", err)
+	}
+	_ = app.Shutdown(context.Background())
+}
