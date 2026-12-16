@@ -70,6 +70,7 @@ import (
 	"time"
 
 	snodra "github.com/snodra/snodra-messaging-go"
+	"github.com/snodra/snodra-messaging-go/env"
 	"github.com/snodra/snodra-messaging-go/rabbitmq/internal/streamwire"
 )
 
@@ -96,6 +97,9 @@ const (
 	DefaultOffsetStoreInterval = 5 * time.Second
 	// DefaultManagementTimeout is the longest one management API request waits.
 	DefaultManagementTimeout = 5 * time.Second
+	// DefaultStatusRefresh is how often a subscription reads the end of each active partition,
+	// once every end is known.
+	DefaultStatusRefresh = 5 * time.Second
 )
 
 // Config is how the store reaches RabbitMQ.
@@ -144,6 +148,9 @@ type Config struct {
 	ConfirmTimeout time.Duration
 	// RequestTimeout is the longest one stream request waits (default 10 s).
 	RequestTimeout time.Duration
+	// StatusRefresh is how often a subscription reads the end of each active partition, which
+	// its lag is counted against, once every end is known (default 5 s).
+	StatusRefresh time.Duration
 	// OffsetStoreMessages is how many acknowledgements a subscription stores its offset after
 	// (default 10 000).
 	OffsetStoreMessages uint64
@@ -167,7 +174,8 @@ func (c Config) Format(f fmt.State, _ rune) {
 // LogValue is what log/slog writes for the configuration: its Format text, never a password.
 func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
 
-// FromEnv returns a Config from the environment:
+// FromEnv returns a Config from the shared RabbitMQ variables
+// (https://snodra.damoreira.com/docs/library-authors/configuration/#rabbitmq-streams-add-on):
 //
 //   - SNODRA_RABBITMQ_HOSTS: Hosts, `host[:port]` entries, comma separated (default `rabbitmq`)
 //   - SNODRA_RABBITMQ_PORT: Port
@@ -179,29 +187,34 @@ func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
 //   - SNODRA_RABBITMQ_MANAGEMENT_URL, SNODRA_RABBITMQ_MANAGEMENT_USERNAME,
 //     SNODRA_RABBITMQ_MANAGEMENT_PASSWORD, SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE,
 //     SNODRA_RABBITMQ_MANAGEMENT_CA_FILE: the management API's fields
-//   - SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES: OffsetStoreMessages, at least 1;
-//     SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS: OffsetStoreInterval in milliseconds, at least 1
-//   - SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS: ConfirmTimeout in milliseconds, at least 1 (default
-//     30 s)
+//   - SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES: OffsetStoreMessages, at least 1
+//   - SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS, SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS,
+//     SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS, SNODRA_RABBITMQ_STATUS_REFRESH_MS,
+//     SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS: OffsetStoreInterval, ConfirmTimeout, RequestTimeout,
+//     StatusRefresh and ManagementTimeout, each positive (default 5 s, 30 s, 10 s, 5 s and 5 s),
+//     each also in its unit form (SNODRA_RABBITMQ_STATUS_REFRESH=5s), never both
 //
-// A flag is true, 1, yes, false, 0 or no, in any letter case. A value that does not parse makes
-// New fail with snodra.ErrInvalid, naming the variable. The other fields keep their defaults;
-// set them on the returned value.
+// A boolean is true/false, on/off, yes/no or 1/0 in any case; a blank variable is unset. A value
+// that does not parse, or a duration in both forms, makes New fail with snodra.ErrInvalid naming
+// the variable.
 func FromEnv() Config {
-	get := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
+	get := env.Lookup(os.Getenv)
+	value := func(name string) string { v, _ := env.Value(get, name); return v }
+	password, _ := env.Value(get, "SNODRA_RABBITMQ_PASSWORD")
+	managementPassword, _ := env.Value(get, "SNODRA_RABBITMQ_MANAGEMENT_PASSWORD")
 	config := Config{
-		VirtualHost:            get("SNODRA_RABBITMQ_VIRTUAL_HOST"),
-		Username:               get("SNODRA_RABBITMQ_USERNAME"),
-		Password:               os.Getenv("SNODRA_RABBITMQ_PASSWORD"),
-		PasswordFile:           get("SNODRA_RABBITMQ_PASSWORD_FILE"),
-		TLSCAFile:              get("SNODRA_RABBITMQ_TLS_CA_FILE"),
-		ManagementURL:          get("SNODRA_RABBITMQ_MANAGEMENT_URL"),
-		ManagementUsername:     get("SNODRA_RABBITMQ_MANAGEMENT_USERNAME"),
-		ManagementPassword:     os.Getenv("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD"),
-		ManagementPasswordFile: get("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE"),
-		ManagementCAFile:       get("SNODRA_RABBITMQ_MANAGEMENT_CA_FILE"),
+		VirtualHost:            value("SNODRA_RABBITMQ_VIRTUAL_HOST"),
+		Username:               value("SNODRA_RABBITMQ_USERNAME"),
+		Password:               password,
+		PasswordFile:           value("SNODRA_RABBITMQ_PASSWORD_FILE"),
+		TLSCAFile:              value("SNODRA_RABBITMQ_TLS_CA_FILE"),
+		ManagementURL:          value("SNODRA_RABBITMQ_MANAGEMENT_URL"),
+		ManagementUsername:     value("SNODRA_RABBITMQ_MANAGEMENT_USERNAME"),
+		ManagementPassword:     managementPassword,
+		ManagementPasswordFile: value("SNODRA_RABBITMQ_MANAGEMENT_PASSWORD_FILE"),
+		ManagementCAFile:       value("SNODRA_RABBITMQ_MANAGEMENT_CA_FILE"),
 	}
-	for _, host := range strings.Split(get("SNODRA_RABBITMQ_HOSTS"), ",") {
+	for _, host := range strings.Split(value("SNODRA_RABBITMQ_HOSTS"), ",") {
 		if host = strings.TrimSpace(host); host != "" {
 			config.Hosts = append(config.Hosts, host)
 		}
@@ -210,69 +223,54 @@ func FromEnv() Config {
 		config.Hosts = []string{"rabbitmq"}
 	}
 	fail := func(err error) {
-		if config.envErr == nil {
-			config.envErr = err
+		if err != nil && config.envErr == nil {
+			config.envErr = fmt.Errorf("%w: %w", snodra.ErrInvalid, err)
 		}
 	}
-	if value := get("SNODRA_RABBITMQ_PORT"); value != "" {
-		port, err := strconv.Atoi(value)
-		if err != nil || port < 1 || port > 65535 {
-			fail(fmt.Errorf("%w: SNODRA_RABBITMQ_PORT must be a port from 1 to 65535, got %q", snodra.ErrInvalid, value))
+	if port, ok, err := env.Integer(get, "SNODRA_RABBITMQ_PORT", 65535); err != nil {
+		fail(err)
+	} else if ok {
+		if port < 1 {
+			fail(errors.New("SNODRA_RABBITMQ_PORT must be a port from 1 to 65535, got 0"))
 		}
-		config.Port = port
+		config.Port = int(port)
 	}
-	if on, err := envFlag("SNODRA_RABBITMQ_TLS", get("SNODRA_RABBITMQ_TLS")); err != nil {
+	if on, _, err := env.Flag(get, "SNODRA_RABBITMQ_TLS"); err != nil {
 		fail(err)
 	} else if on {
 		config.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	if on, err := envFlag("SNODRA_RABBITMQ_LOAD_BALANCER", get("SNODRA_RABBITMQ_LOAD_BALANCER")); err != nil {
+	if on, _, err := env.Flag(get, "SNODRA_RABBITMQ_LOAD_BALANCER"); err != nil {
 		fail(err)
 	} else {
 		config.LoadBalancer = on
 	}
-	if value := get("SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES"); value != "" {
-		messages, err := strconv.ParseUint(value, 10, 64)
-		if err != nil || messages < 1 {
-			fail(fmt.Errorf("%w: SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES must be a number of at least 1, got %q", snodra.ErrInvalid, value))
+	if messages, ok, err := env.Integer(get, "SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES", math.MaxInt64); err != nil {
+		fail(err)
+	} else if ok {
+		if messages < 1 {
+			fail(errors.New("SNODRA_RABBITMQ_OFFSET_STORE_MESSAGES must be at least 1, got 0"))
 		}
-		config.OffsetStoreMessages = messages
+		config.OffsetStoreMessages = uint64(messages)
 	}
-	if value := get("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS"); value != "" {
-		interval, err := envMilliseconds("SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS", value)
-		if err != nil {
-			fail(err)
+	for _, d := range []struct {
+		name   string
+		target *time.Duration
+	}{
+		{"SNODRA_RABBITMQ_OFFSET_STORE_INTERVAL_MS", &config.OffsetStoreInterval},
+		{"SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", &config.ConfirmTimeout},
+		{"SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS", &config.RequestTimeout},
+		{"SNODRA_RABBITMQ_STATUS_REFRESH_MS", &config.StatusRefresh},
+		{"SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS", &config.ManagementTimeout},
+	} {
+		v, ok, err := env.Duration(get, d.name)
+		fail(err)
+		if ok && v <= 0 {
+			fail(fmt.Errorf("%s must be positive, got %v", d.name, v))
 		}
-		config.OffsetStoreInterval = interval
-	}
-	if value := get("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS"); value != "" {
-		timeout, err := envMilliseconds("SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS", value)
-		if err != nil {
-			fail(err)
-		}
-		config.ConfirmTimeout = timeout
+		*d.target = v
 	}
 	return config
-}
-
-// envMilliseconds reads a duration given in milliseconds, at least 1.
-func envMilliseconds(name, value string) (time.Duration, error) {
-	milliseconds, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
-		return 0, fmt.Errorf("%w: %s must be a number of milliseconds of at least 1, got %q", snodra.ErrInvalid, name, value)
-	}
-	return time.Duration(milliseconds) * time.Millisecond, nil
-}
-
-// envFlag reads a flag: true, 1 or yes, false, 0 or no, in any letter case; empty is false.
-func envFlag(name, value string) (bool, error) {
-	switch strings.ToLower(value) {
-	case "true", "1", "yes":
-		return true, nil
-	case "", "false", "0", "no":
-		return false, nil
-	}
-	return false, fmt.Errorf("%w: %s must be true or false, got %q", snodra.ErrInvalid, name, value)
 }
 
 // readSecret is file's content trimmed at both ends. A file that cannot be read or is empty is
@@ -420,6 +418,12 @@ func validateConfig(config *Config) error {
 	}
 	if config.ManagementTimeout < 0 {
 		return fmt.Errorf("%w: the RabbitMQ management timeout must be positive", snodra.ErrInvalid)
+	}
+	if config.StatusRefresh < 0 {
+		return fmt.Errorf("%w: the RabbitMQ status refresh must be positive", snodra.ErrInvalid)
+	}
+	if config.StatusRefresh == 0 {
+		config.StatusRefresh = DefaultStatusRefresh
 	}
 	if config.ManagementTimeout == 0 {
 		config.ManagementTimeout = DefaultManagementTimeout

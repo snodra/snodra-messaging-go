@@ -475,3 +475,39 @@ func TestALoadBalancerIsConnectedThroughUntilItLandsOnTheNode(t *testing.T) {
 		t.Fatalf("got %v, want ErrFailed naming the load balancer", err)
 	}
 }
+
+// The status refresh reads each active partition's end, so the lag counts events published
+// while the subscription is paused and has received nothing.
+func TestTheStatusRefreshReadsTheHeadWhilePaused(t *testing.T) {
+	broker := rabbitBroker(t)
+	source := broker.stream(t)
+	settings := broker.storeSettings()
+	settings.StatusRefresh = 200 * time.Millisecond
+	store, err := New(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	sub := subscribe(t, store, snodra.SubscriptionSpec{Name: "orders-service.refresh", Source: source})
+	defer closeSubscription(t, sub)
+	deadline := time.Now().Add(30 * time.Second)
+	for len(sub.Segments()) == 0 && time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		_, _ = sub.Next(ctx)
+		cancel()
+	}
+	sub.Pause()
+	key := "order-1"
+	for i := 0; i < 3; i++ {
+		if err := store.Publish(t.Context(), event(source, fmt.Sprintf("refresh-%d", i), &key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for time.Now().Before(deadline) {
+		if s := sub.Segments(); len(s) == 1 && s[0].Head == "3" && s[0].Lag == 3 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the head was not refreshed: %+v", sub.Segments())
+}

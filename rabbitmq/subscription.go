@@ -183,6 +183,7 @@ func newSubscription(ctx context.Context, store *EventStore, spec snodra.Subscri
 		}
 	}()
 	go s.storeLoop()
+	go s.refreshLoop()
 	joined = true
 	return s, nil
 }
@@ -237,6 +238,70 @@ func (s *subscription) storeLoop() {
 				s.storeOffset(store.part, store.offset)
 			}
 		}
+	}
+}
+
+// refreshLoop reads the end of each active partition every status refresh, so the lag counts
+// what was published since the last chunk this subscription received, also while it is paused or
+// idle. Each read is the partition's last chunk on a connection of its own to the leader, one
+// tick bounded by the request timeout; a read that fails keeps the head as it was.
+func (s *subscription) refreshLoop() {
+	ticker := time.NewTicker(s.store.config.StatusRefresh)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-ticker.C:
+		}
+		s.refreshHeads()
+	}
+}
+
+// refreshHeads is one tick of refreshLoop.
+func (s *subscription) refreshHeads() {
+	s.mu.Lock()
+	var active []*part
+	for _, p := range s.parts {
+		if p.active {
+			active = append(active, p)
+		}
+	}
+	s.mu.Unlock()
+	if len(active) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.store.config.RequestTimeout)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	seed, err := s.store.dialAny(ctx, storeConnection)
+	if err != nil {
+		return
+	}
+	leaders := make(map[*part]string, len(active))
+	for _, p := range active {
+		if address, err := leaderOf(ctx, seed, p.stream); err == nil {
+			leaders[p] = address
+		}
+	}
+	_ = seed.Close()
+	for p, address := range leaders {
+		header, ok, err := readChunk(ctx, s.store, address, p.stream, streamwire.Last())
+		if err != nil || !ok {
+			continue
+		}
+		head := header.FirstOffset + uint64(header.Records)
+		s.mu.Lock()
+		if p.active && (!p.hasHead || head > p.head) {
+			p.head, p.hasHead = head, true
+		}
+		s.mu.Unlock()
 	}
 }
 

@@ -58,7 +58,11 @@ return app.Run(ctx)
 `rabbitmq.FromEnv()` reads the `SNODRA_RABBITMQ_*` variables: the hosts (`rabbitmq` by default), port (5552, 5551 with
 TLS), virtual host (`/`), user and password (`guest`) or a password file, which wins over the password, TLS (1.2 or
 later) and its CA file (TLS needs one), a load balancer in front of the nodes, the management API's URL, login, password
-file and CA file, and the offset-store and confirm bounds. A value that does not parse makes `New` fail with
+file and CA file, the offset-store bounds and the timings every library shares: `SNODRA_RABBITMQ_CONFIRM_TIMEOUT_MS`
+(30 s), `SNODRA_RABBITMQ_REQUEST_TIMEOUT_MS` (10 s), `SNODRA_RABBITMQ_STATUS_REFRESH_MS` (5 s, how often a subscription
+reads the end of each active partition its lag is counted against) and `SNODRA_RABBITMQ_MANAGEMENT_TIMEOUT_MS` (5 s),
+each also in its unit form (`SNODRA_RABBITMQ_STATUS_REFRESH=5s`), never both. A boolean is `true`/`false`, `on`/`off`,
+`yes`/`no` or `1`/`0` in any case, and a blank variable is unset. A value that does not parse makes `New` fail with
 `snodra.ErrInvalid`, naming the variable. A printed or logged (`log/slog`) `rabbitmq.Config` hides both passwords.
 `New` does not connect: nothing connects before the first call.
 
