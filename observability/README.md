@@ -26,7 +26,7 @@ exporters.
 ## Install
 
 ```sh
-go get github.com/snodra/snodra-messaging-go/observability@v0.22.1
+go get github.com/snodra/snodra-messaging-go/observability@v0.23.0
 ```
 
 It needs Go 1.26 or later and depends on the core module of the same version and on the OpenTelemetry Go API.
