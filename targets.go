@@ -15,18 +15,12 @@ import (
 type target struct {
 	address string // host:port; for a DNS target the name and the port
 	dns     bool   // a dns:///name:port target, resolved again every dnsRefresh
-	// https is an https:// target: without a TLS configuration it is reached over TLS with the
-	// system's roots (with one, every hub is).
-	https bool
 }
 
-// String is the target as configured: host:port, https://host:port or dns:///name:port.
+// String is the target as configured: host:port or dns:///name:port.
 func (t target) String() string {
-	switch {
-	case t.dns:
+	if t.dns {
 		return dnsScheme + t.address
-	case t.https:
-		return "https://" + t.address
 	}
 	return t.address
 }
@@ -40,9 +34,9 @@ func (t target) hostPort() (host, port string) {
 const dnsScheme = "dns:///"
 
 // parseTargets reads the hub addresses ([HubAddress], SNODRA_SERVER_ADDRESS): a list of host:port (a
-// static://, http:// or https:// prefix optional, static:// also before the other two), in order,
-// repeats removed (host:port, static:// and http:// name one target; https:// another); or exactly one dns:///name:port. It fails when they name no hub, when a DNS
-// target is not alone, or when an entry lacks a host or a port.
+// static:// prefix optional), in order, repeats removed; or exactly one dns:///name:port. It fails
+// when they name no hub, when a DNS target is not alone, when an entry lacks a host or a port, and
+// for any other scheme (http://, https://, grpc://, ...): an address never turns TLS on.
 func parseTargets(addresses []string) ([]target, error) {
 	var entries []string
 	for _, a := range addresses {
@@ -66,13 +60,15 @@ func parseTargets(addresses []string) ([]target, error) {
 	var out []target
 	for _, e := range entries {
 		hostport := strings.TrimPrefix(e, "static://")
-		https := strings.HasPrefix(hostport, "https://")
-		hostport = strings.TrimPrefix(strings.TrimPrefix(hostport, "https://"), "http://")
+		if strings.Contains(hostport, "://") {
+			return nil, fmt.Errorf("snodra: hub address %q (Hubs, SNODRA_SERVER_ADDRESS) has a scheme other than static:// or dns:///; "+
+				"TLS comes only from SNODRA_SERVER_TLS_ENABLED", e)
+		}
 		host, port, err := net.SplitHostPort(hostport)
 		if err != nil || host == "" || port == "" {
 			return nil, fmt.Errorf("snodra: hub address %q (Hubs, SNODRA_SERVER_ADDRESS) is not host:port", e)
 		}
-		t := target{address: hostport, https: https}
+		t := target{address: hostport}
 		if !slices.Contains(out, t) {
 			out = append(out, t)
 		}
@@ -108,13 +104,12 @@ func parseDNSTarget(entry string) (target, error) {
 }
 
 // hubIDOf is the id of a hub: its RegisterAck.hub_id, or, when that is empty (a real hub always
-// names itself), its target as host:port without a static://, http:// or https:// prefix.
+// names itself), its target as host:port without a static:// prefix.
 func hubIDOf(ackID, target string) string {
 	if ackID != "" {
 		return ackID
 	}
-	target = strings.TrimPrefix(target, "static://")
-	return strings.TrimPrefix(strings.TrimPrefix(target, "https://"), "http://")
+	return strings.TrimPrefix(target, "static://")
 }
 
 // oneFamily is the targets of one DNS answer on port: its IPv4 addresses when it has any, else

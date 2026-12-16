@@ -57,7 +57,6 @@ type hubConn struct {
 	// names none: the DNS name of a resolved address; "" for a configured host:port.
 	serverName string
 
-	https      bool          // an https:// target: TLS even without a TLS configuration
 	role       memberRole    // the connection's role in its pool; guarded by pool.mu
 	parkedID   string        // the hub id a duplicate is parked behind; guarded by pool.mu
 	failedOnce atomic.Bool   // a stream ended: the first connect attempt is over

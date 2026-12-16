@@ -211,24 +211,15 @@ func TestAParkedAddressComesBackWhenItsOwnerLeavesDNS(t *testing.T) {
 	isAlive(t, sc2)
 }
 
-func TestAnHTTPSAddressIsReachedOverTLS(t *testing.T) {
-	targets, err := parseTargets([]string{"https://hub-1:7000", "hub-1:7000", "static://https://hub-1:7000", "http://hub-1:7000"})
-	is(t, err, nil)
-	is(t, len(targets), 2) // https:// is another target than host:port
-	is(t, targets[0], target{address: "hub-1:7000", https: true})
-	is(t, targets[1], target{address: "hub-1:7000"})
-	is(t, targets[0].String(), "https://hub-1:7000")
-	plain := newApp(t, HubAddress("https://hub-1:7000", "hub-2:7000"))
-	conns := plain.newPoolForTest().all()
-	creds, err := conns[0].transport(nil)
-	is(t, err, nil)
-	is(t, creds.Info().SecurityProtocol, "tls") // system roots, no configuration needed
-	creds, err = conns[1].transport(nil)
-	is(t, err, nil)
-	is(t, creds.Info().SecurityProtocol, "insecure")
-	// With a TLS configuration every hub is reached over TLS, http:// ones too.
-	configured := newApp(t, HubAddress("http://hub-1:7000"), TLS(TLSConfig{}))
-	creds, err = configured.newPoolForTest().all()[0].transport(nil)
+func TestTLSComesOnlyFromTheConfiguration(t *testing.T) {
+	plain := newApp(t, HubAddress("hub-1:7000", "hub-2:7000"))
+	for _, c := range plain.newPoolForTest().all() {
+		creds, err := c.transport(nil)
+		is(t, err, nil)
+		is(t, creds.Info().SecurityProtocol, "insecure")
+	}
+	configured := newApp(t, HubAddress("hub-1:7000"), TLS(TLSConfig{}))
+	creds, err := configured.newPoolForTest().all()[0].transport(nil)
 	is(t, err, nil)
 	is(t, creds.Info().SecurityProtocol, "tls")
 }
@@ -721,12 +712,12 @@ func TestADNSAddressBackWhileDrainingIsKept(t *testing.T) {
 
 func TestAResolvedAddressIsCheckedAgainstTheDNSName(t *testing.T) {
 	app := newApp(t, HubAddress("dns:///hubs.example:7000"), TLS(TLSConfig{}))
-	c := app.newPoolForTest().newConn("10.0.0.1:7000", "hubs.example", false)
+	c := app.newPoolForTest().newConn("10.0.0.1:7000", "hubs.example")
 	is(t, c.tlsServerName(), "hubs.example")
 	_, err := c.transport(nil)
 	is(t, err, nil)
 	named := newApp(t, HubAddress("dns:///hubs.example:7000"), TLS(TLSConfig{ServerName: "hub.internal"}))
-	c = named.newPoolForTest().newConn("10.0.0.1:7000", "hubs.example", false)
+	c = named.newPoolForTest().newConn("10.0.0.1:7000", "hubs.example")
 	is(t, c.tlsServerName(), "hub.internal") // the configured name wins
 	static := newApp(t, HubAddress("h:7000"), TLS(TLSConfig{}))
 	is(t, static.newPoolForTest().all()[0].tlsServerName(), "") // the dialled host

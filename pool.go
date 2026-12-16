@@ -97,7 +97,7 @@ func newPool(a *App) *pool {
 			p.dns = &t
 			continue
 		}
-		p.conns = append(p.conns, p.newConn(t.address, "", t.https))
+		p.conns = append(p.conns, p.newConn(t.address, ""))
 	}
 	return p
 }
@@ -105,9 +105,9 @@ func newPool(a *App) *pool {
 // newConn is a connection of the pool to address; serverName is the name a TLS hub certificate
 // is checked against when the configuration names none (a resolved address's DNS name); https
 // reaches it over TLS even without a TLS configuration (an https:// target).
-func (p *pool) newConn(address, serverName string, https bool) *hubConn {
+func (p *pool) newConn(address, serverName string) *hubConn {
 	c := newHubConn(p.app, address)
-	c.pool, c.serverName, c.https = p, serverName, https
+	c.pool, c.serverName = p, serverName
 	return c
 }
 
@@ -376,7 +376,7 @@ func (p *pool) reviveLocked() []*hubConn {
 		if p.dns != nil && !slices.Contains(p.resolved, c.address) {
 			continue
 		}
-		n := p.newConn(c.address, c.serverName, c.https)
+		n := p.newConn(c.address, c.serverName)
 		p.conns[i] = n
 		out = append(out, n)
 	}
@@ -544,7 +544,7 @@ func (p *pool) apply(resolved []string) {
 	for _, address := range resolved {
 		switch c, ok := current[address]; {
 		case !ok:
-			c = p.newConn(address, host, false)
+			c = p.newConn(address, host)
 			p.conns = append(p.conns, c)
 			added = append(added, c)
 		case c.role == roleDraining:

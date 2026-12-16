@@ -347,12 +347,11 @@ func TestACredentialOverPlainTextIsWarnedOnce(t *testing.T) {
 		t.Fatalf("the log shows the token: %s", buf.String())
 	}
 
-	// Nothing to warn about: TLS, an https:// hub, or no credential.
+	// Nothing to warn about: TLS, or no credential.
 	ca := newTestCA(t, "operator CA")
 	tlsHub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), nil))
 	for name, opts := range map[string][]Option{
 		"TLS":           {HubAddress(tlsHub.Addr()), Token(testToken), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"})},
-		"https://":      {HubAddress("https://" + tlsHub.Addr()), JWT(staticSource{})},
 		"no credential": {HubAddress(fakehub.Start(t).Addr())},
 	} {
 		quiet := &logRecorder{}

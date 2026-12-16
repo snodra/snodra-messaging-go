@@ -29,8 +29,6 @@ func TestHubIDOf(t *testing.T) {
 	is(t, hubIDOf("hub-1", "h:7000"), "hub-1")
 	is(t, hubIDOf("", "static://h:7000"), "h:7000")
 	is(t, hubIDOf("", "h:7000"), "h:7000")
-	is(t, hubIDOf("", "http://h:7000"), "h:7000")
-	is(t, hubIDOf("", "https://h:7000"), "h:7000")
 	is(t, hubIDOf("", "[::1]:7000"), "[::1]:7000")
 	got := oneFamily(ips("10.0.0.1", "::1", "10.0.0.1"), "7000")
 	is(t, len(got), 1)
@@ -47,14 +45,28 @@ func TestHubIDOf(t *testing.T) {
 }
 
 func TestParseTargetsTakesAListInOrderWithoutRepeats(t *testing.T) {
-	got, err := parseTargets([]string{"static://hub-1:7000", " hub-2:7000 ", "hub-1:7000", "http://hub-1:7000", "https://hub-3:7100"})
+	got, err := parseTargets([]string{"static://hub-1:7000", " hub-2:7000 ", "hub-1:7000", "hub-3:7100"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	is(t, len(got), 3)
 	is(t, got[0], target{address: "hub-1:7000"})
 	is(t, got[1], target{address: "hub-2:7000"})
-	is(t, got[2], target{address: "hub-3:7100", https: true})
+	is(t, got[2], target{address: "hub-3:7100"})
+}
+
+// B13: an address in another form fails the startup naming the setting; no scheme is stripped
+// and none turns TLS on.
+func TestAHubAddressWithAnotherSchemeIsRefusedNamingTheSetting(t *testing.T) {
+	for _, bad := range []string{"http://hub-1:7000", "https://hub-1:7000", "grpc://hub-1:7000", "static://https://hub-1:7000"} {
+		_, err := parseTargets([]string{bad})
+		if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_ADDRESS") || !strings.Contains(err.Error(), bad) {
+			t.Errorf("%q: %v", bad, err)
+		}
+		if _, err := New(ServiceName("orders-service"), HubAddress(bad)); err == nil {
+			t.Errorf("New took %q", bad)
+		}
+	}
 }
 
 func TestParseTargetsTakesOneDNSName(t *testing.T) {

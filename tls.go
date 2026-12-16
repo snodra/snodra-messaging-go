@@ -88,15 +88,10 @@ func systemRootsWith(path string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// transport is the transport credentials of one connection attempt: plain text without TLS (and
-// for an address other than https://); else TLS with the CA file read now (the system's roots
-// without one), presenting id when there is one.
+// transport is the transport credentials of one connection attempt: plain text without TLS; else
+// TLS with the CA file read now (the system's roots without one), presenting id when there is one.
 func (c *hubConn) transport(id *clientIdentity) (credentials.TransportCredentials, error) {
 	t := c.app.cfg.tls
-	if t == nil && c.https {
-		// An https:// address without a TLS configuration: TLS with the system's roots.
-		t = &TLSConfig{}
-	}
 	if t == nil {
 		return insecure.NewCredentials(), nil
 	}
@@ -133,15 +128,13 @@ func (a *App) warnPlainTextCredential() {
 		return
 	}
 	targets, _ := parseTargets(a.cfg.hubs) // checked by the options already
-	var plain []string
+	plain := make([]string, 0, len(targets))
 	for _, t := range targets {
-		if !t.https {
-			plain = append(plain, t.String())
-		}
+		plain = append(plain, t.String())
 	}
 	if len(plain) > 0 {
 		a.log.Warn("the instance's credential goes to hubs reached without TLS: it travels unencrypted",
-			"credential", kind, "hubs", plain, "fix", "configure TLS (TLS, SNODRA_SERVER_TLS_ENABLED=true) or use https:// addresses")
+			"credential", kind, "hubs", plain, "fix", "configure TLS (TLS, SNODRA_SERVER_TLS_ENABLED=true)")
 	}
 }
 

@@ -274,7 +274,8 @@ func Example_credentials() {
 	// snippet:begin credentials
 	app, err := snodra.New(
 		snodra.ServiceName("orders-service"),
-		snodra.HubAddress("https://hub.example.test:7000"), // https:// implies TLS
+		snodra.HubAddress("hub.example.test:7000"),
+		snodra.TLS(snodra.TLSConfig{}), // the system's roots
 		snodra.JWT(snodra.NewClientCredentials(snodra.ClientCredentials{
 			TokenURL:         "https://idp.example.test/oauth2/token",
 			ClientSecretFile: "/run/secrets/orders-service-secret",
