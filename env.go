@@ -150,7 +150,7 @@ func (r reader) duration(name string, min time.Duration, target *time.Duration) 
 		return fromEnvError(err)
 	}
 	if d < min {
-		return fmt.Errorf("snodra: %s must be at least %v, got %v", name, min, d)
+		return fmt.Errorf("snodra: %s must be at least %s, got %s", name, DurationText(min), DurationText(d))
 	}
 	*target = d
 	return nil

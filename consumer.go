@@ -123,7 +123,7 @@ func (a *App) consumeProcessor(ctx context.Context, p *processor) {
 		if failure != nil {
 			p.run.markFailed(fmt.Errorf("subscription: %w", failure), a.now())
 			a.log.Warn("an event processor's subscription failed; subscribing again",
-				"processor", p.name, "subscription", p.subscription.Name, "in", wait, "error", failure)
+				"processor", p.name, "subscription", p.subscription.Name, "in", DurationText(wait), "error", failure)
 		}
 		if stable {
 			wait = settings.resubscribeMin
@@ -442,11 +442,11 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 		if failure != nil {
 			a.log.Warn("an event handler failed; trying again",
 				"processor", s.p.name, "type", typeName, "id", id, "attempt", attempt,
-				"in", settings.consumerBackoff, "error", failure)
+				"in", DurationText(settings.consumerBackoff), "error", failure)
 		} else {
 			a.log.Warn("an event's saga stage failed; trying again",
 				"processor", s.p.name, "type", typeName, "id", id, "attempt", attempt,
-				"in", settings.consumerBackoff, "error", sagaFailure)
+				"in", DurationText(settings.consumerBackoff), "error", sagaFailure)
 		}
 		if !sleepCtx(ctx, settings.consumerBackoff) {
 			return nil
@@ -479,7 +479,7 @@ func (a *App) runSagaStage(ctx context.Context, s *processorSession, d Delivery,
 		}
 		a.log.Warn("an event's saga stage failed; trying again",
 			"processor", s.p.name, "type", typeName, "id", id, "attempt", attempt,
-			"in", settings.consumerBackoff, "error", failure)
+			"in", DurationText(settings.consumerBackoff), "error", failure)
 		if !sleepCtx(ctx, settings.consumerBackoff) {
 			return nil, failure
 		}

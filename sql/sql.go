@@ -281,7 +281,7 @@ func readRetentions(get env.Lookup, config *Config) error {
 			return err
 		}
 		if ok && d <= 0 {
-			return fmt.Errorf("%s must be positive, got %v", r.name, d)
+			return fmt.Errorf("%s must be positive, got %s", r.name, snodra.DurationText(d))
 		}
 		if ok {
 			*r.target = d
@@ -390,7 +390,7 @@ func New(config Config) (*Store, error) {
 	}
 	for _, retention := range retentionVariables(settings) {
 		if retention.value < 0 {
-			return nil, invalidf("needs a %s (%s) of at least 0, has %v", retention.field, retention.name, retention.value)
+			return nil, invalidf("needs a %s (%s) of at least 0, has %s", retention.field, retention.name, snodra.DurationText(retention.value))
 		}
 	}
 	settings.Dialect = driver

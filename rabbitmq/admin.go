@@ -315,11 +315,11 @@ func (a *admin) waitStored(ctx context.Context, connection *streamwire.Conn, str
 		}
 		if time.Now().After(deadline) {
 			if err == nil {
-				return fmt.Errorf("%w: the offset of %s on %s was stored as %d but no read-back came within %v",
-					snodra.ErrFailed, a.spec.Name, stream, want, storeWait)
+				return fmt.Errorf("%w: the offset of %s on %s was stored as %d but no read-back came within %s",
+					snodra.ErrFailed, a.spec.Name, stream, want, snodra.DurationText(storeWait))
 			}
-			return fmt.Errorf("%w: the offset of %s on %s was stored as %d but did not read back within %v: %w",
-				snodra.ErrFailed, a.spec.Name, stream, want, storeWait, err)
+			return fmt.Errorf("%w: the offset of %s on %s was stored as %d but did not read back within %s: %w",
+				snodra.ErrFailed, a.spec.Name, stream, want, snodra.DurationText(storeWait), err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -372,8 +372,8 @@ func bounds(ctx context.Context, store *EventStore, address, stream string) (fir
 	case !firstRead.ok && !lastRead.ok:
 		return 0, 0, 0, true, nil
 	case !firstRead.ok || !lastRead.ok:
-		return 0, 0, 0, false, fmt.Errorf("%w: the bounds of %s were not read: one read answered, the other did not within %v",
-			snodra.ErrFailed, stream, quiet)
+		return 0, 0, 0, false, fmt.Errorf("%w: the bounds of %s were not read: one read answered, the other did not within %s",
+			snodra.ErrFailed, stream, snodra.DurationText(quiet))
 	}
 	first = firstRead.header.FirstOffset
 	head = lastRead.header.FirstOffset + uint64(lastRead.header.Records)
@@ -464,8 +464,8 @@ func offsetAt(ctx context.Context, store *EventStore, part nowPart, timestampMs 
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		case <-timer.C:
-			return 0, fmt.Errorf("%w: the timestamp read of %s did not reach %d within %v",
-				snodra.ErrFailed, part.part.stream, timestampMs, adminBudget)
+			return 0, fmt.Errorf("%w: the timestamp read of %s did not reach %d within %s",
+				snodra.ErrFailed, part.part.stream, timestampMs, snodra.DurationText(adminBudget))
 		}
 	}
 }

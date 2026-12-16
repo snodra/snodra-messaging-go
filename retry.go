@@ -48,7 +48,7 @@ func (p RetryPolicy) validate() error {
 	case math.IsNaN(p.Multiplier) || math.IsInf(p.Multiplier, 0) || p.Multiplier < 1:
 		return fmt.Errorf("snodra: a retry policy needs a finite Multiplier of at least 1, got %v", p.Multiplier)
 	case p.InitialBackoff < 0 || p.MaxBackoff < 0:
-		return fmt.Errorf("snodra: a retry policy needs backoffs of 0 or more, got %v and %v", p.InitialBackoff, p.MaxBackoff)
+		return fmt.Errorf("snodra: a retry policy needs backoffs of 0 or more, got %s and %s", DurationText(p.InitialBackoff), DurationText(p.MaxBackoff))
 	}
 	return nil
 }

@@ -208,7 +208,7 @@ func FromEnv() Config {
 		v, ok, err := env.Duration(get, d.name)
 		fail(err)
 		if ok && v <= 0 {
-			fail(fmt.Errorf("%s must be positive, got %v", d.name, v))
+			fail(fmt.Errorf("%s must be positive, got %s", d.name, snodra.DurationText(v)))
 		}
 		*d.target = v
 	}
@@ -263,16 +263,16 @@ func New(config Config) (*EventStore, error) {
 		statusRefresh = DefaultStatusRefresh
 	}
 	if statusRefresh < 0 {
-		return nil, fmt.Errorf("%w: the Kafka status refresh must be positive, was %v",
-			snodra.ErrInvalid, statusRefresh)
+		return nil, fmt.Errorf("%w: the Kafka status refresh must be positive, was %s",
+			snodra.ErrInvalid, snodra.DurationText(statusRefresh))
 	}
 	adminTimeout := config.AdminTimeout
 	if adminTimeout == 0 {
 		adminTimeout = DefaultAdminTimeout
 	}
 	if adminTimeout < 0 {
-		return nil, fmt.Errorf("%w: the Kafka admin timeout must be positive, was %v",
-			snodra.ErrInvalid, adminTimeout)
+		return nil, fmt.Errorf("%w: the Kafka admin timeout must be positive, was %s",
+			snodra.ErrInvalid, snodra.DurationText(adminTimeout))
 	}
 
 	security, err := securityOptions(config)

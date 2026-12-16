@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	snodra "github.com/snodra/snodra-messaging-go"
 )
 
 // The frame bounds of the protocol. The publish frame the event store sends stays under
@@ -317,7 +319,7 @@ func (c *Conn) handshake(ctx context.Context) error {
 	case tune = <-c.tune:
 	case <-tuneCtx.Done():
 		tuneCancel()
-		return fmt.Errorf("rabbitmq stream: the broker did not tune within %v: %w", c.requestTimeout(), tuneCtx.Err())
+		return fmt.Errorf("rabbitmq stream: the broker did not tune within %s: %w", snodra.DurationText(c.requestTimeout()), tuneCtx.Err())
 	case <-c.done:
 		tuneCancel()
 		return fmt.Errorf("rabbitmq stream: the connection closed during the handshake: %w", c.Err())

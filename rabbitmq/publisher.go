@@ -121,8 +121,8 @@ func (p *publisher) publish(ctx context.Context, event snodra.OutgoingEvent) err
 		// stopped, and every later publish on it would wait as long.
 		connection.forget(publishingID)
 		p.forget(address, connection)
-		return fmt.Errorf("%w: the broker did not confirm an event to %s within %v: the connection is replaced",
-			snodra.ErrFailed, event.Source, p.store.config.ConfirmTimeout)
+		return fmt.Errorf("%w: the broker did not confirm an event to %s within %s: the connection is replaced",
+			snodra.ErrFailed, event.Source, snodra.DurationText(p.store.config.ConfirmTimeout))
 	}
 }
 

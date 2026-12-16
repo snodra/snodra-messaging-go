@@ -626,7 +626,7 @@ func (p *tokenProvider) refresh(ctx context.Context) (*issuedToken, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-timer.C:
-		return nil, fmt.Errorf("the token source did not answer within %v", p.wait)
+		return nil, fmt.Errorf("the token source did not answer within %s", DurationText(p.wait))
 	}
 }
 
@@ -777,7 +777,7 @@ func (p *tokenProvider) renew() {
 			}
 			logged = err.Error()
 			p.log.Log(context.Background(), level, "the access token renewal failed; keeping the current token",
-				"reason", err.Error(), "retry_in", retryDelay(failures))
+				"reason", err.Error(), "retry_in", DurationText(retryDelay(failures)))
 		default:
 			if failures > 0 {
 				p.log.Info("the access token is renewed again", "lifetime", tok.lifetime)

@@ -75,14 +75,14 @@ func (w *StreamWriter[T]) Send(ctx context.Context, item T) error {
 }
 
 // StreamCreditTimeout bounds how long a streaming handler's [StreamWriter.Send] waits for the
-// caller's credit: then the stream ends with TIMEOUT "no credit within <ms> ms" and the handler's
+// caller's credit: then the stream ends with TIMEOUT "no credit within <wait>" and the handler's
 // context is cancelled, so that a hub that forgot the stream (a lost Flow or Cancel) cannot hold
 // the handler and its permit forever. The default is 10 minutes, the hub's default maximum
 // stream duration; d must be at least 1 ms.
 func StreamCreditTimeout(d time.Duration) Option {
 	return func(c *config) error {
 		if d < time.Millisecond {
-			return fmt.Errorf("snodra: StreamCreditTimeout must be at least 1ms, got %v", d)
+			return fmt.Errorf("snodra: StreamCreditTimeout must be at least 1ms, got %s", DurationText(d))
 		}
 		c.timings.creditWait = d
 		return nil
@@ -222,7 +222,7 @@ func (o *streamOut) part(ctx context.Context, payload []byte) error {
 	}
 	switch err := o.run.credit.take(ctx, o.creditWait, o.ended, o.run.cancelled, o.ref.gone); {
 	case errors.Is(err, errNoCredit):
-		msg := fmt.Sprintf("no credit within %d ms", o.creditWait.Milliseconds())
+		msg := creditTimeoutText(o.creditWait)
 		if o.end(&hubpb.Error{RequestId: o.id, Code: hubpb.ErrorCode_TIMEOUT, Message: msg}) {
 			o.run.cancel() // the handler need not go on
 		}
@@ -299,3 +299,6 @@ func (a *App) runStream(ctx context.Context, h *handler, req *hubpb.Request, sco
 	}
 	return nil
 }
+
+// creditTimeoutText is the TIMEOUT message of a stream that got no credit within wait.
+func creditTimeoutText(wait time.Duration) string { return "no credit within " + DurationText(wait) }

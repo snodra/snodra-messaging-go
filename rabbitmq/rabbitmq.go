@@ -263,7 +263,7 @@ func FromEnv() Config {
 		v, ok, err := env.Duration(get, d.name)
 		fail(err)
 		if ok && v <= 0 {
-			fail(fmt.Errorf("%s must be positive, got %v", d.name, v))
+			fail(fmt.Errorf("%s must be positive, got %s", d.name, snodra.DurationText(v)))
 		}
 		*d.target = v
 	}

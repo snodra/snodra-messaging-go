@@ -511,7 +511,7 @@ func (w *certWatch) waitBeforeRolling(disk *clientIdentity) *clientIdentity {
 		return disk
 	}
 	w.app.log.Info("a renewed client certificate is in the files; rolling the hub connections over to it after a random delay",
-		"fingerprint", disk.fingerprint, "delay", delay)
+		"fingerprint", disk.fingerprint, "delay", DurationText(delay))
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

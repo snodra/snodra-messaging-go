@@ -331,7 +331,7 @@ func settingsOf(config Config, database string) (Config, error) {
 	}
 	for _, retention := range retentionVariables(settings) {
 		if retention.value < 0 {
-			return Config{}, invalidf("needs a %s (%s) of at least 0, has %v", retention.field, retention.name, retention.value)
+			return Config{}, invalidf("needs a %s (%s) of at least 0, has %s", retention.field, retention.name, snodra.DurationText(retention.value))
 		}
 		if seconds := retention.value / time.Second; seconds > 1<<31-1 {
 			return Config{}, invalidf("needs a %s (%s) of at most %d seconds, has %v",

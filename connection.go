@@ -327,7 +327,7 @@ func (c *hubConn) run() {
 			}
 			tokenLogged = noToken.msg
 			c.log.Log(context.Background(), level, "could not get an access token for the hub; no stream opened",
-				"reason", noToken.msg, "retry_in", pause)
+				"reason", noToken.msg, "retry_in", DurationText(pause))
 		case reached && st.Code() == codes.Unauthenticated && c.app.cfg.clientCert != "" &&
 			strings.Contains(st.Message(), "certificate expired"):
 			// The hub ends a certificate session at the certificate's notAfter ("certificate
@@ -336,7 +336,7 @@ func (c *hubConn) run() {
 			c.setState(stateBackoff)
 			pause = backoff.Jitter(c.t.backoffMin, c.t.backoffMax, rand.Float64())
 			c.log.Info("the hub ended the certificate session; reconnecting with the certificate in the files",
-				"reason", st.Message(), "retry_in", pause)
+				"reason", st.Message(), "retry_in", DurationText(pause))
 		case isRefusal(st.Code()):
 			c.setState(stateRejected)
 			rej := Rejection{Hub: c.hubLabel(), Code: codeName(st.Code()), Message: st.Message(), At: time.Now()}
@@ -352,7 +352,7 @@ func (c *hubConn) run() {
 				logged[key] = true
 			}
 			c.log.Log(context.Background(), level, "the hub refused the registration",
-				"code", rej.Code, "reason", rej.Message, "retry_in", pause)
+				"code", rej.Code, "reason", rej.Message, "retry_in", DurationText(pause))
 		default:
 			c.setState(stateBackoff)
 			pause = backoff.Jitter(wait, c.t.backoffMax, rand.Float64())
@@ -363,7 +363,7 @@ func (c *hubConn) run() {
 				level = slog.LevelWarn
 			}
 			c.log.Log(context.Background(), level, "the hub stream ended; reconnecting",
-				"code", codeName(st.Code()), "reason", st.Message(), "retry_in", pause)
+				"code", codeName(st.Code()), "reason", st.Message(), "retry_in", DurationText(pause))
 		}
 		timer := time.NewTimer(pause)
 		select {
@@ -515,7 +515,7 @@ func (c *hubConn) open(ctx context.Context, cancel context.CancelFunc, cc *grpc.
 	case o := <-ch:
 		return o.stream, o.err
 	case <-deadline:
-		err = status.Errorf(codes.DeadlineExceeded, "the hub did not open the stream within %v", c.t.handshakeTimeout)
+		err = status.Errorf(codes.DeadlineExceeded, "the hub did not open the stream within %s", DurationText(c.t.handshakeTimeout))
 	case <-c.stopping:
 	case <-c.app.killed:
 	}
@@ -659,7 +659,7 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 		case <-tick:
 			if watchSilence {
 				if hubSilent(time.Since(lastEcho), unanswered, interval, c.t.silentIntervals) {
-					return reached, status.Errorf(codes.Unavailable, "no heartbeat echo for %v", time.Since(lastEcho).Round(time.Millisecond))
+					return reached, status.Errorf(codes.Unavailable, "no heartbeat echo for %s", DurationText(time.Since(lastEcho)))
 				}
 			}
 			beat()
@@ -690,12 +690,12 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 			}
 			if !idle {
 				c.log.Warn("requests still running after the rollover's wait; closing the hub stream for the certificate rollover anyway",
-					"waited", c.t.rollIdleLimit)
+					"waited", DurationText(c.t.rollIdleLimit))
 			}
 			rollCheck, c.rolled = nil, true
 			halfClose()
 		case <-handshake:
-			return false, status.Errorf(codes.DeadlineExceeded, "no RegisterAck within %v", c.t.handshakeTimeout)
+			return false, status.Errorf(codes.DeadlineExceeded, "no RegisterAck within %s", DurationText(c.t.handshakeTimeout))
 		case <-stopping:
 			stopping, rollCheck = nil, nil
 			if !reached || halfClosed {
@@ -760,7 +760,7 @@ func (c *hubConn) wentLive(ref *streamRef, ack *hubpb.RegisterAck, interval time
 		before, c.presentedCert = c.presentedCert, id
 	}
 	c.mu.Unlock()
-	c.log.Info("registered with the hub", "hub_id", ack.GetHubId(), "heartbeat", interval)
+	c.log.Info("registered with the hub", "hub_id", ack.GetHubId(), "heartbeat", DurationText(interval))
 	switch {
 	case id == nil:
 	case before == nil:

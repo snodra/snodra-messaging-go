@@ -360,7 +360,7 @@ func sendSettings(app *App, typ string, opts []SendOption) (sendConfig, RetryPol
 		return cfg, noRetry, &localRefusal{err}
 	}
 	if cfg.timeout < 0 {
-		return cfg, noRetry, &localRefusal{fmt.Errorf("snodra: the Timeout of %s must not be negative, got %v", typ, cfg.timeout)}
+		return cfg, noRetry, &localRefusal{fmt.Errorf("snodra: the Timeout of %s must not be negative, got %s", typ, DurationText(cfg.timeout))}
 	}
 	policy := noRetry
 	switch {
@@ -580,7 +580,7 @@ func (a *App) attemptGather(ctx context.Context, tmpl *hubpb.Request, chosen tim
 			if noHandler != nil && !a.untried(tmpl.GetRoutingKey(), tried.hubs) {
 				return *noHandler, nil // every live hub declined: that is the answer
 			}
-			return answer{}, fmt.Errorf("%w: no hub took '%s' within %v", ErrNeverSent, typ, hubWait(chosen))
+			return answer{}, fmt.Errorf("%w: no hub took '%s' within %s", ErrNeverSent, typ, DurationText(hubWait(chosen)))
 		}
 		c := &call{id: id, answer: make(chan answer, 1), gather: tmpl.GetMode() == hubpb.RequestMode_SCATTER_GATHER, onPart: onPart}
 		ref, guard, conn, err := a.write(ctx, tmpl, chosen, deadline, c, &tried)

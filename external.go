@@ -362,8 +362,8 @@ func (a *App) boundedBegin(ctx context.Context, calls ExternalCallStore, adapter
 	defer cancel()
 	owner, replay, err := a.beginExternalCall(bounded, calls, adapter, key, partnerIdempotent)
 	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
-		return "", nil, Retryable(fmt.Errorf("snodra: the idempotent %s could not write the record of the call with key %q within %v: %w",
-			adapter, key, a.externalLease, err))
+		return "", nil, Retryable(fmt.Errorf("snodra: the idempotent %s could not write the record of the call with key %q within %s: %w",
+			adapter, key, DurationText(a.externalLease), err))
 	}
 	return owner, replay, err
 }

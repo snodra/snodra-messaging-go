@@ -195,7 +195,7 @@ func (s *streaming) move(ctx context.Context) error {
 		return fmt.Errorf("%w: '%s' not written: %d hub streams lost before it was", ErrNeverSent, s.typ, s.moves)
 	}
 	if !time.Now().Before(s.deadline) {
-		return fmt.Errorf("%w: no hub took '%s' within %v", ErrNeverSent, s.typ, hubWait(s.chosen))
+		return fmt.Errorf("%w: no hub took '%s' within %s", ErrNeverSent, s.typ, DurationText(hubWait(s.chosen)))
 	}
 	s.app.log.Debug("the hub stream was lost before the "+s.what+" was written; trying the next hub", "type", s.typ, "request", s.c.id)
 	c := &call{id: s.c.id, inbox: newStreamInbox()}

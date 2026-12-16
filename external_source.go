@@ -183,7 +183,7 @@ func (a *App) readSource(ctx context.Context, s externalSource) {
 			wait = settings.resubscribeMin
 		}
 		a.log.Warn("an external source's subscription failed; subscribing again",
-			"source", s.name, "subscription", s.provider.Subscription(), "in", wait, "error", failure)
+			"source", s.name, "subscription", s.provider.Subscription(), "in", DurationText(wait), "error", failure)
 		if !settings.sleep(ctx, wait) {
 			return
 		}
@@ -268,7 +268,7 @@ func (a *App) handleSourceRecord(ctx context.Context, s externalSource, d Delive
 		}
 		a.log.Warn("a record of an external source failed; trying again",
 			"source", s.name, "from", record.Source, "segment", record.Segment, "position", record.Position,
-			"attempt", attempt, "in", settings.consumerBackoff, "error", failure)
+			"attempt", attempt, "in", DurationText(settings.consumerBackoff), "error", failure)
 		if !sleepCtx(ctx, settings.consumerBackoff) {
 			return false
 		}

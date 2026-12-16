@@ -238,7 +238,7 @@ func (r *outboxRelay) publish(ctx context.Context, entry OutboxEntry) error {
 	defer cancel()
 	err := r.events.Publish(pctx, event)
 	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: no answer from the event store within %v", ErrFailed, r.sendTimeout)
+		return fmt.Errorf("%w: no answer from the event store within %s", ErrFailed, DurationText(r.sendTimeout))
 	}
 	return err
 }

@@ -145,7 +145,7 @@ func targetStrings(targets []target) []string {
 func StatusInterval(d time.Duration) Option {
 	return func(c *config) error {
 		if d < time.Millisecond {
-			return fmt.Errorf("snodra: StatusInterval must be at least 1ms, got %v", d)
+			return fmt.Errorf("snodra: StatusInterval must be at least 1ms, got %s", DurationText(d))
 		}
 		c.timings.statusInterval = d
 		return nil
@@ -218,7 +218,7 @@ func Codec(c PayloadCodec) Option {
 func RequestTimeout(d time.Duration) Option {
 	return func(c *config) error {
 		if d < 0 {
-			return fmt.Errorf("snodra: RequestTimeout must not be negative, got %v", d)
+			return fmt.Errorf("snodra: RequestTimeout must not be negative, got %s", DurationText(d))
 		}
 		c.defaultTimeout = d
 		return nil
@@ -360,7 +360,7 @@ func DeadLetterMode(mode string) Option {
 func DeadLetterRetention(d time.Duration) Option {
 	return func(c *config) error {
 		if d < time.Second {
-			return fmt.Errorf("snodra: DeadLetterRetention must be at least 1s, got %v", d)
+			return fmt.Errorf("snodra: DeadLetterRetention must be at least 1s, got %s", DurationText(d))
 		}
 		c.events.deadLetterRetention = d
 		return nil
@@ -445,7 +445,7 @@ func SagasRelay(r SagasRelayConfig) Option {
 			{"MaxBackoff", r.MaxBackoff}, {"SendTimeout", r.SendTimeout},
 		} {
 			if d.value < 0 {
-				return fmt.Errorf("snodra: SagasRelay: %s must not be negative, got %v", d.name, d.value)
+				return fmt.Errorf("snodra: SagasRelay: %s must not be negative, got %s", d.name, DurationText(d.value))
 			}
 		}
 		if r.MaxAttempts < 0 {
@@ -475,8 +475,8 @@ func SagasRelay(r SagasRelayConfig) Option {
 func Deadlines(pollInterval, lease time.Duration) Option {
 	return func(c *config) error {
 		if pollInterval < 0 || lease < 0 {
-			return fmt.Errorf("snodra: Deadlines: the poll interval and the lease must not be negative, got %v and %v",
-				pollInterval, lease)
+			return fmt.Errorf("snodra: Deadlines: the poll interval and the lease must not be negative, got %s and %s",
+				DurationText(pollInterval), DurationText(lease))
 		}
 		if pollInterval > 0 {
 			c.events.deadlinePoll = pollInterval
@@ -494,7 +494,7 @@ func Deadlines(pollInterval, lease time.Duration) Option {
 func ExternalCallsLease(d time.Duration) Option {
 	return func(c *config) error {
 		if d <= 0 {
-			return fmt.Errorf("snodra: ExternalCallsLease must be positive, got %v", d)
+			return fmt.Errorf("snodra: ExternalCallsLease must be positive, got %s", DurationText(d))
 		}
 		c.events.externalLease = d
 		return nil
@@ -546,10 +546,10 @@ func Logger(l *slog.Logger) Option {
 // checkBackoff refuses what cannot work: a minimum of 0 or less, a maximum below the minimum.
 func checkBackoff(min, max time.Duration, setting string) error {
 	if min <= 0 {
-		return fmt.Errorf("snodra: the reconnect backoff minimum (%s) must be positive, got %v", setting, min)
+		return fmt.Errorf("snodra: the reconnect backoff minimum (%s) must be positive, got %s", setting, DurationText(min))
 	}
 	if max < min {
-		return fmt.Errorf("snodra: the reconnect backoff maximum (%s, %v) must not be below its minimum (%v)", setting, max, min)
+		return fmt.Errorf("snodra: the reconnect backoff maximum (%s, %s) must not be below its minimum (%s)", setting, DurationText(max), DurationText(min))
 	}
 	return nil
 }
@@ -600,7 +600,7 @@ func (c *config) validateEvents() error {
 		return errors.New("snodra: no events source: set it with EventsSource or SNODRA_EVENTS_SOURCE")
 	}
 	if c.events.poll < time.Millisecond {
-		return fmt.Errorf("snodra: the outbox poll interval must be at least 1ms, got %v", c.events.poll)
+		return fmt.Errorf("snodra: the outbox poll interval must be at least 1ms, got %s", DurationText(c.events.poll))
 	}
 	if c.events.batch < 1 {
 		return fmt.Errorf("snodra: the outbox batch size must be at least 1, got %d", c.events.batch)
@@ -609,21 +609,21 @@ func (c *config) validateEvents() error {
 		return fmt.Errorf("snodra: the outbox must try an entry at least once, got %d", c.events.outboxAttempts)
 	}
 	if c.events.sendTimeout < time.Millisecond {
-		return fmt.Errorf("snodra: the outbox send timeout must be at least 1ms, got %v", c.events.sendTimeout)
+		return fmt.Errorf("snodra: the outbox send timeout must be at least 1ms, got %s", DurationText(c.events.sendTimeout))
 	}
 	if c.events.lease <= c.events.sendTimeout {
-		return fmt.Errorf("snodra: the outbox lease (%v, SNODRA_OUTBOX_LEASE_MS) must be longer than a send (%v)",
-			c.events.lease, c.events.sendTimeout)
+		return fmt.Errorf("snodra: the outbox lease (%s, SNODRA_OUTBOX_LEASE_MS) must be longer than a send (%s)",
+			DurationText(c.events.lease), DurationText(c.events.sendTimeout))
 	}
 	if c.events.consumerTries < 1 {
 		return fmt.Errorf("snodra: the consumer must try a record at least once, got %d", c.events.consumerTries)
 	}
 	if c.events.consumerBackoff < 0 {
-		return fmt.Errorf("snodra: the consumer's backoff must not be negative, got %v", c.events.consumerBackoff)
+		return fmt.Errorf("snodra: the consumer's backoff must not be negative, got %s", DurationText(c.events.consumerBackoff))
 	}
 	if c.events.resubscribeMin < time.Millisecond || c.events.resubscribeMax < c.events.resubscribeMin {
-		return fmt.Errorf("snodra: the re-subscribe backoff must be at least 1ms and not above its maximum (got %v and %v)",
-			c.events.resubscribeMin, c.events.resubscribeMax)
+		return fmt.Errorf("snodra: the re-subscribe backoff must be at least 1ms and not above its maximum (got %s and %s)",
+			DurationText(c.events.resubscribeMin), DurationText(c.events.resubscribeMax))
 	}
 	switch c.events.deadLetterMode {
 	case DeadLetterModeCollection, DeadLetterModeLog:
@@ -642,8 +642,8 @@ func (c *config) validateEvents() error {
 			c.events.deadLetterMode)
 	}
 	if c.events.deadLetterRetention < time.Second {
-		return fmt.Errorf("snodra: the dead-letter retention must be at least 1s, got %v",
-			c.events.deadLetterRetention)
+		return fmt.Errorf("snodra: the dead-letter retention must be at least 1s, got %s",
+			DurationText(c.events.deadLetterRetention))
 	}
 	if err := c.validateSagaSettings(); err != nil {
 		return err
@@ -672,12 +672,12 @@ func (c *config) validateSagaSettings() error {
 		{"the deadline lease", e.deadlineLease}, {"the external-call lease", e.externalLease},
 	} {
 		if d.value <= 0 {
-			return fmt.Errorf("snodra: %s must be positive, got %v", d.name, d.value)
+			return fmt.Errorf("snodra: %s must be positive, got %s", d.name, DurationText(d.value))
 		}
 	}
 	if e.sagaDispatchWait < 0 || e.sagaDispatchMax < 0 {
-		return fmt.Errorf("snodra: the saga relay's backoffs must not be negative, got %v and %v",
-			e.sagaDispatchWait, e.sagaDispatchMax)
+		return fmt.Errorf("snodra: the saga relay's backoffs must not be negative, got %s and %s",
+			DurationText(e.sagaDispatchWait), DurationText(e.sagaDispatchMax))
 	}
 	return nil
 }

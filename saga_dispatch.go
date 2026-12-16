@@ -336,7 +336,7 @@ func (r *sagaRelay) dispatchCommand(ctx context.Context, entry SagaDispatch) boo
 		}
 		app.log.Warn("a saga command failed; trying again",
 			"saga", entry.SagaID, "entry", entry.ID, "type", entry.Type,
-			"attempt", attempts, "next", wait, "error", message)
+			"attempt", attempts, "next", DurationText(wait), "error", message)
 		return false
 	}
 	return r.fail(ctx, entry, reason, message, entry.Attempts)
@@ -378,7 +378,7 @@ func (r *sagaRelay) keepLease(ctx context.Context, sagaID string) (stop func()) 
 				continue
 			case <-abandon:
 				r.app.log.Warn("a saga command's send is still running after the relay's stop wait; abandoning its lease, which expires",
-					"saga", sagaID, "wait", r.stopJoin)
+					"saga", sagaID, "wait", DurationText(r.stopJoin))
 				return
 			case <-ticker.C:
 			}
@@ -436,7 +436,7 @@ func sendSagaCommand(ctx context.Context, app *App, entry SagaDispatch, headers 
 	case err := <-done:
 		return err
 	case <-timer.C:
-		return fmt.Errorf("%w: %s did not answer within %v", ErrOutcomeUnknown, entry.Type, wait)
+		return fmt.Errorf("%w: %s did not answer within %s", ErrOutcomeUnknown, entry.Type, DurationText(wait))
 	}
 }
 
