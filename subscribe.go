@@ -31,13 +31,13 @@ type Subscription[I, U any] struct {
 	stop   func() bool // stops the watch on ctx
 }
 
-// Subscribe subscribes to the subscription query q ([HandleSubscription] on the other side):
+// Subscribe subscribes to the subscription query q ([SubscriptionQueryHandler] on the other side):
 // one Request in mode SUBSCRIPTION to one hub, unkeyed. The hub subscribes every live instance
 // of every owner of q's type, as they are now (an instance that registers later is not added,
 // one that leaves is not replaced: the updates arrive at most once, and neither the hub nor the
 // library subscribes again), and asks one of them for the initial result.
 //
-//	sub, err := snodra.Subscribe[OrderView, OrderUpdate](ctx, app, WatchOrders{ID: "o-42"})
+//	sub, err := snodra.Subscribe[OrderView, OrderUpdate](ctx, app.Queries(), WatchOrders{ID: "o-42"})
 //	if err != nil {
 //		return err
 //	}
@@ -50,7 +50,7 @@ type Subscription[I, U any] struct {
 //		...
 //	}
 //
-// Subscribe returns once the initial result arrived, so its errors are those of [Query]: an
+// Subscribe returns once the initial result arrived, so its errors are those of [Send]: an
 // [*Error] (NO_HANDLER without an owner, INVALID_REQUEST for a type no owner declared a
 // subscription query type, which the hub refuses itself, or one served in another mode,
 // TIMEOUT when the initial result is not in time, the handler's error, RESOURCE_EXHAUSTED, ...),
@@ -66,14 +66,15 @@ type Subscription[I, U any] struct {
 // its deadline passed), the subscription is cancelled at the hub at once, ranging or not, and
 // [Subscription.Updates] yields ctx's error (with [ErrOutcomeUnknown]) once.
 //
-// The options are those of [Query]: [Timeout] (or [DefaultTimeout]) is sent as
+// The options are those of [Send]: [Timeout] (or [RequestTimeout]) is sent as
 // Request.timeout_ms and bounds the initial result only (the local guard waits the hub's bound
 // plus 1 s for it; the updates have no timeout and no guard). A deadline of ctx does both: until
 // the initial result it counts as the timeout when it comes sooner, and when it passes it ends
 // the subscription, as above. [InitialCredit] is the credit window; [MaxResults] ends the
 // subscription after that many updates. [RoutingKey] is ignored.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Subscription).
-func Subscribe[I, U any](ctx context.Context, app *App, q Message, opts ...SendOption) (*Subscription[I, U], error) {
+func Subscribe[I, U any](ctx context.Context, bus QueryBus, q Message, opts ...SendOption) (*Subscription[I, U], error) {
+	app := bus.app
 	out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_SUBSCRIPTION, q, reflect.TypeFor[I](), opts)
 	if err != nil {
 		return nil, err

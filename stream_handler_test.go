@@ -90,7 +90,7 @@ func partIs(t *testing.T, p *hubpb.ReplyPart, id string, seq uint64) {
 
 func TestStreamPartsAreNumberedUnderTheCredit(t *testing.T) {
 	hub := fakehub.Start(t)
-	_, s := serving(t, hub, func(app *App) { is(t, HandleStream(app, listOrders), nil) })
+	_, s := serving(t, hub, func(app *App) { is(t, StreamingQueryHandler(app, listOrders), nil) })
 	s.Send(t, streamRequest("s#1", 2, `{"count":5}`))
 	partIs(t, nextPart(t, s), "s#1", 1)
 	partIs(t, nextPart(t, s), "s#1", 2)
@@ -110,7 +110,7 @@ func TestAStreamStopsOnCancel(t *testing.T) {
 	hub := fakehub.Start(t)
 	sent := make(chan error, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, func(ctx context.Context, _ ListOrders, w *StreamWriter[OrderLine]) error {
+		is(t, StreamingQueryHandler(app, func(ctx context.Context, _ ListOrders, w *StreamWriter[OrderLine]) error {
 			for n := 1; ; n++ {
 				if err := w.Send(ctx, OrderLine{N: n}); err != nil {
 					sent <- err
@@ -118,7 +118,7 @@ func TestAStreamStopsOnCancel(t *testing.T) {
 				}
 			}
 		}), nil)
-	}, MaxConcurrent(1))
+	}, MaxConcurrentHandlers(1))
 	s.Send(t, streamRequest("s#1", 1, `{}`))
 	partIs(t, nextPart(t, s), "s#1", 1)
 	s.Send(t, fakehub.Cancel("s#1", "sender disconnected"))
@@ -136,12 +136,12 @@ func TestNoCreditWithinTheBoundEndsWithTimeout(t *testing.T) {
 	hub := fakehub.Start(t)
 	sent := make(chan error, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
+		is(t, StreamingQueryHandler(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
 			err := listOrders(ctx, q, w)
 			sent <- err
 			return err
 		}), nil)
-	}, StreamCreditTimeout(300*ms), MaxConcurrent(1))
+	}, StreamCreditTimeout(300*ms), MaxConcurrentHandlers(1))
 	s.Send(t, streamRequest("s#1", 1, `{"count":2}`))
 	partIs(t, nextPart(t, s), "s#1", 1)
 	start := time.Now()
@@ -160,7 +160,7 @@ func TestNoCreditWithinTheBoundEndsWithTimeout(t *testing.T) {
 func TestAStreamHandlersFailureEndsTheStream(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
+		is(t, StreamingQueryHandler(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
 			if q.Fail == "panic" {
 				panic("out of ink")
 			}
@@ -189,7 +189,7 @@ func TestAStreamHandlersFailureEndsTheStream(t *testing.T) {
 
 func TestAStreamHoldsItsPermitUntilItEnds(t *testing.T) {
 	hub := fakehub.Start(t)
-	_, s := serving(t, hub, func(app *App) { is(t, HandleStream(app, listOrders), nil) }, MaxConcurrent(1))
+	_, s := serving(t, hub, func(app *App) { is(t, StreamingQueryHandler(app, listOrders), nil) }, MaxConcurrentHandlers(1))
 	s.Send(t, streamRequest("s#1", 1, `{"count":2}`))
 	is(t, s.RecvPart(t).GetSeq(), uint64(1))
 	s.Nothing(t, 300*ms, "permits") // the handler waits for credit, holding its permit
@@ -202,9 +202,9 @@ func TestAStreamHoldsItsPermitUntilItEnds(t *testing.T) {
 func TestModeMismatchIsInvalidRequest(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, listOrders), nil)
-		is(t, HandleQuery(app, get), nil)
-		is(t, HandleCommand(app, place), nil)
+		is(t, StreamingQueryHandler(app, listOrders), nil)
+		is(t, QueryHandler(app, get), nil)
+		is(t, CommandHandler(app, place), nil)
 	})
 	// A unary request to a streaming handler: a Reply.
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "q-1", Kind: hubpb.RequestKind_QUERY, Type: "orders.ListOrders", Payload: []byte(`{}`)}))
@@ -240,8 +240,8 @@ func TestModeMismatchIsInvalidRequest(t *testing.T) {
 
 func TestStreamAnswersOnTheArrivalStream(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)
-	app := newApp(t, Hubs(a.Addr(), b.Addr()))
-	is(t, HandleStream(app, listOrders), nil)
+	app := newApp(t, HubAddress(a.Addr(), b.Addr()))
+	is(t, StreamingQueryHandler(app, listOrders), nil)
 	is(t, app.Start(context.Background()), nil)
 	sa, sb := a.Next(t), b.Next(t)
 	sa.RecvRegister(t)
@@ -262,12 +262,12 @@ func TestAStreamOnALostArrivalStreamEnds(t *testing.T) {
 	hub := fakehub.Start(t)
 	sent := make(chan error, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
+		is(t, StreamingQueryHandler(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
 			err := listOrders(ctx, q, w)
 			sent <- err
 			return err
 		}), nil)
-	}, MaxConcurrent(1), ReconnectBackoff(50*ms, 200*ms))
+	}, MaxConcurrentHandlers(1), ReconnectBackoff(50*ms, 200*ms))
 	s.Send(t, streamRequest("s#1", 1, `{"count":2}`))
 	is(t, nextPart(t, s).GetSeq(), uint64(1))
 	s.Close(codes.Unavailable, "restart") // UNAVAILABLE: the handler waiting for credit stops at once
@@ -284,36 +284,36 @@ func TestAStreamOnALostArrivalStreamEnds(t *testing.T) {
 
 func TestStreamCreditTimeoutMustBePositive(t *testing.T) {
 	for _, d := range []time.Duration{0, -s, 500 * time.Microsecond} {
-		_, err := New(Service("orders-service"), Hubs("localhost:7000"), StreamCreditTimeout(d))
+		_, err := New(ServiceName("orders-service"), HubAddress("localhost:7000"), StreamCreditTimeout(d))
 		if err == nil || !strings.Contains(err.Error(), "StreamCreditTimeout") {
 			t.Fatalf("StreamCreditTimeout(%v): got %v, want an error naming it", d, err)
 		}
 	}
-	app, err := New(Service("orders-service"), Hubs("localhost:7000"), StreamCreditTimeout(2*s))
+	app, err := New(ServiceName("orders-service"), HubAddress("localhost:7000"), StreamCreditTimeout(2*s))
 	is(t, err, nil)
 	is(t, app.cfg.timings.creditWait, 2*s)
 }
 
-func TestHandleStreamRegistersAQueryType(t *testing.T) {
+func TestStreamingQueryHandlerRegistersAQueryType(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleStream(app, listOrders), nil)
-	is(t, HandleStream(app, func(context.Context, GetStock, *StreamWriter[Stock]) error { return nil }, Shared()), nil)
-	is(t, HandleQuery(app, get), nil)
-	if HandleQuery(app, func(context.Context, ListOrders) (Empty, error) { return Empty{}, nil }) == nil {
+	app := newApp(t, HubAddress(hub.Addr()))
+	is(t, StreamingQueryHandler(app, listOrders), nil)
+	is(t, StreamingQueryHandler(app, func(context.Context, GetStock, *StreamWriter[Stock]) error { return nil }, Shared()), nil)
+	is(t, QueryHandler(app, get), nil)
+	if QueryHandler(app, func(context.Context, ListOrders) (Empty, error) { return Empty{}, nil }) == nil {
 		t.Fatal("a type registered both as a streaming query and a query was accepted")
 	}
-	if HandleStream[GetOrder, Receipt](app, nil) == nil {
+	if StreamingQueryHandler[GetOrder, Receipt](app, nil) == nil {
 		t.Fatal("a nil streaming handler was accepted")
 	}
-	if HandleStream[Message, Receipt](app, func(context.Context, Message, *StreamWriter[Receipt]) error { return nil }) == nil {
+	if StreamingQueryHandler[Message, Receipt](app, func(context.Context, Message, *StreamWriter[Receipt]) error { return nil }) == nil {
 		t.Fatal("an interface type parameter was accepted")
 	}
 	is(t, app.Start(context.Background()) != nil, true) // the registration errors are kept
-	app2 := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleStream(app2, listOrders), nil)
-	is(t, HandleStream(app2, func(context.Context, GetStock, *StreamWriter[Stock]) error { return nil }, Shared()), nil)
-	is(t, HandleQuery(app2, get), nil)
+	app2 := newApp(t, HubAddress(hub.Addr()))
+	is(t, StreamingQueryHandler(app2, listOrders), nil)
+	is(t, StreamingQueryHandler(app2, func(context.Context, GetStock, *StreamWriter[Stock]) error { return nil }, Shared()), nil)
+	is(t, QueryHandler(app2, get), nil)
 	is(t, app2.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, strings.Join(r.GetQueryTypes(), ","), "orders.GetOrder,orders.ListOrders")
@@ -328,7 +328,7 @@ func TestASendWaitingBehindAnotherHonoursItsContext(t *testing.T) {
 	}
 	second := make(chan result, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, func(ctx context.Context, _ ListOrders, w *StreamWriter[OrderLine]) error {
+		is(t, StreamingQueryHandler(app, func(ctx context.Context, _ ListOrders, w *StreamWriter[OrderLine]) error {
 			// No credit: the first Send waits, holding the writer (polled at most 5 s, off the test
 			// goroutine).
 			go func() { _ = w.Send(ctx, OrderLine{N: 1}) }()

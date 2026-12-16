@@ -35,7 +35,7 @@ func (ExternalReceipt) MessageType() string { return "orders.ChargeReceipt" }
 func externalTestApp(t *testing.T) (*App, *MemoryMessageStore) {
 	t.Helper()
 	store := NewMemoryMessageStore()
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	return app, store
 }
 
@@ -44,16 +44,16 @@ func externalKey(key string) SendOption { return Header("idempotency-key", key) 
 func TestExternalCallIdempotencyReturnsFirstResult(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	first, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	first, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	second, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestExternalCallIdempotencyReturnsFirstResult(t *testing.T) {
 	if record.Status != ExternalCallSucceeded || record.Attempts != 1 || record.Owner != "" || !record.LeaseUntil.IsZero() {
 		t.Fatalf("the settled record: %+v", record)
 	}
-	third, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-2"))
+	third, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-2"))
 	if err != nil || third.Ticket != 2 {
 		t.Fatalf("another key: %+v, %v", third, err)
 	}
@@ -83,7 +83,7 @@ func TestTheFirstExternalCallWins(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		n := bodies.Add(1)
 		if n == 1 {
 			started <- struct{}{}
@@ -98,7 +98,7 @@ func TestTheFirstExternalCallWins(t *testing.T) {
 		err     error
 	}, 1)
 	go func() {
-		receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+		receipt, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 		firstDone <- struct {
 			receipt ExternalReceipt
 			err     error
@@ -110,7 +110,7 @@ func TestTheFirstExternalCallWins(t *testing.T) {
 		record.Attempts != 1 || record.Owner == "" || !record.LeaseUntil.Equal(t0.Add(5*time.Minute)) {
 		t.Fatalf("the in-progress record: %+v, %v", record, err)
 	}
-	_, secondErr := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, secondErr := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsRetryable(secondErr) {
 		t.Fatalf("the call in flight: %v, want retryable", secondErr)
 	}
@@ -135,13 +135,13 @@ func TestTheFirstExternalCallWins(t *testing.T) {
 func TestAFailedExternalCallReplaysTheStoredError(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		return ExternalReceipt{}, errors.New("card declined")
 	}); err != nil {
 		t.Fatal(err)
 	}
-	first, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	first, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err == nil {
 		t.Fatalf("the failed call answered %+v", first)
 	}
@@ -149,7 +149,7 @@ func TestAFailedExternalCallReplaysTheStoredError(t *testing.T) {
 	if !errors.As(err, &firstError) || firstError.Code != CodeHandlerError || firstError.Message != "card declined" {
 		t.Fatalf("the first error: %v", err)
 	}
-	_, err = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err = Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err == nil || !strings.Contains(err.Error(), "card declined") {
 		t.Fatalf("the replayed error: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestAFailedExternalCallReplaysTheStoredError(t *testing.T) {
 func TestARetryableExternalCallRunsAgain(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		if bodies.Add(1) == 1 {
 			return ExternalReceipt{}, Retryable(errors.New("partner busy"))
 		}
@@ -176,7 +176,7 @@ func TestARetryableExternalCallRunsAgain(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsRetryable(err) {
 		t.Fatalf("the retryable failure: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestARetryableExternalCallRunsAgain(t *testing.T) {
 	if record, err := store.ExternalCalls().Find(context.Background(), "job-1"); err != nil || record != nil {
 		t.Fatalf("the record after the retryable failure: %+v, %v", record, err)
 	}
-	second, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	second, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || second.Ticket != 7 || bodies.Load() != 2 {
 		t.Fatalf("the retried call: %+v, %v, bodies %d", second, err, bodies.Load())
 	}
@@ -196,13 +196,13 @@ func TestARetryableExternalCallRunsAgain(t *testing.T) {
 func TestAnUnknownExternalOutcomeStaysUnknown(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		return ExternalReceipt{}, UnknownOutcome(errors.New("connection reset after the request"))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsUnknownOutcome(err) {
 		t.Fatalf("the unknown outcome: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestAnUnknownExternalOutcomeStaysUnknown(t *testing.T) {
 	if err != nil || record == nil || record.Status != ExternalCallUnknown {
 		t.Fatalf("the unknown record: %+v, %v", record, err)
 	}
-	_, err = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err = Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsUnknownOutcome(err) || bodies.Load() != 1 {
 		t.Fatalf("the repeated unknown outcome: %v, bodies %d", err, bodies.Load())
 	}
@@ -231,13 +231,13 @@ func TestALapsedCallIsGivenUpAsUnknown(t *testing.T) {
 	}
 	app.now = func() time.Time { return t0.Add(2 * time.Minute) }
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		return ExternalReceipt{}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsUnknownOutcome(err) {
 		t.Fatalf("the lapsed call: %v", err)
 	}
@@ -261,12 +261,12 @@ func TestALapsedCallIsTakenOverWhenThePartnerIsIdempotent(t *testing.T) {
 	}
 	app.now = func() time.Time { return t0.Add(2 * time.Minute) }
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}, ExternalIdempotent()); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	receipt, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || receipt.Ticket != 1 || bodies.Load() != 1 {
 		t.Fatalf("the taken-over call: %+v, %v, bodies %d", receipt, err, bodies.Load())
 	}
@@ -279,13 +279,13 @@ func TestALapsedCallIsTakenOverWhenThePartnerIsIdempotent(t *testing.T) {
 func TestAMissingIdempotencyKeyIsAHandlerError(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		return ExternalReceipt{}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"})
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"})
 	if err == nil || !strings.Contains(err.Error(), "idempotency-key") {
 		t.Fatalf("the missing key: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestAMissingIdempotencyKeyIsAHandlerError(t *testing.T) {
 func TestAnExternalCallRecordSurvivesTheCallersRollback(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -310,7 +310,7 @@ func TestAnExternalCallRecordSurvivesTheCallersRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := Send[ExternalReceipt](txctx, app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	first, err := Send[ExternalReceipt](txctx, app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestAnExternalCallRecordSurvivesTheCallersRollback(t *testing.T) {
 	if err != nil || record == nil || record.Status != ExternalCallSucceeded {
 		t.Fatalf("the record after the rollback: %+v, %v", record, err)
 	}
-	second, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	second, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || second != first || bodies.Load() != 1 {
 		t.Fatalf("the replay after the rollback: %+v, %v, bodies %d", second, err, bodies.Load())
 	}
@@ -367,15 +367,15 @@ func TestALapsedCallIsNotGivenUpOverAChangedRecord(t *testing.T) {
 	racing := &racingExternalCalls{ExternalCallStore: base.ExternalCalls(), base: base.ExternalCalls(),
 		key: "job-1", reply: `{"id":"c-1","ticket":42}`, now: t0.Add(2 * time.Minute)}
 	store := &racingExternalStore{MemoryMessageStore: base, calls: racing}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	app.now = func() time.Time { return t0.Add(2 * time.Minute) }
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	receipt, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || receipt.Ticket != 42 {
 		t.Fatalf("the changed record's reply: %+v, %v", receipt, err)
 	}
@@ -400,15 +400,15 @@ func TestALapsedCallIsNotTakenOverOverAChangedRecord(t *testing.T) {
 	racing := &racingExternalCalls{ExternalCallStore: base.ExternalCalls(), base: base.ExternalCalls(),
 		key: "job-1", reply: `{"id":"c-1","ticket":42}`, now: t0.Add(2 * time.Minute)}
 	store := &racingExternalStore{MemoryMessageStore: base, calls: racing}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	app.now = func() time.Time { return t0.Add(2 * time.Minute) }
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}, ExternalIdempotent()); err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	receipt, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || receipt.Ticket != 42 {
 		t.Fatalf("the changed record's reply: %+v, %v", receipt, err)
 	}
@@ -418,8 +418,8 @@ func TestALapsedCallIsNotTakenOverOverAChangedRecord(t *testing.T) {
 }
 
 func TestAnIdempotentCommandNeedsAMessageStore(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), OutboxEnabled(false))
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	app := newApp(t, HubAddress("127.0.0.1:1"), OutboxEnabled(false))
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -471,9 +471,9 @@ func (s *unsupportedExternalStore) ExternalCalls() ExternalCallStore {
 }
 
 func TestAnIdempotentCommandProbesTheExternalCallPort(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(&noExternalCallsStore{MemoryMessageStore: NewMemoryMessageStore()}),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(&noExternalCallsStore{MemoryMessageStore: NewMemoryMessageStore()}),
 		OutboxEnabled(false))
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -483,9 +483,9 @@ func TestAnIdempotentCommandProbesTheExternalCallPort(t *testing.T) {
 		!strings.Contains(err.Error(), "does not provide") {
 		t.Fatalf("Start without external calls: %v", err)
 	}
-	unmarked := newApp(t, Hubs("127.0.0.1:1"), WithStore(&unsupportedExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
+	unmarked := newApp(t, HubAddress("127.0.0.1:1"), WithStore(&unsupportedExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
 		OutboxEnabled(false))
-	if err := HandleIdempotentCommand(unmarked, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(unmarked, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -498,9 +498,9 @@ func TestAnIdempotentCommandProbesTheExternalCallPort(t *testing.T) {
 
 func TestAnIdempotentOnlyServiceStartsWithoutAnEventStore(t *testing.T) {
 	store := NewMemoryMessageStore()
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -508,7 +508,7 @@ func TestAnIdempotentOnlyServiceStartsWithoutAnEventStore(t *testing.T) {
 	if err := app.Start(context.Background()); err != nil {
 		t.Fatalf("Start without an event store: %v", err)
 	}
-	receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	receipt, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || receipt.Ticket != 1 {
 		t.Fatalf("the idempotent command after Start: %+v, %v", receipt, err)
 	}
@@ -517,7 +517,7 @@ func TestAnIdempotentOnlyServiceStartsWithoutAnEventStore(t *testing.T) {
 func TestL4AdapterMarkers(t *testing.T) {
 	t.Run("in-process", func(t *testing.T) {
 		app, _ := externalTestApp(t)
-		if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+		if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 			if c.Mode == "retryable" {
 				return ExternalReceipt{}, Retryable(errors.New("partner busy"))
 			}
@@ -525,7 +525,7 @@ func TestL4AdapterMarkers(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Mode: "retryable"}, externalKey("marker-r"))
+		_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Mode: "retryable"}, externalKey("marker-r"))
 		if !IsRetryable(err) {
 			t.Fatalf("the retryable marker: %v", err)
 		}
@@ -533,7 +533,7 @@ func TestL4AdapterMarkers(t *testing.T) {
 		if !errors.As(err, &protocol) || protocol.Code != CodeHandlerError || string(protocol.Details) != `{"snodra":"retryable"}` {
 			t.Fatalf("the retryable answer: %v", err)
 		}
-		_, err = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Mode: "unknown"}, externalKey("marker-u"))
+		_, err = Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Mode: "unknown"}, externalKey("marker-u"))
 		if !IsUnknownOutcome(err) {
 			t.Fatalf("the unknown-outcome marker: %v", err)
 		}
@@ -546,7 +546,7 @@ func TestL4AdapterMarkers(t *testing.T) {
 		hub := fakehub.Start(t)
 		store := NewMemoryMessageStore()
 		_, s := serving(t, hub, func(app *App) {
-			if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+			if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 				if c.Mode == "retryable" {
 					return ExternalReceipt{}, Retryable(errors.New("partner busy"))
 				}
@@ -577,7 +577,7 @@ func TestL4AdapterMarkers(t *testing.T) {
 		for i, marker := range []string{`{"snodra":"retryable"}`, `{"snodra":"unknown-outcome"}`} {
 			done := make(chan error, 1)
 			go func() {
-				_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey(fmt.Sprintf("read-%d", i)))
+				_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey(fmt.Sprintf("read-%d", i)))
 				done <- err
 			}()
 			req := s.RecvRequest(t)
@@ -615,13 +615,13 @@ func losingSucceedApp(t *testing.T, partner bool) (*App, *MemoryMessageStore, *l
 	t.Helper()
 	base := NewMemoryMessageStore()
 	store := &losingSucceedStore{MemoryMessageStore: base, calls: losingSucceedCalls{ExternalCallStore: base.ExternalCalls()}}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	var bodies atomic.Int64
 	opts := []HandlerOption{}
 	if partner {
 		opts = append(opts, ExternalIdempotent())
 	}
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}, opts...); err != nil {
 		t.Fatal(err)
@@ -633,7 +633,7 @@ func losingSucceedApp(t *testing.T, partner bool) (*App, *MemoryMessageStore, *l
 // A body that ran but whose record cannot say so is an unknown outcome, never a success.
 func TestAnUnrecordedExternalSuccessIsUnknown(t *testing.T) {
 	app, base, _ := losingSucceedApp(t, false)
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsUnknownOutcome(err) {
 		t.Fatalf("the unrecorded success: %v", err)
 	}
@@ -646,7 +646,7 @@ func TestAnUnrecordedExternalSuccessIsUnknown(t *testing.T) {
 // With a de-duplicating partner, the same case is retryable and leaves the record for its lease.
 func TestAnUnrecordedExternalSuccessIsRetryableForADeDuplicatingPartner(t *testing.T) {
 	app, base, _ := losingSucceedApp(t, true)
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsRetryable(err) {
 		t.Fatalf("the unrecorded success with a de-duplicating partner: %v", err)
 	}
@@ -658,10 +658,10 @@ func TestAnUnrecordedExternalSuccessIsRetryableForADeDuplicatingPartner(t *testi
 
 func TestExternalIdempotentAppliesToIdempotentCommandsOnly(t *testing.T) {
 	app, _ := externalTestApp(t)
-	err := HandleCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	err := CommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{}, nil
 	}, ExternalIdempotent())
-	if err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+	if err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 		t.Fatalf("ExternalIdempotent on a plain command: %v", err)
 	}
 }
@@ -710,10 +710,10 @@ func TestASagaCommandResentAfterALostMarkRunsTheAdapterOnce(t *testing.T) {
 	store := &markFailStore{MemoryMessageStore: base}
 	store.sagas = base.Sagas()
 	store.sagas.Dispatch = &markFailDispatch{SagaDispatchStore: store.sagas.Dispatch}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -769,13 +769,13 @@ func TestASagaCommandResentAfterALostMarkRunsTheAdapterOnce(t *testing.T) {
 func TestAnAdapterPanicIsAnUnknownOutcome(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		panic("adapter exploded")
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsUnknownOutcome(err) {
 		t.Fatalf("the adapter panic: %v, want the unknown-outcome marker", err)
 	}
@@ -797,7 +797,7 @@ func TestAnAdapterPanicIsAnUnknownOutcome(t *testing.T) {
 func TestNestedExternalMarkers(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		if c.Mode == "retryable" {
 			return ExternalReceipt{}, fmt.Errorf("outer: %w", Retryable(errors.New("busy")))
@@ -806,7 +806,7 @@ func TestNestedExternalMarkers(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Mode: "retryable"}, externalKey("nested-r"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Mode: "retryable"}, externalKey("nested-r"))
 	if !IsRetryable(err) {
 		t.Fatalf("the nested retryable marker: %v", err)
 	}
@@ -817,7 +817,7 @@ func TestNestedExternalMarkers(t *testing.T) {
 	if record, err := store.ExternalCalls().Find(context.Background(), "nested-r"); err != nil || record != nil {
 		t.Fatalf("the nested retryable record: %+v, %v", record, err)
 	}
-	_, err = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Mode: "unknown"}, externalKey("nested-u"))
+	_, err = Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Mode: "unknown"}, externalKey("nested-u"))
 	if !IsUnknownOutcome(err) {
 		t.Fatalf("the nested unknown marker: %v", err)
 	}
@@ -894,7 +894,7 @@ func TestStoreFailuresBeforeTheBodyArePermanentHandlerErrors(t *testing.T) {
 			base := NewMemoryMessageStore()
 			failing := &failingExternalCalls{ExternalCallStore: base.ExternalCalls(), op: c.op, err: errors.New("store unavailable")}
 			store := &externalFailureStore{MemoryMessageStore: base, calls: failing}
-			app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+			app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 			app.now = func() time.Time { return t0.Add(2 * time.Minute) }
 			if c.seed {
 				if _, err := base.ExternalCalls().Insert(context.Background(), ExternalCall{
@@ -909,13 +909,13 @@ func TestStoreFailuresBeforeTheBodyArePermanentHandlerErrors(t *testing.T) {
 			if c.op == "takeover" {
 				opts = append(opts, ExternalIdempotent())
 			}
-			if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+			if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 				bodies.Add(1)
 				return ExternalReceipt{}, nil
 			}, opts...); err != nil {
 				t.Fatal(err)
 			}
-			_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+			_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 			var protocol *Error
 			if !errors.As(err, &protocol) || protocol.Code != CodeHandlerError || protocol.Message != "store unavailable" {
 				t.Fatalf("the %s failure: %v", c.op, err)
@@ -935,10 +935,10 @@ func TestAStoreFailureBeforeTheBodyIsAPermanentSagaFailure(t *testing.T) {
 	base := NewMemoryMessageStore()
 	failing := &failingExternalCalls{ExternalCallStore: base.ExternalCalls(), op: "insert", err: errors.New("store unavailable")}
 	store := &externalFailureStore{MemoryMessageStore: base, calls: failing}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		return ExternalReceipt{}, nil
 	}); err != nil {
@@ -985,9 +985,9 @@ func (s *typedNilExternalStore) ExternalCalls() ExternalCallStore {
 }
 
 func TestATypedNilExternalCallsPortIsRefusedAtStartup(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(&typedNilExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(&typedNilExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
 		OutboxEnabled(false))
-	if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -1000,18 +1000,18 @@ func TestATypedNilExternalCallsPortIsRefusedAtStartup(t *testing.T) {
 
 func TestIdempotentCommandRegistration(t *testing.T) {
 	t.Run("nil handler", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		err := HandleIdempotentCommand[ExternalCharge, ExternalReceipt](app, nil)
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		err := IdempotentCommandHandler[ExternalCharge, ExternalReceipt](app, nil)
 		if err == nil || !strings.Contains(err.Error(), "nil handler") {
 			t.Fatalf("the nil handler: %v", err)
 		}
 	})
 	t.Run("after Start", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), OutboxEnabled(false))
+		app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), OutboxEnabled(false))
 		if err := app.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
 		})
 		if !errors.Is(err, ErrRegistrationClosed) {
@@ -1019,18 +1019,18 @@ func TestIdempotentCommandRegistration(t *testing.T) {
 		}
 	})
 	t.Run("duplicate type", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
+		app := newApp(t, HubAddress("127.0.0.1:1"))
 		h := func(context.Context, ExternalCharge) (ExternalReceipt, error) { return ExternalReceipt{}, nil }
-		if err := HandleIdempotentCommand(app, h); err != nil {
+		if err := IdempotentCommandHandler(app, h); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleIdempotentCommand(app, h); err == nil || !strings.Contains(err.Error(), "already registered") {
+		if err := IdempotentCommandHandler(app, h); err == nil || !strings.Contains(err.Error(), "already registered") {
 			t.Fatalf("the duplicate: %v", err)
 		}
 	})
 	t.Run("Shared", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
 		}, Shared())
 		if err == nil || !strings.Contains(err.Error(), "commands are never shared") {
@@ -1038,22 +1038,22 @@ func TestIdempotentCommandRegistration(t *testing.T) {
 		}
 	})
 	t.Run("ExternalIdempotent on a query, stream or subscription", func(t *testing.T) {
-		query := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleQuery(query, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		query := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := QueryHandler(query, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
-		}, ExternalIdempotent()); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+		}, ExternalIdempotent()); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the query: %v", err)
 		}
-		stream := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleStream[ExternalCharge, ExternalReceipt](stream,
+		stream := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := StreamingQueryHandler[ExternalCharge, ExternalReceipt](stream,
 			func(context.Context, ExternalCharge, *StreamWriter[ExternalReceipt]) error { return nil },
-			ExternalIdempotent()); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			ExternalIdempotent()); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the stream: %v", err)
 		}
-		subscription := newApp(t, Hubs("127.0.0.1:1"))
-		if _, err := HandleSubscription[ExternalCharge, ExternalReceipt, ExternalReceipt](subscription,
+		subscription := newApp(t, HubAddress("127.0.0.1:1"))
+		if _, err := SubscriptionQueryHandler[ExternalCharge, ExternalReceipt, ExternalReceipt](subscription,
 			func(context.Context, ExternalCharge) (ExternalReceipt, error) { return ExternalReceipt{}, nil },
-			ExternalIdempotent()); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			ExternalIdempotent()); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the subscription: %v", err)
 		}
 	})
@@ -1069,7 +1069,7 @@ func TestAKeyFromTheMessageIsUsed(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
 	var seen sync.Map
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}, IdempotencyKey(func(c ExternalCharge, info MessageInfo) string {
 		seen.Store(info.Headers["idempotency-key"], info.Type)
@@ -1077,11 +1077,11 @@ func TestAKeyFromTheMessageIsUsed(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	first, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Amount: 10}, externalKey("job-1"))
+	first, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Amount: 10}, externalKey("job-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Amount: 20}, externalKey("job-2"))
+	second, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Amount: 20}, externalKey("job-2"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1101,7 +1101,7 @@ func TestAKeyFromTheMessageIsUsed(t *testing.T) {
 		}
 	}
 	// Without any header the derived key is enough.
-	third, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-2"})
+	third, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-2"})
 	if err != nil || third.Ticket != 2 {
 		t.Fatalf("another charge without a header: %+v, %v", third, err)
 	}
@@ -1121,13 +1121,13 @@ func TestABlankDerivedKeyIsAHandlerError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			app, store := externalTestApp(t)
 			var bodies atomic.Int64
-			if err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+			if err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 				bodies.Add(1)
 				return ExternalReceipt{}, nil
 			}, IdempotencyKey(tc.key)); err != nil {
 				t.Fatal(err)
 			}
-			_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+			_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 			var protocol *Error
 			if !errors.As(err, &protocol) || protocol.Code != CodeHandlerError ||
 				!strings.Contains(err.Error(), "orders.Charge") || !strings.Contains(err.Error(), tc.want) {
@@ -1152,8 +1152,8 @@ func TestABlankDerivedKeyIsAHandlerError(t *testing.T) {
 // and it applies to an idempotent command only.
 func TestIdempotencyKeyRegistration(t *testing.T) {
 	t.Run("another message type", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
 		}, IdempotencyKey(func(PlaceOrder, MessageInfo) string { return "k" }))
 		if err == nil || !strings.Contains(err.Error(), "IdempotencyKey") || !strings.Contains(err.Error(), "orders.Charge") {
@@ -1161,8 +1161,8 @@ func TestIdempotencyKeyRegistration(t *testing.T) {
 		}
 	})
 	t.Run("nil function", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		err := HandleIdempotentCommand(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		err := IdempotentCommandHandler(app, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
 		}, IdempotencyKey[ExternalCharge](nil))
 		if err == nil || !strings.Contains(err.Error(), "IdempotencyKey") {
@@ -1171,28 +1171,28 @@ func TestIdempotencyKeyRegistration(t *testing.T) {
 	})
 	t.Run("a plain command, query, stream or subscription", func(t *testing.T) {
 		key := IdempotencyKey(chargeKey)
-		command := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleCommand(command, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		command := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := CommandHandler(command, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
-		}, key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+		}, key); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the plain command: %v", err)
 		}
-		query := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleQuery(query, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
+		query := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := QueryHandler(query, func(context.Context, ExternalCharge) (ExternalReceipt, error) {
 			return ExternalReceipt{}, nil
-		}, key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+		}, key); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the query: %v", err)
 		}
-		stream := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleStream[ExternalCharge, ExternalReceipt](stream,
+		stream := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := StreamingQueryHandler[ExternalCharge, ExternalReceipt](stream,
 			func(context.Context, ExternalCharge, *StreamWriter[ExternalReceipt]) error { return nil },
-			key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			key); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the stream: %v", err)
 		}
-		subscription := newApp(t, Hubs("127.0.0.1:1"))
-		if _, err := HandleSubscription[ExternalCharge, ExternalReceipt, ExternalReceipt](subscription,
+		subscription := newApp(t, HubAddress("127.0.0.1:1"))
+		if _, err := SubscriptionQueryHandler[ExternalCharge, ExternalReceipt, ExternalReceipt](subscription,
 			func(context.Context, ExternalCharge) (ExternalReceipt, error) { return ExternalReceipt{}, nil },
-			key); err == nil || !strings.Contains(err.Error(), "HandleIdempotentCommand") {
+			key); err == nil || !strings.Contains(err.Error(), "IdempotentCommandHandler") {
 			t.Fatalf("the subscription: %v", err)
 		}
 	})
@@ -1206,7 +1206,7 @@ func TestACancelledBodyLeavesTheCallInProgress(t *testing.T) {
 	t0 := time.Now()
 	app.now = func() time.Time { return t0 }
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		bodies.Add(1)
 		cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
 		cancel()
@@ -1217,7 +1217,7 @@ func TestACancelledBodyLeavesTheCallInProgress(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, err := Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err == nil {
 		t.Fatal("the cancelled call succeeded")
 	}
@@ -1226,7 +1226,7 @@ func TestACancelledBodyLeavesTheCallInProgress(t *testing.T) {
 		!record.LeaseUntil.Equal(t0.Add(5*time.Minute)) || record.Error != "" {
 		t.Fatalf("the record after the cancelled body: %+v, %v", record, err)
 	}
-	_, err = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err = Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if !IsRetryable(err) {
 		t.Fatalf("a repeat within the lease: %v, want retryable", err)
 	}
@@ -1243,7 +1243,7 @@ type cancelKey struct{}
 func TestASuccessAfterTheCallerWasCancelledIsRecorded(t *testing.T) {
 	app, store := externalTestApp(t)
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		n := bodies.Add(1)
 		cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
 		cancel()
@@ -1254,12 +1254,12 @@ func TestASuccessAfterTheCallerWasCancelledIsRecorded(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, _ = Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, _ = Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	record, err := store.ExternalCalls().Find(context.Background(), "job-1")
 	if err != nil || record == nil || record.Status != ExternalCallSucceeded {
 		t.Fatalf("the record after a success whose caller was cancelled: %+v, %v", record, err)
 	}
-	again, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	again, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || again.Ticket != 1 || bodies.Load() != 1 {
 		t.Fatalf("the repeat: %+v, %v, bodies %d", again, err, bodies.Load())
 	}
@@ -1269,7 +1269,7 @@ func TestASuccessAfterTheCallerWasCancelledIsRecorded(t *testing.T) {
 // record is reset, as for any retryable failure.
 func TestARetryableCancellationResetsTheRecord(t *testing.T) {
 	app, store := externalTestApp(t)
-	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)
 		cancel()
 		<-ctx.Done()
@@ -1279,7 +1279,7 @@ func TestARetryableCancellationResetsTheRecord(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, _ = Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, _ = Send[ExternalReceipt](context.WithValue(ctx, cancelKey{}, cancel), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if record, err := store.ExternalCalls().Find(context.Background(), "job-1"); err != nil || record != nil {
 		t.Fatalf("the record after a retryable cancellation: %+v, %v", record, err)
 	}
@@ -1322,7 +1322,7 @@ func TestAnIdempotentEventRunsItsBodyOnceAcrossRedeliveries(t *testing.T) {
 	observer := &ackObserver{EventStore: events}
 	app := idempotentEventsApp(t, store, observer)
 	var bodies, keys atomic.Int64
-	if err := HandleIdempotentEvent(app, func(e OrderPlaced, info MessageInfo) string {
+	if err := IdempotentEventHandler(app, func(e OrderPlaced, info MessageInfo) string {
 		keys.Add(1)
 		return shipKey(e, info)
 	}, func(context.Context, OrderPlaced) error {
@@ -1360,7 +1360,7 @@ func TestAnIdempotentEventFailureIsStored(t *testing.T) {
 	observer := &ackObserver{EventStore: events}
 	app := idempotentEventsApp(t, store, observer)
 	var bodies atomic.Int64
-	if err := HandleIdempotentEvent(app, shipKey, func(context.Context, OrderPlaced) error {
+	if err := IdempotentEventHandler(app, shipKey, func(context.Context, OrderPlaced) error {
 		bodies.Add(1)
 		return errors.New("the carrier refused the shipment")
 	}); err != nil {
@@ -1401,7 +1401,7 @@ func TestAnIdempotentEventWithoutAKeyFunctionUsesTheHeader(t *testing.T) {
 	observer := &ackObserver{EventStore: events}
 	app := idempotentEventsApp(t, store, observer)
 	var bodies atomic.Int64
-	if err := HandleIdempotentEvent(app, nil, func(context.Context, OrderPlaced) error {
+	if err := IdempotentEventHandler(app, nil, func(context.Context, OrderPlaced) error {
 		bodies.Add(1)
 		return nil
 	}); err != nil {
@@ -1447,7 +1447,7 @@ func TestALapsedIdempotentEventCall(t *testing.T) {
 				opts = append(opts, ExternalIdempotentEvent())
 			}
 			var bodies atomic.Int64
-			if err := HandleIdempotentEvent(app, shipKey, func(context.Context, OrderPlaced) error {
+			if err := IdempotentEventHandler(app, shipKey, func(context.Context, OrderPlaced) error {
 				bodies.Add(1)
 				return nil
 			}, opts...); err != nil {
@@ -1482,27 +1482,27 @@ func TestALapsedIdempotentEventCall(t *testing.T) {
 func TestIdempotentEventRegistration(t *testing.T) {
 	noop := func(context.Context, OrderPlaced) error { return nil }
 	t.Run("nil handler", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleIdempotentEvent[OrderPlaced](app, shipKey, nil); err == nil || !strings.Contains(err.Error(), "nil") {
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := IdempotentEventHandler[OrderPlaced](app, shipKey, nil); err == nil || !strings.Contains(err.Error(), "nil") {
 			t.Fatalf("the nil handler: %v", err)
 		}
 	})
 	t.Run("ExternalIdempotentEvent on a plain event handler", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleEvent(app, noop, ExternalIdempotentEvent()); err == nil || !strings.Contains(err.Error(), "HandleIdempotentEvent") {
-			t.Fatalf("ExternalIdempotentEvent on HandleEvent: %v", err)
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := EventHandler(app, noop, ExternalIdempotentEvent()); err == nil || !strings.Contains(err.Error(), "IdempotentEventHandler") {
+			t.Fatalf("ExternalIdempotentEvent on EventHandler: %v", err)
 		}
 	})
 	t.Run("in a named processor", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"))
-		if err := HandleIdempotentEvent(app, shipKey, noop, InProcessor("shipping")); err != nil {
+		app := newApp(t, HubAddress("127.0.0.1:1"))
+		if err := IdempotentEventHandler(app, shipKey, noop, ProcessingGroup("shipping")); err != nil {
 			t.Fatalf("an idempotent event handler in a processor: %v", err)
 		}
 	})
 	t.Run("a store without the external calls port", func(t *testing.T) {
-		app := newApp(t, Hubs("127.0.0.1:1"), WithStore(&typedNilExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
+		app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(&typedNilExternalStore{MemoryMessageStore: NewMemoryMessageStore()}),
 			WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
-		if err := HandleIdempotentEvent(app, shipKey, noop); err != nil {
+		if err := IdempotentEventHandler(app, shipKey, noop); err != nil {
 			t.Fatal(err)
 		}
 		err := app.Start(context.Background())
@@ -1569,7 +1569,7 @@ func TestABlockedRecordWriteFailsTheAttemptWithinTheLease(t *testing.T) {
 	app := idempotentEventsApp(t, store, observer, Logger(slog.New(recorder)))
 	app.externalLease = 200 * time.Millisecond
 	var bodies atomic.Int64
-	if err := HandleIdempotentEvent(app, shipKey, func(context.Context, OrderPlaced) error {
+	if err := IdempotentEventHandler(app, shipKey, func(context.Context, OrderPlaced) error {
 		bodies.Add(1)
 		return nil
 	}); err != nil {
@@ -1605,15 +1605,15 @@ func TestABlockedRecordWriteFailsTheAttemptWithinTheLease(t *testing.T) {
 func TestABlockedSettlementGivesUpWithinTheLease(t *testing.T) {
 	store := newBlockingExternalStore()
 	store.calls.blockSucceeds.Store(1)
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	app.externalLease = 200 * time.Millisecond
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: 1}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if elapsed := time.Since(began); elapsed > 5*time.Second {
 		t.Fatalf("the blocked settlement held the call %v", elapsed)
 	}
@@ -1634,16 +1634,16 @@ func TestABlockedSettlementGivesUpWithinTheLease(t *testing.T) {
 func TestABlockedBeginWriteIsRetryable(t *testing.T) {
 	store := newBlockingExternalStore()
 	store.calls.blockInserts.Store(1)
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false))
 	app.externalLease = 200 * time.Millisecond
 	var bodies atomic.Int64
-	if err := HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		return ExternalReceipt{ID: c.ID, Ticket: int(bodies.Add(1))}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	_, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	_, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if elapsed := time.Since(began); elapsed > 5*time.Second {
 		t.Fatalf("the blocked begin held the call %v", elapsed)
 	}
@@ -1656,7 +1656,7 @@ func TestABlockedBeginWriteIsRetryable(t *testing.T) {
 	if record, err := store.ExternalCalls().Find(context.Background(), "job-1"); err != nil || record != nil {
 		t.Fatalf("a record after the blocked begin: %+v, %v", record, err)
 	}
-	receipt, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1"))
+	receipt, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1"))
 	if err != nil || receipt.Ticket != 1 || bodies.Load() != 1 {
 		t.Fatalf("the retry: %+v, %v, bodies %d", receipt, err, bodies.Load())
 	}
@@ -1666,7 +1666,7 @@ func TestABlockedBeginWriteIsRetryable(t *testing.T) {
 // the record is FAILED, not left in progress.
 func TestABodysOwnTimeoutIsAFailure(t *testing.T) {
 	app, store := externalTestApp(t)
-	if err := HandleIdempotentCommand(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	if err := IdempotentCommandHandler(app, func(ctx context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		call, cancel := context.WithTimeout(ctx, time.Millisecond)
 		defer cancel()
 		<-call.Done()
@@ -1674,7 +1674,7 @@ func TestABodysOwnTimeoutIsAFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1"}, externalKey("job-1")); err == nil {
+	if _, err := Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1"}, externalKey("job-1")); err == nil {
 		t.Fatal("the timed-out call succeeded")
 	}
 	record, err := store.ExternalCalls().Find(context.Background(), "job-1")
@@ -1689,7 +1689,7 @@ func TestACancelledDeliveryLeavesTheEventCallInProgress(t *testing.T) {
 	store := NewMemoryMessageStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
 	var bodies atomic.Int64
-	if err := HandleIdempotentEvent(app, func(e whHook, _ MessageInfo) string { return "print:" + e.JobID },
+	if err := IdempotentEventHandler(app, func(e whHook, _ MessageInfo) string { return "print:" + e.JobID },
 		func(ctx context.Context, e whHook) error {
 			bodies.Add(1)
 			cancel, _ := ctx.Value(cancelKey{}).(context.CancelFunc)

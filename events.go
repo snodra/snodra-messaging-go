@@ -121,8 +121,8 @@ func defaultEventSettings() eventSettings {
 	}
 }
 
-// An EventOption configures one event handler in [HandleEvent] or [HandleIdempotentEvent]: the
-// processor it runs in ([InProcessor]), [DisallowReplay] and, for an idempotent event handler,
+// An EventOption configures one event handler in [EventHandler] or [IdempotentEventHandler]: the
+// processor it runs in ([ProcessingGroup]), [DisallowReplay] and, for an idempotent event handler,
 // [ExternalIdempotentEvent].
 type EventOption func(*eventConfig)
 
@@ -131,36 +131,36 @@ type eventConfig struct {
 	processor      string
 	disallowReplay bool
 	// externalIdempotent says the partner of an idempotent event handler de-duplicates by the key
-	// ([ExternalIdempotentEvent]); it applies to HandleIdempotentEvent only.
+	// ([ExternalIdempotentEvent]); it applies to IdempotentEventHandler only.
 	externalIdempotent bool
 	err                error
 }
 
-// InProcessor runs the event handler in the named processor: its own subscription
+// ProcessingGroup runs the event handler in the named processor: its own subscription
 // "<prefix>.<name>" (the prefix is [SubscriptionPrefix], the service name by default), its own
 // stage-1 markers ("processor:<name>:<eventId>") and its own read of the events, so one event
 // type handled in two processors reaches both and a failure in one does not affect the other. A name matches [a-z0-9][a-z0-9-]{0,47} (at most 48 characters)
 // and is never "default", where handlers registered without this option run. Every instance of
 // the service that runs the handler reads the processor's subscription; the instances share its
 // segments.
-func InProcessor(name string) EventOption {
+func ProcessingGroup(name string) EventOption {
 	return func(c *eventConfig) {
 		name = strings.TrimSpace(name)
 		switch {
 		case name == "":
-			c.err = errors.New("InProcessor needs a non-empty name")
+			c.err = errors.New("ProcessingGroup needs a non-empty name")
 		case name == DefaultProcessor:
-			c.err = errors.New("there is no named processor \"default\": handlers without InProcessor run there")
+			c.err = errors.New("there is no named processor \"default\": handlers without ProcessingGroup run there")
 		case !processorName.MatchString(name):
-			c.err = fmt.Errorf("InProcessor(%q): a processor name matches [a-z0-9][a-z0-9-]{0,47}", name)
+			c.err = fmt.Errorf("ProcessingGroup(%q): a processor name matches [a-z0-9][a-z0-9-]{0,47}", name)
 		default:
 			c.processor = name
 		}
 	}
 }
 
-// HandleEvent registers h as a handler of the event type E, by E's MessageType. The handler runs
-// in the [DefaultProcessor] unless [InProcessor] names another processor; several handlers of one
+// EventHandler registers h as a handler of the event type E, by E's MessageType. The handler runs
+// in the [DefaultProcessor] unless [ProcessingGroup] names another processor; several handlers of one
 // type in one processor all run, in registration order, and an error in one fails the record.
 //
 // A handler of a delivered event runs in the processor's transaction with the event's
@@ -180,7 +180,7 @@ func InProcessor(name string) EventOption {
 // Commands, queries and subscription queries need neither. See
 // https://snodra.damoreira.com/docs/library-authors/messages/ (Events) and
 // https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/ (The rule).
-func HandleEvent[E Message](app *App, h func(context.Context, E) error, opts ...EventOption) error {
+func EventHandler[E Message](app *App, h func(context.Context, E) error, opts ...EventOption) error {
 	return registerEvent[E](app, h == nil, false, opts, func(string, eventConfig) eventInvoker {
 		return func(ctx context.Context, codec PayloadCodec, payload []byte) error {
 			event, err := decodeMessage[E](codec, payload)
@@ -220,7 +220,7 @@ func registerEvent[E Message](app *App, nilHandler, idempotent bool, opts []Even
 	}
 	if cfg.externalIdempotent && !idempotent {
 		return app.addEventHandler(&eventHandler{name: name},
-			fmt.Errorf("snodra: ExternalIdempotentEvent applies to HandleIdempotentEvent (%s)", name))
+			fmt.Errorf("snodra: ExternalIdempotentEvent applies to IdempotentEventHandler (%s)", name))
 	}
 	processor := cfg.processor
 	if processor == "" {
@@ -324,7 +324,8 @@ func Key(key string) PublishOption {
 // be told apart from one that publishes at startup. See
 // https://snodra.damoreira.com/docs/library-authors/messages/ (Event headers) and
 // https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/ (The rule).
-func Publish[E Message](ctx context.Context, app *App, e E, opts ...PublishOption) error {
+func Publish[E Message](ctx context.Context, bus EventBus, e E, opts ...PublishOption) error {
+	app := bus.app
 	if app == nil {
 		return errors.New("snodra: Publish on a nil App")
 	}

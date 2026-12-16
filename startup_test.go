@@ -68,7 +68,7 @@ func (s *lifecycleStore) calls() (initCalls, checkCalls int, clock func() time.T
 // store and an event store.
 func TestACommandOnlyServiceStartsWithoutStores(t *testing.T) {
 	app := eventsApp(t)
-	if err := HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }); err != nil {
+	if err := CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -84,7 +84,7 @@ func TestACommandOnlyServiceStartsWithoutStores(t *testing.T) {
 func TestAnEventHandlerWithoutStoresFailsAtStart(t *testing.T) {
 	register := func(app *App) {
 		t.Helper()
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,22 +120,22 @@ func TestPublishWithoutAddOnsNamesThem(t *testing.T) {
 	if err := app.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	err := Publish(context.Background(), app, OrderPlaced{OrderID: "o-1"})
+	err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "o-1"})
 	if err == nil || !strings.Contains(err.Error(), "message store") || !strings.Contains(err.Error(), "WithStore") {
 		t.Fatalf("Publish without stores: %v", err)
 	}
 	withStore := eventsApp(t, WithStore(NewMemoryMessageStore()))
-	err = Publish(context.Background(), withStore, OrderPlaced{OrderID: "o-1"})
+	err = Publish(context.Background(), withStore.Events(), OrderPlaced{OrderID: "o-1"})
 	if err == nil || !strings.Contains(err.Error(), "event store") || !strings.Contains(err.Error(), "WithEventStore") {
 		t.Fatalf("Publish without an event store: %v", err)
 	}
 	withEvents := eventsApp(t, WithEventStore(NewMemoryEventStore()))
-	err = Publish(context.Background(), withEvents, OrderPlaced{OrderID: "o-1"})
+	err = Publish(context.Background(), withEvents.Events(), OrderPlaced{OrderID: "o-1"})
 	if err == nil || !strings.Contains(err.Error(), "message store") {
 		t.Fatalf("Publish without a message store: %v", err)
 	}
 	var nilApp *App
-	if err := Publish(context.Background(), nilApp, OrderPlaced{}); err == nil {
+	if err := Publish(context.Background(), nilApp.Events(), OrderPlaced{}); err == nil {
 		t.Fatal("Publish on a nil App succeeded")
 	}
 }
@@ -228,7 +228,7 @@ func TestABackgroundErrorIsLogged(t *testing.T) {
 
 // An empty events source is refused.
 func TestEventsSourceIsRequired(t *testing.T) {
-	if _, err := New(Service("orders-service"), Hubs("127.0.0.1:1"), EventsSource(" ")); err == nil ||
+	if _, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"), EventsSource(" ")); err == nil ||
 		!strings.Contains(err.Error(), "EventsSource") {
 		t.Fatalf("New: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestEventsSourceIsRequired(t *testing.T) {
 func TestAStoreWithoutALifecycleIsAccepted(t *testing.T) {
 	store := silentStore{MessageStore: NewMemoryMessageStore()}
 	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {

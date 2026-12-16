@@ -138,18 +138,18 @@ func pairFiles(t testing.TB, dir string, l leaf) (certFile, keyFile string) {
 func TestTLSWithTheOperatorsCA(t *testing.T) {
 	ca := newTestCA(t, "operator CA")
 	hub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), nil))
-	startApp(t, Hubs(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}))
+	startApp(t, HubAddress(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}))
 	is(t, hub.Next(t).RecvRegister(t).GetServiceName(), "orders-service")
 }
 
 func TestTLSRefusesAnotherCAOrName(t *testing.T) {
 	ca, other := newTestCA(t, "operator CA"), newTestCA(t, "another CA")
 	strange := fakehub.Start(t, fakehub.WithTLS(other.server(t, "hub.test"), nil))
-	startApp(t, Hubs(strange.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}))
+	startApp(t, HubAddress(strange.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}))
 	strange.NoStreamWithin(t, 2*time.Second)
 
 	named := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), nil))
-	startApp(t, Hubs(named.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "other.test"}))
+	startApp(t, HubAddress(named.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "other.test"}))
 	named.NoStreamWithin(t, 2*time.Second)
 }
 
@@ -157,7 +157,7 @@ func TestTheCAFileIsReadAgainAtEveryConnect(t *testing.T) {
 	old, renewed := newTestCA(t, "old CA"), newTestCA(t, "renewed CA")
 	caFile := old.caFile(t)
 	hub := fakehub.Start(t, fakehub.WithTLS(renewed.server(t, "hub.test"), nil))
-	startApp(t, Hubs(hub.Addr()), TLS(TLSConfig{CAFile: caFile, ServerName: "hub.test"}))
+	startApp(t, HubAddress(hub.Addr()), TLS(TLSConfig{CAFile: caFile, ServerName: "hub.test"}))
 	hub.NoStreamWithin(t, 300*ms)
 	writeFile(t, caFile, string(renewed.pem))
 	hub.Next(t).RecvRegister(t)
@@ -167,7 +167,7 @@ func TestTheClientCertificateIsPresented(t *testing.T) {
 	ca := newTestCA(t, "operator CA")
 	hub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), ca.pool()))
 	certFile, keyFile := pairFiles(t, t.TempDir(), ca.client(t, "orders-service", time.Time{}))
-	startApp(t, Hubs(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	startApp(t, HubAddress(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile))
 	s := hub.Next(t)
 	s.RecvRegister(t)
@@ -185,9 +185,9 @@ func TestARenewedCertificateIsPresentedBeforeNotAfter(t *testing.T) {
 	certFile, keyFile := pairFiles(t, dir, first)
 	tm := scaled()
 	tm.certCheckInterval, tm.rollDelayMax = 50*ms, 0
-	app := newApp(t, Hubs(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	app := newApp(t, HubAddress(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile), withTimings(tm))
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }), nil)
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }), nil)
 	is(t, app.Start(context.Background()), nil)
 	s := hub.Next(t)
 	is(t, len(s.RecvRegister(t).GetCommandTypes()), 1)
@@ -212,7 +212,7 @@ func TestACertificateExpiredCloseIsAnOrdinaryReconnect(t *testing.T) { // SG-15'
 	ca := newTestCA(t, "operator CA")
 	hub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), ca.pool()))
 	certFile, keyFile := pairFiles(t, t.TempDir(), ca.client(t, "orders-service", time.Time{}))
-	app := startApp(t, Hubs(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	app := startApp(t, HubAddress(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile), ReconnectBackoff(50*ms, 3*s))
 	s := hub.Next(t)
 	s.RecvRegister(t)
@@ -235,7 +235,7 @@ func TestAnotherUnauthenticatedCloseOfACertificateSessionIsARefusal(t *testing.T
 	ca := newTestCA(t, "operator CA")
 	hub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), ca.pool()))
 	certFile, keyFile := pairFiles(t, t.TempDir(), ca.client(t, "orders-service", time.Time{}))
-	app := startApp(t, Hubs(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	app := startApp(t, HubAddress(hub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile), ReconnectBackoff(50*ms, 1*s))
 	s := hub.Next(t)
 	s.RecvRegister(t)
@@ -252,7 +252,7 @@ func TestAnotherUnauthenticatedCloseOfACertificateSessionIsARefusal(t *testing.T
 
 func TestAnUnauthenticatedCloseWithoutACertificateIsARefusal(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), Token(testToken))
+	app := startApp(t, HubAddress(hub.Addr()), Token(testToken))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -273,7 +273,7 @@ func TestACertificateForAnotherServiceIsRefusedAtStart(t *testing.T) {
 	ca := newTestCA(t, "operator CA")
 	dir := t.TempDir()
 	certFile, keyFile := pairFiles(t, dir, ca.client(t, "billing-service", time.Time{}))
-	_, err := New(Service("orders-service"), Hubs("hub:7000"), ClientCertificate(certFile, keyFile))
+	_, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), ClientCertificate(certFile, keyFile))
 	if err == nil || !strings.Contains(err.Error(), "billing-service") || !strings.Contains(err.Error(), "orders-service") {
 		t.Fatalf("New: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestAClientCertificatePairIsChecked(t *testing.T) {
 		{"an expired certificate", expiredCert, expiredKey, "expired"},
 		{"no service name", noSANCert, noSANKey, "snodra://service/"},
 	} {
-		_, err := New(Service("orders-service"), Hubs("hub:7000"), ClientCertificate(c.cert, c.key))
+		_, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), ClientCertificate(c.cert, c.key))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: %v", c.what, err)
 		}
@@ -323,7 +323,7 @@ func TestACredentialOverPlainTextIsWarnedOnce(t *testing.T) {
 	var buf lockedBuffer
 	rec := &logRecorder{}
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), Token(testToken),
+	app := startApp(t, HubAddress(hub.Addr()), Token(testToken),
 		Logger(slog.New(teeHandler{rec, slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})})))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetToken(), testToken) // the wire is unchanged
@@ -351,9 +351,9 @@ func TestACredentialOverPlainTextIsWarnedOnce(t *testing.T) {
 	ca := newTestCA(t, "operator CA")
 	tlsHub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), nil))
 	for name, opts := range map[string][]Option{
-		"TLS":           {Hubs(tlsHub.Addr()), Token(testToken), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"})},
-		"https://":      {Hubs("https://" + tlsHub.Addr()), JWT(staticSource{})},
-		"no credential": {Hubs(fakehub.Start(t).Addr())},
+		"TLS":           {HubAddress(tlsHub.Addr()), Token(testToken), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"})},
+		"https://":      {HubAddress("https://" + tlsHub.Addr()), JWT(staticSource{})},
+		"no credential": {HubAddress(fakehub.Start(t).Addr())},
 	} {
 		quiet := &logRecorder{}
 		startApp(t, append(opts, Logger(slog.New(quiet)))...)

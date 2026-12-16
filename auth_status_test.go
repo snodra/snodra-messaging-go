@@ -43,19 +43,19 @@ func noSecretIn(t *testing.T, status AuthStatus, secrets ...string) {
 }
 
 func TestAuthStatusReportsTheKindAndTheTokenExpiry(t *testing.T) {
-	is(t, newApp(t, Hubs("127.0.0.1:7000")).AuthStatus(), AuthStatus{Kind: "none"})
+	is(t, newApp(t, HubAddress("127.0.0.1:7000")).AuthStatus(), AuthStatus{Kind: "none"})
 
-	static := newApp(t, Hubs("127.0.0.1:7000"), Token(testToken)).AuthStatus()
+	static := newApp(t, HubAddress("127.0.0.1:7000"), Token(testToken)).AuthStatus()
 	is(t, static, AuthStatus{Kind: "token"})
 	noSecretIn(t, static, testToken)
 	file := t.TempDir() + "/token"
 	writeFile(t, file, testToken)
-	is(t, newApp(t, Hubs("127.0.0.1:7000"), TokenFile(file)).AuthStatus(), AuthStatus{Kind: "token"})
+	is(t, newApp(t, HubAddress("127.0.0.1:7000"), TokenFile(file)).AuthStatus(), AuthStatus{Kind: "token"})
 
 	// A JWT: the expiry of the token the streams present, once it was fetched.
 	e := newTokenEndpoint(t, 3600)
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()), JWT(e.source()))
+	app := newApp(t, HubAddress(hub.Addr()), JWT(e.source()))
 	before := app.AuthStatus()
 	is(t, before.Kind, "jwt")
 	is(t, before.TokenExpiresAt.IsZero(), true)
@@ -74,7 +74,7 @@ func TestAuthStatusReportsTheKindAndTheTokenExpiry(t *testing.T) {
 	notAfter := time.Now().Add(5 * time.Hour).Truncate(time.Second)
 	pair := ca.client(t, "orders-service", notAfter)
 	certFile, keyFile := pairFiles(t, t.TempDir(), pair)
-	cert := newApp(t, Hubs("127.0.0.1:7000"), TLS(TLSConfig{CAFile: ca.caFile(t)}), ClientCertificate(certFile, keyFile)).AuthStatus()
+	cert := newApp(t, HubAddress("127.0.0.1:7000"), TLS(TLSConfig{CAFile: ca.caFile(t)}), ClientCertificate(certFile, keyFile)).AuthStatus()
 	fp, end := fingerprintOf(t, pair)
 	is(t, cert.Kind, "certificate")
 	is(t, cert.CertificateFingerprint, fp)
@@ -87,7 +87,7 @@ func TestAuthStatusCountsFetchesRefreshesAndRotations(t *testing.T) {
 	// Every renewal is a fetch, and one credentials refresh on each registered stream.
 	e := newTokenEndpoint(t, 2)
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), JWT(e.source()))
+	app := startApp(t, HubAddress(hub.Addr()), JWT(e.source()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, ackEvery("hub-1", 200*ms))
@@ -106,7 +106,7 @@ func TestAuthStatusCountsFetchesRefreshesAndRotations(t *testing.T) {
 	failing := newTokenEndpoint(t, 3600)
 	failing.status.Store(http.StatusInternalServerError)
 	other := fakehub.Start(t)
-	refused := startApp(t, Hubs(other.Addr()), JWT(failing.source()), ReconnectBackoff(50*ms, 2*time.Second))
+	refused := startApp(t, HubAddress(other.Addr()), JWT(failing.source()), ReconnectBackoff(50*ms, 2*time.Second))
 	other.NoStreamWithin(t, 200*ms)
 	failed := refused.AuthStatus()
 	if !strings.Contains(failed.LastTokenError, "HTTP 500") || failed.TokenFetches < 2 {
@@ -125,7 +125,7 @@ func TestAuthStatusCountsFetchesRefreshesAndRotations(t *testing.T) {
 	certFile, keyFile := pairFiles(t, dir, first)
 	tm := scaled()
 	tm.certCheckInterval, tm.rollDelayMax = 50*ms, 0
-	rolled := newApp(t, Hubs(tlsHub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	rolled := newApp(t, HubAddress(tlsHub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile), withTimings(tm))
 	is(t, rolled.Start(context.Background()), nil)
 	ts := tlsHub.Next(t)

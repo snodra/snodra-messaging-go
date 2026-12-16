@@ -40,7 +40,7 @@ if err != nil {
 	return err
 }
 defer func() { _ = events.Close() }() // after the app shut down
-app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv(),
 	snodra.WithEventStore(events), // where the relay publishes and the processors read
 	snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
 )
@@ -100,7 +100,7 @@ if err != nil {
 	log.Fatal(err)
 }
 defer func() { _ = printer.Close() }() // after the app shut down
-app, err := snodra.New(snodra.FromEnv(), snodra.Service(service), snodra.WithStore(snodra.NewMemoryMessageStore()),
+app, err := snodra.New(snodra.FromEnv(), snodra.ServiceName(service), snodra.WithStore(snodra.NewMemoryMessageStore()),
 	snodra.ExternalSource("printer", printer, func(r snodra.ExternalRecord) (*snodra.TranslatedEvent, error) {
 		var n PrinterNotification
 		if err := json.Unmarshal(r.Payload, &n); err != nil {

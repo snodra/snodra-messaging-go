@@ -34,34 +34,36 @@ func TestEveryModeSendsBothVersionHeaders(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	ctx := context.Background()
 
-	sent := async(func() (ctPlaced, error) { return Send[ctPlaced](ctx, app, ctPlace{OrderID: "o-1"}) })
+	sent := async(func() (ctPlaced, error) { return Send[ctPlaced](ctx, app.Commands(), ctPlace{OrderID: "o-1"}) })
 	r := s.RecvRequest(t)
 	wantVersions(t, r.GetHeaders(), "2", "3")
 	s.Send(t, replyTo(r.GetId(), `{"orderId":"o-1"}`))
 	is(t, await(t, sent).err, nil)
 
 	// A reply that is not a versioned message is version 1; the payload version is the request's.
-	queried := async(func() (ctView, error) { return Query[ctView](ctx, app, ctGet{OrderID: "o-1"}) })
+	queried := async(func() (ctView, error) { return Send[ctView](ctx, app.Queries(), ctGet{OrderID: "o-1"}) })
 	r = s.RecvRequest(t)
 	wantVersions(t, r.GetHeaders(), "1", "1")
 	s.Send(t, replyTo(r.GetId(), `{"total":1}`))
 	is(t, await(t, queried).err, nil)
 
 	// A command whose reply is Empty.
-	cmd := async(func() (Empty, error) { return Send[Empty](ctx, app, ctPlace{OrderID: "o-1"}) })
+	cmd := async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), ctPlace{OrderID: "o-1"}) })
 	r = s.RecvRequest(t)
 	wantVersions(t, r.GetHeaders(), "2", "1")
 	s.Send(t, replyTo(r.GetId(), `{}`))
 	is(t, await(t, cmd).err, nil)
 
-	gathered := async(func() (*Gathered[ctPlaced], error) { return Gather[ctPlaced](ctx, app, ctGet{OrderID: "o-1"}) })
+	gathered := async(func() (*Gathered[ctPlaced], error) {
+		return ScatterGather[ctPlaced](ctx, app.Queries(), ctGet{OrderID: "o-1"})
+	})
 	r = s.RecvRequest(t)
 	is(t, r.GetMode(), hubpb.RequestMode_SCATTER_GATHER)
 	wantVersions(t, r.GetHeaders(), "1", "3")
 	s.Send(t, endOf(r.GetId(), 0, 0, 0))
 	await(t, gathered)
 
-	streamed := async(func() ([]ctPlaced, error) { return collect(Stream[ctPlaced](ctx, app, ctList{})) })
+	streamed := async(func() ([]ctPlaced, error) { return collect(Stream[ctPlaced](ctx, app.Queries(), ctList{})) })
 	r = s.RecvRequest(t)
 	is(t, r.GetMode(), hubpb.RequestMode_STREAMING)
 	wantVersions(t, r.GetHeaders(), "1", "3")
@@ -69,7 +71,7 @@ func TestEveryModeSendsBothVersionHeaders(t *testing.T) {
 	is(t, await(t, streamed).err, nil)
 
 	sub := async(func() (*Subscription[ctInitial, ctUpdate], error) {
-		return Subscribe[ctInitial, ctUpdate](ctx, app, ctWatch{Topic: "t"})
+		return Subscribe[ctInitial, ctUpdate](ctx, app.Queries(), ctWatch{Topic: "t"})
 	})
 	r = s.RecvRequest(t)
 	is(t, r.GetMode(), hubpb.RequestMode_SUBSCRIPTION)
@@ -84,22 +86,22 @@ func TestTheLocalPathCarriesBothVersionHeaders(t *testing.T) {
 	hub := fakehub.Start(t)
 	seen := make(chan MessageInfo, 2)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, p ctPlace) (ctPlaced, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, p ctPlace) (ctPlaced, error) {
 			info, _ := MessageFrom(ctx)
 			seen <- info
 			_ = p
 			return ctPlaced{}, nil
 		}), nil)
-		is(t, HandleQuery(app, func(ctx context.Context, g ctGet) (ctView, error) {
+		is(t, QueryHandler(app, func(ctx context.Context, g ctGet) (ctView, error) {
 			info, _ := MessageFrom(ctx)
 			seen <- info
 			return ctView{}, nil
 		}), nil)
 	})
-	_, err := Send[ctPlaced](context.Background(), app, ctPlace{OrderID: "o-1"})
+	_, err := Send[ctPlaced](context.Background(), app.Commands(), ctPlace{OrderID: "o-1"})
 	is(t, err, nil)
 	wantVersions(t, receive(t, seen).Headers, "2", "3")
-	_, err = Query[ctView](context.Background(), app, ctGet{OrderID: "o-1"})
+	_, err = Send[ctView](context.Background(), app.Queries(), ctGet{OrderID: "o-1"})
 	is(t, err, nil)
 	wantVersions(t, receive(t, seen).Headers, "1", "1")
 	s.Nothing(t, 100*ms, "request")
@@ -108,7 +110,7 @@ func TestTheLocalPathCarriesBothVersionHeaders(t *testing.T) {
 func TestAReservedVersionHeaderIsRefusedInAnyLetterCase(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	for _, name := range []string{"Snodra-Schema-Version", "snodra-schema-version", "SNODRA-RESPONSE-SCHEMA-VERSION", "Snodra-Response-Schema-Version"} {
-		_, err := Send[Empty](context.Background(), app, ctPlace{}, Header(name, "9"))
+		_, err := Send[Empty](context.Background(), app.Commands(), ctPlace{}, Header(name, "9"))
 		is(t, errors.Is(err, ErrReservedHeader), true)
 	}
 	s.Nothing(t, 100*ms, "request") // nothing was sent, nothing overwritten
@@ -116,7 +118,7 @@ func TestAReservedVersionHeaderIsRefusedInAnyLetterCase(t *testing.T) {
 
 func TestAMessageWithVersionZeroIsNotSent(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	_, err := Send[Empty](context.Background(), app, ctZero{})
+	_, err := Send[Empty](context.Background(), app.Commands(), ctZero{})
 	is(t, err != nil, true)
 	s.Nothing(t, 100*ms, "request")
 }
@@ -133,9 +135,9 @@ func TestASagaRecordsTheVersionsOfEachCommand(t *testing.T) {
 	settings.sagaPoll = time.Hour
 
 	// The first instance records the commands and goes away; its relay never runs.
-	recorder := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	recorder := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(settings), OutboxEnabled(false))
-	is(t, HandleCommand(recorder, func(context.Context, ctPlace) (ctPlaced, error) { return ctPlaced{}, nil }), nil)
+	is(t, CommandHandler(recorder, func(context.Context, ctPlace) (ctPlaced, error) { return ctPlaced{}, nil }), nil)
 	is(t, HandleSaga[sagaState](recorder, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
@@ -180,7 +182,7 @@ func TestARestartedRelaySendsTheRecordedVersions(t *testing.T) {
 	settings := consumerSettings()
 	settings.sagaPoll = time.Hour
 
-	recorder := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	recorder := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(settings), OutboxEnabled(false))
 	is(t, HandleSaga[sagaState](recorder, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
@@ -216,9 +218,9 @@ func TestALocalSagaCommandCarriesTheRecordedVersions(t *testing.T) {
 	settings := consumerSettings()
 	settings.sagaPoll = time.Hour
 	seen := make(chan MessageInfo, 1)
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(settings), OutboxEnabled(false))
-	is(t, HandleCommand(app, func(ctx context.Context, p ctPlace) (ctPlaced, error) {
+	is(t, CommandHandler(app, func(ctx context.Context, p ctPlace) (ctPlaced, error) {
 		info, _ := MessageFrom(ctx)
 		seen <- info
 		return ctPlaced{}, nil
@@ -242,8 +244,8 @@ func TestALocalSagaCommandCarriesTheRecordedVersions(t *testing.T) {
 func TestAPublishedEventCarriesItsSchemaVersion(t *testing.T) {
 	store := NewMemoryMessageStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
-	is(t, Publish(context.Background(), app, verEvent{OrderID: "o-1"}), nil)
-	is(t, Publish(context.Background(), app, OrderShipped{OrderID: "o-1"}), nil)
+	is(t, Publish(context.Background(), app.Events(), verEvent{OrderID: "o-1"}), nil)
+	is(t, Publish(context.Background(), app.Events(), OrderShipped{OrderID: "o-1"}), nil)
 	entries, err := store.Outbox().Claim(context.Background(), "t", time.Minute, 10)
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("entries: %+v, %v", entries, err)
@@ -297,7 +299,7 @@ func versionedConsumer(t *testing.T, calls *atomic.Int64, extra ...Option) (*Mem
 	events := NewMemoryEventStore()
 	observer := &ackObserver{EventStore: events}
 	app := eventsApp(t, append([]Option{WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings())}, extra...)...)
-	is(t, HandleEvent(app, func(context.Context, verEvent) error {
+	is(t, EventHandler(app, func(context.Context, verEvent) error {
 		calls.Add(1)
 		return nil
 	}), nil)
@@ -336,7 +338,7 @@ func TestAnAbsentVersionReadsOne(t *testing.T) {
 	observer := &ackObserver{EventStore: events}
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()))
 	var calls atomic.Int64
-	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { calls.Add(1); return nil }), nil)
+	is(t, EventHandler(app, func(context.Context, OrderPlaced) error { calls.Add(1); return nil }), nil)
 	if err := app.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -456,11 +458,11 @@ func TestTheRequestHeaderAndTheContractAgreeOnTheResponseVersion(t *testing.T) {
 }
 
 func TestTwoHandlersOfOneTypeInOneProcessorAgreeOnTheVersionWithoutAHub(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()))
-	is(t, HandleEvent(app, ctTickOneHandler), nil)
-	err := HandleEvent(app, ctTickTwoHandler) // the same (default) processor, version 2
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()))
+	is(t, EventHandler(app, ctTickOneHandler), nil)
+	err := EventHandler(app, ctTickTwoHandler) // the same (default) processor, version 2
 	if err == nil || !strings.Contains(err.Error(), "different versions") || !strings.Contains(err.Error(), "'ct.Tick'") {
-		t.Fatalf("HandleEvent: %v", err)
+		t.Fatalf("EventHandler: %v", err)
 	}
 	if err := app.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "different versions") {
 		t.Fatalf("Start: %v", err)
@@ -488,7 +490,7 @@ func TestAParkedRecordOfAnotherVersionIsSkippedByItsRetry(t *testing.T) {
 	store := NewMemoryMessageStore()
 	var calls atomic.Int64
 	app, s := l3Serving(t, hub, func(app *App) {
-		is(t, HandleEvent(app, func(context.Context, verEvent) error { calls.Add(1); return nil }), nil)
+		is(t, EventHandler(app, func(context.Context, verEvent) error { calls.Add(1); return nil }), nil)
 	}, WithStore(store), WithEventStore(NewMemoryEventStore()))
 	park := func(position, version string) DeadLetter {
 		letter := letterFor(DefaultProcessor, DefaultEventsSource, "0", position, "", DeadLetterHandlerFailed)
@@ -565,7 +567,7 @@ func TestTheVersionCheckOfARetryComesBeforeTheNoHandlerCheck(t *testing.T) {
 	hub := fakehub.Start(t)
 	store := NewMemoryMessageStore()
 	_, s := l3Serving(t, hub, func(app *App) {
-		is(t, HandleEvent(app, func(context.Context, verEvent) error { return nil }), nil)
+		is(t, EventHandler(app, func(context.Context, verEvent) error { return nil }), nil)
 	}, WithStore(store), WithEventStore(NewMemoryEventStore()))
 	letter := letterFor(DefaultProcessor, DefaultEventsSource, "0", "0", "", DeadLetterHandlerFailed)
 	letter.EventType = "ver.Event"

@@ -58,7 +58,7 @@ func (unknownCommand) MessageType() string { return "billing.Unknown" }
 // until the hub acknowledged it, and shuts it down when the test ends.
 func hubApp(t *testing.T, hub *snodratest.Hub, service, instance string, register func(*snodra.App) error, opts ...snodra.Option) *snodra.App {
 	t.Helper()
-	all := append([]snodra.Option{snodra.Service(service), snodra.Instance(instance), snodra.Hubs(hub.Address())}, opts...)
+	all := append([]snodra.Option{snodra.ServiceName(service), snodra.InstanceID(instance), snodra.HubAddress(hub.Address())}, opts...)
 	app, err := snodra.New(all...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -96,7 +96,7 @@ func within(t *testing.T, d time.Duration) context.Context {
 func TestTwoServicesExchangeACommandThroughTheHub(t *testing.T) {
 	hub := snodratest.NewHub(t)
 	hubApp(t, hub, "orders-service", "orders-1", func(app *snodra.App) error {
-		return snodra.HandleCommand(app, func(_ context.Context, c placeOrder) (orderAccepted, error) {
+		return snodra.CommandHandler(app, func(_ context.Context, c placeOrder) (orderAccepted, error) {
 			return orderAccepted{OrderID: c.OrderID, By: "orders-1"}, nil
 		})
 	})
@@ -104,7 +104,7 @@ func TestTwoServicesExchangeACommandThroughTheHub(t *testing.T) {
 	if got := hub.Registered(); !slices.Equal(got, []string{"orders-1", "web-1"}) {
 		t.Fatalf("Registered: %v", got)
 	}
-	got, err := snodra.Send[orderAccepted](within(t, 10*time.Second), web, placeOrder{OrderID: "o-1"})
+	got, err := snodra.Send[orderAccepted](within(t, 10*time.Second), web.Commands(), placeOrder{OrderID: "o-1"})
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestTwoServicesExchangeACommandThroughTheHub(t *testing.T) {
 func TestATypeNobodyServesIsNoHandler(t *testing.T) {
 	hub := snodratest.NewHub(t)
 	web := hubApp(t, hub, "web", "web-1", nil)
-	_, err := snodra.Send[struct{}](within(t, 10*time.Second), web, unknownCommand{})
+	_, err := snodra.Send[struct{}](within(t, 10*time.Second), web.Commands(), unknownCommand{})
 	var e *snodra.Error
 	if !errors.As(err, &e) || e.Code != snodra.CodeNoHandler {
 		t.Fatalf("got %v, want NO_HANDLER", err)
@@ -130,13 +130,13 @@ func TestAScatterGatherCollectsEveryInstance(t *testing.T) {
 	hub := snodratest.NewHub(t)
 	for _, instance := range []string{"inventory-1", "inventory-2"} {
 		hubApp(t, hub, "inventory-service", instance, func(app *snodra.App) error {
-			return snodra.HandleQuery(app, func(_ context.Context, q countStock) (stockCount, error) {
+			return snodra.QueryHandler(app, func(_ context.Context, q countStock) (stockCount, error) {
 				return stockCount{Instance: instance, Count: len(q.SKU)}, nil
 			})
 		})
 	}
 	web := hubApp(t, hub, "web", "web-1", nil)
-	got, err := snodra.Gather[stockCount](within(t, 10*time.Second), web, countStock{SKU: "abc"})
+	got, err := snodra.ScatterGather[stockCount](within(t, 10*time.Second), web.Queries(), countStock{SKU: "abc"})
 	if err != nil {
 		t.Fatalf("Gather: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestAScatterGatherCollectsEveryInstance(t *testing.T) {
 func TestAStreamingQueryYieldsEveryItem(t *testing.T) {
 	hub := snodratest.NewHub(t)
 	hubApp(t, hub, "orders-service", "orders-1", func(app *snodra.App) error {
-		return snodra.HandleStream(app, func(ctx context.Context, q listLines, w *snodra.StreamWriter[string]) error {
+		return snodra.StreamingQueryHandler(app, func(ctx context.Context, q listLines, w *snodra.StreamWriter[string]) error {
 			for i := range 5 {
 				if err := w.Send(ctx, q.OrderID+"/"+string(rune('a'+i))); err != nil {
 					return err
@@ -167,7 +167,7 @@ func TestAStreamingQueryYieldsEveryItem(t *testing.T) {
 	})
 	web := hubApp(t, hub, "web", "web-1", nil)
 	var lines []string
-	for line, err := range snodra.Stream[string](within(t, 10*time.Second), web, listLines{OrderID: "o-1"}, snodra.InitialCredit(2)) {
+	for line, err := range snodra.Stream[string](within(t, 10*time.Second), web.Queries(), listLines{OrderID: "o-1"}, snodra.InitialCredit(2)) {
 		if err != nil {
 			t.Fatalf("Stream: %v", err)
 		}
@@ -183,14 +183,14 @@ func TestASubscriptionReceivesItsUpdates(t *testing.T) {
 	var updates *snodra.Updates[watchOrder, orderView]
 	hubApp(t, hub, "orders-service", "orders-1", func(app *snodra.App) error {
 		var err error
-		updates, err = snodra.HandleSubscription[watchOrder, orderView, orderView](app, func(_ context.Context, q watchOrder) (orderView, error) {
+		updates, err = snodra.SubscriptionQueryHandler[watchOrder, orderView, orderView](app, func(_ context.Context, q watchOrder) (orderView, error) {
 			return orderView{Status: "placed"}, nil
 		})
 		return err
 	})
 	web := hubApp(t, hub, "web", "web-1", nil)
 	ctx := within(t, 10*time.Second)
-	sub, err := snodra.Subscribe[orderView, orderView](ctx, web, watchOrder{OrderID: "o-1"})
+	sub, err := snodra.Subscribe[orderView, orderView](ctx, web.Queries(), watchOrder{OrderID: "o-1"})
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestASubscriptionReceivesItsUpdates(t *testing.T) {
 func TestAProcessorControlReachesItsInstance(t *testing.T) {
 	hub := snodratest.NewHub(t)
 	hubApp(t, hub, "shipping-service", "shipping-1", func(app *snodra.App) error {
-		return snodra.HandleEvent(app, func(context.Context, orderPlaced) error { return nil }, snodra.InProcessor("shipping"))
+		return snodra.EventHandler(app, func(context.Context, orderPlaced) error { return nil }, snodra.ProcessingGroup("shipping"))
 	}, snodra.WithStore(snodra.NewMemoryMessageStore()), snodra.WithEventStore(snodra.NewMemoryEventStore()))
 	ctx := within(t, 15*time.Second)
 

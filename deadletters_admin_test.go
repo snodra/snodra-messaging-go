@@ -76,7 +76,7 @@ func adminApp(t *testing.T, failing func(string) bool, opts ...Option) (*App, *M
 	all := append([]Option{WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false)}, opts...)
 	app := eventsApp(t, all...)
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		calls.add(event.OrderID)
 		if failing != nil && failing(event.OrderID) {
 			return errText("still broken")
@@ -85,7 +85,7 @@ func adminApp(t *testing.T, failing func(string) bool, opts ...Option) (*App, *M
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor("mail")); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -472,14 +472,14 @@ func TestARetriedLetterDoesNotRunASucceededIdempotentBodyAgain(t *testing.T) {
 	var bodies, plain atomic.Int64
 	var broken atomic.Bool
 	broken.Store(true)
-	if err := HandleIdempotentEvent(app, func(e OrderPlaced, _ MessageInfo) string { return "pay-" + e.OrderID },
+	if err := IdempotentEventHandler(app, func(e OrderPlaced, _ MessageInfo) string { return "pay-" + e.OrderID },
 		func(context.Context, OrderPlaced) error {
 			bodies.Add(1)
 			return nil
 		}); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		plain.Add(1)
 		if broken.Load() {
 			return errText("still broken")
@@ -517,7 +517,7 @@ func blockingHandlerApp(t *testing.T, hub *fakehub.Hub, store MessageStore, ran 
 		for _, o := range opts {
 			o(app)
 		}
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			ran.Add(1)
 			select {
 			case entered <- struct{}{}:
@@ -626,7 +626,7 @@ func TestTheHardStopEndsALocalRetryAndRecordsNoFailure(t *testing.T) {
 	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
 	entered := make(chan struct{}, 1)
-	if err := HandleEvent(app, func(ctx context.Context, _ OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
 		entered <- struct{}{}
 		<-ctx.Done()
 		return ctx.Err()
@@ -676,11 +676,11 @@ func TestTheHardStopEndsALocalRetryAndRecordsNoFailure(t *testing.T) {
 func TestTwoInstancesRetryingOneLetterApplyItOnce(t *testing.T) {
 	store := NewMemoryMessageStore()
 	newInstance := func(instance string) *App {
-		app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), Instance(instance),
+		app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), InstanceID(instance),
 			withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			// The effect commits with the retry's transaction, or not at all.
-			if err := Publish(ctx, app, OrderShipped{OrderID: event.OrderID}); err != nil {
+			if err := Publish(ctx, app.Events(), OrderShipped{OrderID: event.OrderID}); err != nil {
 				return err
 			}
 			time.Sleep(5 * ms) // both retries overlap
@@ -765,7 +765,7 @@ func TestAHubRetryAllLockedMidwaySaysWhatItRetried(t *testing.T) {
 	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
 	app, s := l3Serving(t, hub, func(app *App) {
 		app.hubLockWait = 50 * ms
-		if err := HandleEvent(app, func(_ context.Context, e OrderPlaced) error {
+		if err := EventHandler(app, func(_ context.Context, e OrderPlaced) error {
 			if e.OrderID == "o-2" {
 				select {
 				case entered <- struct{}{}:

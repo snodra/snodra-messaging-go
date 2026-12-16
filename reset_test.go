@@ -82,7 +82,7 @@ func sendControl(t *testing.T, s *fakehub.Stream, msg *hubpb.ServerMessage) *hub
 func l3ServingAt(t *testing.T, hub *fakehub.Hub, now func() time.Time, register func(*App), opts ...Option) (*App, *fakehub.Stream) {
 	t.Helper()
 	base := []Option{
-		Hubs(hub.Addr()), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
+		HubAddress(hub.Addr()), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false),
 	}
 	app := newApp(t, append(base, opts...)...)
@@ -199,13 +199,13 @@ func TestAResetToEarliestReplaysHistoryWithItsHandlers(t *testing.T) {
 	var markersAtHandler atomic.Bool
 	var handlerRan atomic.Int64
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
 			handlerRan.Add(1)
 			resets.add(reset)
 			all := true
@@ -298,13 +298,13 @@ func TestAResetToLatestMovesWithoutReplay(t *testing.T) {
 	counts := newSeenCounts()
 	resets := &resetContexts{}
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
 			resets.add(reset)
 			return nil
 		}); err != nil {
@@ -339,7 +339,7 @@ func TestResetRefusalsChangeNothing(t *testing.T) {
 	events := NewMemoryEventStore()
 	counts := newSeenCounts()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
@@ -396,13 +396,13 @@ func TestAResetHandlerFailureStopsBeforeTheMarkers(t *testing.T) {
 	events := NewMemoryEventStore()
 	counts := newSeenCounts()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(context.Context, ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(context.Context, ResetContext) error {
 			return errText("the projection cannot be cleared")
 		}); err != nil {
 			t.Fatal(err)
@@ -437,7 +437,7 @@ func TestAResetLeaseRenewalAndExpiry(t *testing.T) {
 	clock := newStoreClock()
 	var handled atomic.Int64
 	app, s := l3ServingAt(t, hub, clock.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			handled.Add(1)
 			return nil
 		}); err != nil {
@@ -478,7 +478,7 @@ func TestAnInstanceStartingUnderAHeldLockDoesNotJoin(t *testing.T) {
 	hub := fakehub.Start(t)
 	counts := newSeenCounts()
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
@@ -505,7 +505,7 @@ func TestAResetWithSubscribersActiveMovesNothing(t *testing.T) {
 	events := NewMemoryEventStore()
 	counts := newSeenCounts()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
@@ -571,7 +571,7 @@ func TestAResetWithoutReplayIsUnsupported(t *testing.T) {
 	events := noReplayStore{EventStore: inner}
 	counts := newSeenCounts()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
@@ -601,13 +601,13 @@ func TestReplaySkipsDisallowReplayHandlers(t *testing.T) {
 	normal := newSeenCounts()
 	noReplay := newSeenCounts()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			normal.add(event.OrderID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			noReplay.add(event.OrderID)
 			return nil
 		}, DisallowReplay()); err != nil {
@@ -646,7 +646,7 @@ func TestResetTimestampAndPositionsTargets(t *testing.T) {
 	}
 	counts := newSeenCounts()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
@@ -698,39 +698,39 @@ func TestResetHandlerRegistration(t *testing.T) {
 	hub := fakehub.Start(t)
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app := newApp(t, Hubs(hub.Addr()), WithStore(store), WithEventStore(events),
+	app := newApp(t, HubAddress(hub.Addr()), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleReset(app, "", func(context.Context, ResetContext) error { return nil }); err == nil {
+	if err := ResetHandler(app, "", func(context.Context, ResetContext) error { return nil }); err == nil {
 		t.Fatal("an empty processor name was accepted")
 	}
-	if err := HandleReset(app, "Default", func(context.Context, ResetContext) error { return nil }); err == nil {
+	if err := ResetHandler(app, "Default", func(context.Context, ResetContext) error { return nil }); err == nil {
 		t.Fatal("a processor name with capitals was accepted")
 	}
-	if err := HandleReset(app, "mail", func(context.Context, ResetContext) error { return nil }); err != nil {
+	if err := ResetHandler(app, "mail", func(context.Context, ResetContext) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "mail") {
 		t.Fatalf("a reset handler without its processor: %v", err)
 	}
 
-	if err := HandleReset(app, DefaultProcessor, nil); err == nil {
+	if err := ResetHandler(app, DefaultProcessor, nil); err == nil {
 		t.Fatal("a nil reset handler was accepted")
 	}
-	app2 := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
+	app2 := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app2, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app2, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleReset(app2, DefaultProcessor, func(context.Context, ResetContext) error { return nil }); err != nil {
+	if err := ResetHandler(app2, DefaultProcessor, func(context.Context, ResetContext) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app2.Start(context.Background()); err != nil {
 		t.Fatalf("Start with a reset handler: %v", err)
 	}
-	if err := HandleReset(app2, DefaultProcessor, func(context.Context, ResetContext) error { return nil }); !errors.Is(err, ErrRegistrationClosed) {
+	if err := ResetHandler(app2, DefaultProcessor, func(context.Context, ResetContext) error { return nil }); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("registration after Start: %v", err)
 	}
 }
@@ -748,10 +748,10 @@ func TestAResetExtendsItsLeaseWhileExecuting(t *testing.T) {
 	timings := controlTimings()
 	timings.resetLeaseRenew = time.Millisecond
 	_, s := l3ServingAt(t, hub, clock.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
 			close(entered)
 			<-release
 			state, err := store.Control().Get(ctx, DefaultProcessor)
@@ -795,10 +795,10 @@ func TestAResetLeaseLostAfterTheHandlers(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(ctx context.Context, reset ResetContext) error {
 			_, err := store.Control().Release(ctx, DefaultProcessor, reset.OperationID, time.Now())
 			return err
 		}); err != nil {
@@ -828,7 +828,7 @@ func TestFinishKeepsAPausedProcessorPaused(t *testing.T) {
 	events := NewMemoryEventStore()
 	counts := newSeenCounts()
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			counts.add(event.OrderID)
 			return nil
 		}); err != nil {
@@ -938,7 +938,7 @@ func TestAPrepareWhoseHandlerDoesNotFinishIsRefused(t *testing.T) {
 	timings := controlTimings()
 	timings.resetStopLimit = 50 * time.Millisecond
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			close(entered)
 			<-gate
 			return nil
@@ -977,7 +977,7 @@ func TestARetriedDeadLetterFromAReplaySkipsDisallowReplay(t *testing.T) {
 	settings := consumerSettings()
 	settings.consumerTries = 1
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			if fail.Load() && event.OrderID == "evt-1" {
 				return errText("the projection failed in the replay")
 			}
@@ -986,7 +986,7 @@ func TestARetriedDeadLetterFromAReplaySkipsDisallowReplay(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			noReplay.add(event.OrderID)
 			return nil
 		}, DisallowReplay()); err != nil {
@@ -1034,10 +1034,10 @@ func TestAResetThatOutlivesItsLimitLosesTheLease(t *testing.T) {
 	timings := controlTimings()
 	timings.resetExecuteLimit = 100 * time.Millisecond
 	_, s := l3ServingAt(t, hub, clock.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(context.Context, ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(context.Context, ResetContext) error {
 			close(entered)
 			<-release
 			return nil
@@ -1069,7 +1069,7 @@ func TestAFinishAfterATakeoverIsNotPrepared(t *testing.T) {
 	timings := controlTimings()
 	timings.controlPoll = time.Second // keep the poller from clearing the held operation first
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events), withTimings(timings))
@@ -1140,13 +1140,13 @@ func TestAnExecuteThatLostItsLeaseKeepsTheConsumerOut(t *testing.T) {
 	timings := controlTimings()
 	timings.resetLeaseRenew = time.Millisecond
 	app, s := l3ServingAt(t, hub, clock.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			handled.Add(1)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(context.Context, ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(context.Context, ResetContext) error {
 			close(entered)
 			<-release
 			return nil
@@ -1204,24 +1204,24 @@ func TestANonExecutorFinishAppliesTheReplayRangesAndPause(t *testing.T) {
 	noReplay := newSeenCounts()
 	// The non-executor starts first, so it holds the single segment.
 	app2, s2 := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			normal.add(event.OrderID)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			noReplay.add(event.OrderID)
 			return nil
 		}, DisallowReplay()); err != nil {
 			t.Fatal(err)
 		}
-	}, Instance("i-2"), WithStore(store), WithEventStore(events), withTimings(timings))
+	}, InstanceID("i-2"), WithStore(store), WithEventStore(events), withTimings(timings))
 	app1, s1 := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-	}, Instance("i-1"), WithStore(store), WithEventStore(events), withTimings(timings))
+	}, InstanceID("i-1"), WithStore(store), WithEventStore(events), withTimings(timings))
 	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
 	publishTestEvent(t, events, "evt-2", "orders.OrderPlaced", nil, nil)
 	waitUntil(t, "both live handlers on both records", func() bool {
@@ -1293,7 +1293,7 @@ func TestAResetRechecksTheMembersBeforeMoving(t *testing.T) {
 	events := &flipMembersStore{EventStore: inner}
 	store := NewMemoryMessageStore()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -1356,7 +1356,7 @@ func TestAStalePollDoesNotUndoAPrepare(t *testing.T) {
 	store := &staleReadStore{MessageStore: inner, control: control}
 	events := NewMemoryEventStore()
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -1403,7 +1403,7 @@ func TestAFinishWhoseLockCannotBeReadSaysSo(t *testing.T) {
 	store := &getFailingStore{MessageStore: inner, control: control}
 	events := NewMemoryEventStore()
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -1474,7 +1474,7 @@ func TestAStaleFirstPollDoesNotUndoAPrepare(t *testing.T) {
 	events := NewMemoryEventStore()
 	var handled atomic.Int64
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			handled.Add(1)
 			return nil
 		}); err != nil {
@@ -1545,7 +1545,7 @@ func TestAReconcileDoesNotClearANewPrepare(t *testing.T) {
 	events := NewMemoryEventStore()
 	clock := newStoreClock()
 	app, s := l3ServingAt(t, hub, clock.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -1628,7 +1628,7 @@ func TestAFinishNamesAnotherHolder(t *testing.T) {
 	store := &stealOnReleaseStore{MessageStore: inner, control: control}
 	events := NewMemoryEventStore()
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -1689,7 +1689,7 @@ func TestASettleDoesNotOverwriteANewerPoll(t *testing.T) {
 	store := &settleGateStore{MessageStore: NewMemoryMessageStore(), control: control}
 	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	app.freezeTypes()
@@ -1772,7 +1772,7 @@ func TestAnExecuteThatLosesItsLeaseDuringTheFinalMembersCheckDoesNotApply(t *tes
 	timings := controlTimings()
 	timings.resetLeaseRenew = time.Millisecond
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(controlStore), WithEventStore(events), withTimings(timings))
@@ -1811,13 +1811,13 @@ func TestALostExecuteDoesNotRenewItsLeaseAfterRefusing(t *testing.T) {
 	timings := controlTimings()
 	timings.resetLeaseRenew = time.Millisecond
 	_, s := l3ServingAt(t, hub, clock.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			handled.Add(1)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleReset(app, DefaultProcessor, func(context.Context, ResetContext) error {
+		if err := ResetHandler(app, DefaultProcessor, func(context.Context, ResetContext) error {
 			close(entered)
 			<-release
 			return nil

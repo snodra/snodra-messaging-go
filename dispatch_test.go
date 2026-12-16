@@ -19,7 +19,7 @@ import (
 // acknowledged.
 func serving(t *testing.T, hub *fakehub.Hub, register func(*App), opts ...Option) (*App, *fakehub.Stream) {
 	t.Helper()
-	app := newApp(t, append([]Option{Hubs(hub.Addr())}, opts...)...)
+	app := newApp(t, append([]Option{HubAddress(hub.Addr())}, opts...)...)
 	register(app)
 	if err := app.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -74,7 +74,7 @@ func TestAUnaryRequestIsAnswered(t *testing.T) {
 	hub := fakehub.Start(t)
 	seen := make(chan MessageInfo, 2)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
 			info, ok := MessageFrom(ctx)
 			is(t, ok, true)
 			seen <- info
@@ -102,7 +102,7 @@ func TestAUnaryRequestIsAnswered(t *testing.T) {
 func TestACommandWithoutResultAnswersAnEmptyObject(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }), nil)
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }), nil)
 	})
 	s.Send(t, command("r-1", "orders.PlaceOrder", `{}`))
 	is(t, string(s.RecvReply(t).GetPayload()), "{}")
@@ -111,7 +111,7 @@ func TestACommandWithoutResultAnswersAnEmptyObject(t *testing.T) {
 func TestNilResultAnswersEmptyObject(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleQuery(app, func(context.Context, GetOrder) (*Receipt, error) { return nil, nil }), nil)
+		is(t, QueryHandler(app, func(context.Context, GetOrder) (*Receipt, error) { return nil, nil }), nil)
 	})
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "r-1", Kind: hubpb.RequestKind_QUERY, Type: "orders.GetOrder", Payload: []byte(`{}`)}))
 	r := s.RecvReply(t)
@@ -123,7 +123,7 @@ func TestPointerMessageTypes(t *testing.T) {
 	hub := fakehub.Start(t)
 	got := make(chan *CancelOrder, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(_ context.Context, c *CancelOrder) (*Receipt, error) {
+		is(t, CommandHandler(app, func(_ context.Context, c *CancelOrder) (*Receipt, error) {
 			got <- c
 			return &Receipt{OrderID: c.ID}, nil
 		}), nil)
@@ -137,8 +137,8 @@ func TestPointerMessageTypes(t *testing.T) {
 
 func TestRequestsBeforeTheAckAreServed(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()), MaxConcurrent(1))
-	is(t, HandleCommand(app, place), nil)
+	app := newApp(t, HubAddress(hub.Addr()), MaxConcurrentHandlers(1))
+	is(t, CommandHandler(app, place), nil)
 	is(t, app.Start(context.Background()), nil)
 	s := hub.Next(t)
 	s.RecvRegister(t)
@@ -153,7 +153,7 @@ func TestRequestsBeforeTheAckAreServed(t *testing.T) {
 func TestOutcomesAreMessagesNeverADroppedStream(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
+		is(t, CommandHandler(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
 			switch p.SKU {
 			case "none":
 				return Receipt{}, errors.New("out of stock")
@@ -164,7 +164,7 @@ func TestOutcomesAreMessagesNeverADroppedStream(t *testing.T) {
 			}
 			return Receipt{OrderID: p.OrderID}, nil
 		}), nil)
-		is(t, HandleQuery(app, get), nil)
+		is(t, QueryHandler(app, get), nil)
 	})
 	cases := []struct {
 		name string
@@ -213,7 +213,7 @@ func TestTheReplyGoesOnlyToTheArrivalStream(t *testing.T) {
 	hub := fakehub.Start(t)
 	started := make(chan struct{}, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 			started <- struct{}{}
 			time.Sleep(200 * ms)
 			return Empty{}, nil
@@ -232,7 +232,7 @@ func TestHandlersNeverExceedTheCapacity(t *testing.T) {
 	hub := fakehub.Start(t)
 	var running, most atomic.Int32
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 			n := running.Add(1)
 			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
 			}
@@ -240,7 +240,7 @@ func TestHandlersNeverExceedTheCapacity(t *testing.T) {
 			running.Add(-1)
 			return Empty{}, nil
 		}), nil)
-	}, MaxConcurrent(2))
+	}, MaxConcurrentHandlers(2))
 	for i := 0; i < 4; i++ { // a hub ignoring the permits
 		s.Send(t, command("r-"+string(rune('1'+i)), "orders.PlaceOrder", `{}`))
 	}
@@ -255,7 +255,7 @@ func TestShutdownReturnsByItsDeadlineWithAStuckHandler(t *testing.T) {
 	release, started := make(chan struct{}), make(chan context.Context, 1)
 	t.Cleanup(func() { close(release) })
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
 			started <- ctx
 			<-release // ignores ctx
 			return Empty{}, nil
@@ -278,7 +278,7 @@ func TestShutdownDrainsTheHandlersBeforeTheHalfClose(t *testing.T) {
 	hub := fakehub.Start(t)
 	started := make(chan struct{}, 1)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 			started <- struct{}{}
 			time.Sleep(250 * ms) // beyond the 100 ms deregister wait
 			return Empty{}, nil
@@ -306,25 +306,25 @@ func (c *countingCodec) Unmarshal(b []byte, v any) error {
 func TestTheCodecOptionDecodesAndEncodes(t *testing.T) {
 	hub := fakehub.Start(t)
 	codec := &countingCodec{}
-	_, s := serving(t, hub, func(app *App) { is(t, HandleCommand(app, place), nil) }, Codec(codec))
+	_, s := serving(t, hub, func(app *App) { is(t, CommandHandler(app, place), nil) }, Codec(codec))
 	s.Send(t, command("r-1", "orders.PlaceOrder", `{"orderId":"o-1"}`))
 	is(t, string(s.RecvReply(t).GetPayload()), `{"orderId":"o-1","total":42}`)
 	is(t, codec.decoded.Load(), int32(1))
 	is(t, codec.encoded.Load(), int32(1))
-	_, err := New(Service("orders-service"), Hubs("127.0.0.1:7000"), Codec(nil))
+	_, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:7000"), Codec(nil))
 	is(t, err != nil && strings.Contains(err.Error(), "Codec"), true)
 }
 
 func TestAPermitComesBackAfterEveryFailure(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(_ context.Context, p PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(_ context.Context, p PlaceOrder) (Empty, error) {
 			if p.SKU == "panic" {
 				panic("boom")
 			}
 			return Empty{}, nil
 		}), nil)
-	}, MaxConcurrent(1))
+	}, MaxConcurrentHandlers(1))
 	for _, c := range []struct {
 		typ, payload string
 		want         hubpb.ErrorCode
@@ -344,7 +344,7 @@ func TestShutdownHalfClosesWhenTheHandlerDrainExpires(t *testing.T) {
 	rec := &logRecorder{}
 	started := make(chan struct{}, 1)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
 			started <- struct{}{}
 			<-ctx.Done() // until the hard stop
 			return Empty{}, ctx.Err()
@@ -367,7 +367,7 @@ func TestAHandlerInFlightAtTheHalfCloseIsAnsweredFirst(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 			started <- struct{}{}
 			<-release
 			return Empty{}, nil
@@ -389,7 +389,7 @@ func TestACancelledTargetSendsNothing(t *testing.T) {
 	started := make(chan struct{}, 1)
 	stopped := make(chan error, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleQuery(app, func(ctx context.Context, _ GetStock) (Stock, error) {
+		is(t, QueryHandler(app, func(ctx context.Context, _ GetStock) (Stock, error) {
 			started <- struct{}{}
 			select {
 			case <-time.After(2 * time.Second):
@@ -399,7 +399,7 @@ func TestACancelledTargetSendsNothing(t *testing.T) {
 				return Stock{}, ctx.Err()
 			}
 		}), nil)
-	}, MaxConcurrent(1))
+	}, MaxConcurrentHandlers(1))
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "g#1", Kind: hubpb.RequestKind_QUERY, Type: "orders.GetStock", Payload: []byte(`{}`)}))
 	receive(t, started)
 	s.Send(t, fakehub.Cancel("g#1", "max results"))
@@ -415,12 +415,12 @@ func TestACancelBeforeTheHandlerStartsSendsNothing(t *testing.T) {
 	started := make(chan string, 2)
 	release := make(chan struct{})
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleQuery(app, func(ctx context.Context, q GetStock) (Stock, error) {
+		is(t, QueryHandler(app, func(ctx context.Context, q GetStock) (Stock, error) {
 			started <- q.SKU
 			<-release
 			return Stock{}, nil
 		}), nil)
-	}, MaxConcurrent(1))
+	}, MaxConcurrentHandlers(1))
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "g#0", Kind: hubpb.RequestKind_QUERY, Type: "orders.GetStock", Payload: []byte(`{"sku":"a"}`)}))
 	is(t, receive(t, started), "a")
 	// g#1 waits for the one handler slot; its Cancel ends the wait.
@@ -439,7 +439,7 @@ func TestACancelBeforeTheHandlerStartsSendsNothing(t *testing.T) {
 
 func TestACancelForAnUnknownIDIsIgnored(t *testing.T) {
 	hub := fakehub.Start(t)
-	_, s := serving(t, hub, func(app *App) { is(t, HandleCommand(app, place), nil) })
+	_, s := serving(t, hub, func(app *App) { is(t, CommandHandler(app, place), nil) })
 	s.Send(t, fakehub.Cancel("gone#3", "deadline"))
 	s.Send(t, command("r-1", "orders.PlaceOrder", `{"orderId":"o-1"}`))
 	is(t, string(nextReply(t, s).GetPayload()), `{"orderId":"o-1","total":42}`)
@@ -469,9 +469,9 @@ func takeFrame(t *testing.T, ref *streamRef) *hubpb.ClientMessage {
 func TestALastResortFailsOnlyTheRequest(t *testing.T) {
 	const lastResort = "serving a request from the hub panicked; the request fails, the stream goes on"
 	rec := &logRecorder{}
-	app := newApp(t, Hubs("localhost:7000"), Logger(slog.New(rec)))
-	is(t, HandleCommand(app, place), nil)
-	updates, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+	app := newApp(t, HubAddress("localhost:7000"), Logger(slog.New(rec)))
+	is(t, CommandHandler(app, place), nil)
+	updates, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 	is(t, err, nil)
 	ref := newStreamRef(nil)
 	permits := newStreamPermits(ref, 4, time.Hour)
@@ -518,10 +518,10 @@ func TestEveryModeAgainstEveryHandler(t *testing.T) {
 	hub := fakehub.Start(t)
 	var updates *Updates[WatchOrders, OrderUpdate]
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, place), nil)
-		is(t, HandleQuery(app, get), nil)
-		is(t, HandleStream(app, listOrders), nil)
-		u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+		is(t, CommandHandler(app, place), nil)
+		is(t, QueryHandler(app, get), nil)
+		is(t, StreamingQueryHandler(app, listOrders), nil)
+		u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 		is(t, err, nil)
 		updates = u
 	})

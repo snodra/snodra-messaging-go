@@ -24,7 +24,7 @@ func ackEvery(hubID string, interval time.Duration) *hubpb.RegisterAck {
 
 func TestEveryStreamOpensWithRegisterThenHeartbeat(t *testing.T) {
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), MaxConcurrent(8), Tags(map[string]string{"zone": "a"}))
+	startApp(t, HubAddress(hub.Addr()), MaxConcurrentHandlers(8), Tags(map[string]string{"zone": "a"}))
 	s := hub.Next(t)
 	first := s.Recv(t).GetRegister()
 	is(t, first.GetServiceName(), "orders-service")
@@ -42,7 +42,7 @@ func TestEveryStreamOpensWithRegisterThenHeartbeat(t *testing.T) {
 
 func TestRegisteredOnlyOnTheAck(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.EchoHeartbeats(true)
@@ -55,7 +55,7 @@ func TestRegisteredOnlyOnTheAck(t *testing.T) {
 
 func TestNoAckWithinTheHandshakeTimeoutReopens(t *testing.T) {
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()))
+	startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.EchoHeartbeats(true)
 	start := time.Now()
@@ -67,7 +67,7 @@ func TestHeartbeatsAtTheAckInterval(t *testing.T) {
 	// 170 ms, not the 100 ms used before the ack: a library ignoring the ack is out of bounds.
 	const interval = 170 * ms
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()))
+	startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, ackEvery("hub-1", interval))
@@ -119,7 +119,7 @@ func TestASilentHubIsDroppedOnTheTickAfterThreeIntervals(t *testing.T) {
 	const interval = 200 * ms
 	const slack = 60 * ms // scheduling and transport, also under -race
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()))
+	startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, ackEvery("hub-1", interval))
@@ -157,7 +157,7 @@ func TestASilentHubIsDroppedOnTheTickAfterThreeIntervals(t *testing.T) {
 func liveWithSlowTicks(t *testing.T) (*App, *hubConn, *fakehub.Stream) {
 	t.Helper()
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, ackEvery("hub-1", 10*s_))
@@ -212,7 +212,7 @@ func TestTheHeartbeatAfterALaterRegisterCountsTowardTheSilentHub(t *testing.T) {
 	// written: the hub is silent then only if the heartbeat after the later Register counted.
 	const interval = 500 * ms
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.EchoHeartbeats(false)
@@ -228,7 +228,7 @@ func TestTheHeartbeatAfterALaterRegisterCountsTowardTheSilentHub(t *testing.T) {
 
 func TestTheBackoffResetsAfterAnAck(t *testing.T) {
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()))
+	startApp(t, HubAddress(hub.Addr()))
 	// Three UNAVAILABLE closes take the backoff to its 200 ms cap (50, 100, 200).
 	for i := 0; i < 3; i++ {
 		s := hub.Next(t)
@@ -248,7 +248,7 @@ func TestTheBackoffResetsAfterAnAck(t *testing.T) {
 func TestARefusedRegisterWaitsTheCapAndIsExposed(t *testing.T) {
 	hub := fakehub.Start(t)
 	logs := &logRecorder{}
-	app := startApp(t, Hubs(hub.Addr()), Logger(slog.New(logs)))
+	app := startApp(t, HubAddress(hub.Addr()), Logger(slog.New(logs)))
 	_, ok := app.Rejection()
 	is(t, ok, false)
 	const msg = "type orders.PlaceOrder is owned by billing-service"
@@ -289,7 +289,7 @@ func TestARefusedRegisterWaitsTheCapAndIsExposed(t *testing.T) {
 
 func TestUnavailableIsAnOrdinaryClosure(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Close(codes.Unavailable, "jwks not loaded yet")
@@ -302,7 +302,7 @@ func TestUnavailableIsAnOrdinaryClosure(t *testing.T) {
 
 func TestShutdownLeavesTheHubInOrder(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -327,7 +327,7 @@ func TestShutdownLeavesTheHubInOrder(t *testing.T) {
 
 func TestShutdownDoesNotWaitOnTheEmptyRegistersAck(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -350,7 +350,7 @@ func TestShutdownDoesNotWaitOnTheEmptyRegistersAck(t *testing.T) {
 
 func TestShutdownReturnsByItsDeadline(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -367,7 +367,7 @@ func TestShutdownStopsAConnectionInBackoff(t *testing.T) {
 	hub := fakehub.Start(t)
 	hub.Down()
 	logs := &logRecorder{}
-	app := startApp(t, Hubs(hub.Addr()), Logger(slog.New(logs)))
+	app := startApp(t, HubAddress(hub.Addr()), Logger(slog.New(logs)))
 	retrying := func() int {
 		return logs.count(slog.LevelWarn, "the hub stream ended; reconnecting") +
 			logs.count(slog.LevelDebug, "the hub stream ended; reconnecting")
@@ -383,7 +383,7 @@ func TestShutdownStopsAConnectionInBackoff(t *testing.T) {
 
 func TestPickRoundRobinsOverAcknowledgedHubs(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(a.Addr(), b.Addr()))
+	app := startApp(t, HubAddress(a.Addr(), b.Addr()))
 	sa, sb := a.Next(t), b.Next(t)
 	sa.RecvRegister(t)
 	sb.RecvRegister(t)
@@ -411,7 +411,7 @@ func TestPickRoundRobinsOverAcknowledgedHubs(t *testing.T) {
 
 func TestStreamSendFailsOnceTheStreamIsGone(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -445,7 +445,7 @@ func waitFor(t testing.TB, cond func() bool) {
 
 func TestTheConnectionFollowsTheStateDiagram(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	c := app.pool.conns[0]
 	stateIs := func(want connState) {
 		t.Helper()
@@ -483,7 +483,7 @@ func TestShutdownLeavesNoGoroutineBehind(t *testing.T) {
 func shutdownLeavesNoGoroutineBehind(t *testing.T, budget time.Duration) {
 	hub := fakehub.Start(t)
 	before := runtime.NumGoroutine()
-	app, err := New(Service("orders-service"), Instance("i-1"), withTimings(scaled()), Hubs(hub.Addr(), "127.0.0.1:1"))
+	app, err := New(ServiceName("orders-service"), InstanceID("i-1"), withTimings(scaled()), HubAddress(hub.Addr(), "127.0.0.1:1"))
 	is(t, err, nil)
 	is(t, app.Start(context.Background()), nil)
 	s := hub.Next(t)
@@ -508,7 +508,7 @@ func shutdownLeavesNoGoroutineBehind(t *testing.T, budget time.Duration) {
 
 func TestARefusalCodeOnAnAcknowledgedStreamIsARefusal(t *testing.T) { // SG-15
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -524,7 +524,7 @@ func TestARefusalCodeOnAnAcknowledgedStreamIsARefusal(t *testing.T) { // SG-15
 
 func TestALateAckDuringShutdownIsIgnored(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t) // awaiting the ack when the shutdown begins
 	done := make(chan error, 1)
@@ -541,7 +541,7 @@ func TestALateAckDuringShutdownIsIgnored(t *testing.T) {
 func TestEachDistinctRefusalIsLoggedAtErrorOnce(t *testing.T) {
 	hub := fakehub.Start(t)
 	logs := &logRecorder{}
-	startApp(t, Hubs(hub.Addr()), Logger(slog.New(logs)))
+	startApp(t, HubAddress(hub.Addr()), Logger(slog.New(logs)))
 	s := hub.Next(t)
 	for _, msg := range []string{"reason A", "reason B", "reason A", "reason B"} {
 		s.RecvRegister(t)
@@ -555,7 +555,7 @@ func TestEachDistinctRefusalIsLoggedAtErrorOnce(t *testing.T) {
 // G-27: once a hub acknowledged a registration, its refusals name it by its hub id.
 func TestTheRejectionNamesTheHubById(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Close(codes.PermissionDenied, "no ACL entry")
@@ -592,7 +592,7 @@ func awaitHubs(t *testing.T, app *App, n int) {
 // M4: an ack of a stream that is no longer the current one names the hub but does not clear the
 // connection's refusal: only the current stream's ack does.
 func TestAnAckOfAnOldStreamKeepsTheRefusal(t *testing.T) {
-	app := newApp(t, Hubs("hub:7000"))
+	app := newApp(t, HubAddress("hub:7000"))
 	c := newHubConn(app, "hub:7000")
 	c.current = &streamRef{}
 	c.rejected(Rejection{Hub: "hub:7000", Code: "PERMISSION_DENIED", Message: "no ACL entry", At: time.Now()}, false)

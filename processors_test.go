@@ -89,22 +89,22 @@ func TestNamedProcessorsGetEveryEventUnderTheirOwnSubscriptionAndMarkers(t *test
 	var plain, mail, billing atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(recorder),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		plain.Add(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		mail.Add(1)
 		return nil
-	}, InProcessor("mail")); err != nil {
+	}, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderShipped) error {
+	if err := EventHandler(app, func(context.Context, OrderShipped) error {
 		billing.Add(1)
 		return nil
-	}, InProcessor("billing")); err != nil {
+	}, ProcessingGroup("billing")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -161,19 +161,19 @@ func TestAFailureInOneProcessorDoesNotAffectTheOther(t *testing.T) {
 	settings.consumerTries = 1
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		plain.Add(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		mail.Add(1)
 		if event.OrderID == "bad-1" {
 			return errText("mail cannot take it")
 		}
 		return nil
-	}, InProcessor("mail")); err != nil {
+	}, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -217,26 +217,26 @@ func TestAFailureInOneProcessorDoesNotAffectTheOther(t *testing.T) {
 }
 
 // L3-PROCESSORS: a processor's name matches [a-z0-9][a-z0-9-]{0,47} and is never "default".
-func TestInProcessorNames(t *testing.T) {
-	app, err := New(Service("orders-service"), Hubs("127.0.0.1:1"))
+func TestProcessingGroupNames(t *testing.T) {
+	app, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"a", "0", "mail", "a-b", "a1-b2", strings.Repeat("a", 48)} {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor(name)); err != nil {
-			t.Errorf("InProcessor(%q): %v", name, err)
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup(name)); err != nil {
+			t.Errorf("ProcessingGroup(%q): %v", name, err)
 		}
 	}
 	for _, name := range []string{"", "default", "Mail", "-mail", "mail_1", "mail ", strings.Repeat("a", 49)} {
-		err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor(name))
+		err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup(name))
 		if name == "mail " {
 			if err != nil {
-				t.Errorf("InProcessor(%q) is trimmed to a valid name: %v", name, err)
+				t.Errorf("ProcessingGroup(%q) is trimmed to a valid name: %v", name, err)
 			}
 			continue
 		}
 		if err == nil {
-			t.Errorf("InProcessor(%q) was accepted", name)
+			t.Errorf("ProcessingGroup(%q) was accepted", name)
 		}
 	}
 	is(t, DefaultProcessor, "default")
@@ -252,7 +252,7 @@ func TestOnlyProcessorsWithHandlersStart(t *testing.T) {
 	recorder := &subscriptionRecorder{EventStore: events}
 	app := eventsApp(t, WithStore(store), WithEventStore(recorder),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor("mail")); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -280,11 +280,11 @@ func TestProcessorsOrderDefaultThenNamed(t *testing.T) {
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false),
 		Logger(slog.New(&logRecorder{})))
 	for _, name := range []string{"zeta", "alpha"} {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor(name)); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup(name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {

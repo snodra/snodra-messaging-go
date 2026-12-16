@@ -17,7 +17,7 @@ import (
 func l3Serving(t *testing.T, hub *fakehub.Hub, register func(*App), opts ...Option) (*App, *fakehub.Stream) {
 	t.Helper()
 	base := []Option{
-		Hubs(hub.Addr()), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
+		HubAddress(hub.Addr()), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false),
 	}
 	app := newApp(t, append(base, opts...)...)
@@ -143,10 +143,10 @@ func TestControlRunsOffTheReadLoopWithOneReplyAndAnInfoLine(t *testing.T) {
 	store := &gatedStore{MessageStore: inner, control: control}
 	recorder := &logRecorder{}
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleCommand(app, place); err != nil {
+		if err := CommandHandler(app, place); err != nil {
 			t.Fatal(err)
 		}
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), Logger(slog.New(recorder)))
@@ -212,7 +212,7 @@ func TestControlRunsOneRequestPerProcessorAtATime(t *testing.T) {
 	_, s := l3Serving(t, hub, func(app *App) {
 		for _, name := range []string{"mail", "billing"} {
 			name := name
-			if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor(name)); err != nil {
+			if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup(name)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -246,7 +246,7 @@ func TestControlRunsOneRequestPerProcessorAtATime(t *testing.T) {
 func TestControlRefusesAnUnknownProcessor(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -264,7 +264,7 @@ func TestControlRefusesAnUnknownProcessor(t *testing.T) {
 func TestControlWithoutAnActionIsInvalid(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -285,9 +285,9 @@ func TestControlRepliesOnItsArrivalStream(t *testing.T) {
 	first, second := fakehub.Start(t), fakehub.Start(t)
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app := newApp(t, Hubs(first.Addr(), second.Addr()), WithStore(store), WithEventStore(events),
+	app := newApp(t, HubAddress(first.Addr(), second.Addr()), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {

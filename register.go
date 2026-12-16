@@ -18,29 +18,29 @@ type handlerConfig struct {
 	// shared registers a query in Register.shared_query_types ([Shared]).
 	shared bool
 	// externalIdempotent says the partner of an idempotent command de-duplicates by the key
-	// ([ExternalIdempotent]); it applies to HandleIdempotentCommand only.
+	// ([ExternalIdempotent]); it applies to IdempotentCommandHandler only.
 	externalIdempotent bool
 	// idempotencyKey derives an idempotent command's key from the message ([IdempotencyKey]),
-	// and keyType is the message type it was written for; HandleIdempotentCommand only.
+	// and keyType is the message type it was written for; IdempotentCommandHandler only.
 	idempotencyKey func(any, MessageInfo) string
 	keyType        reflect.Type
 	// err is an option's error, returned by the registration.
 	err error
 }
 
-// A HandlerOption configures one handler in [HandleCommand], [HandleQuery], [HandleStream] or
-// [HandleSubscription]: its guards ([RequireAuthenticated], [RequireRole], [RequireCaller],
+// A HandlerOption configures one handler in [CommandHandler], [QueryHandler], [StreamingQueryHandler] or
+// [SubscriptionQueryHandler]: its guards ([RequireAuthenticated], [RequireRole], [RequireCaller],
 // [RequireMessage]) and,
 // for a query, a streaming query or a subscription query, [Shared]; [ExternalIdempotent] and
 // [IdempotencyKey] apply to an idempotent command.
 type HandlerOption func(*handlerConfig)
 
 // Shared registers a query type as shared (Register.shared_query_types): many services may own
-// it, each answering point queries on it like any query, and a [Gather] asks every instance of
+// it, each answering point queries on it like any query, and a [ScatterGather] asks every instance of
 // every owner. Every owner must register it shared: the hub refuses a type one registrant
-// lists as exclusive and another as shared. A streaming query ([HandleStream]) may be shared
-// too, and so may a subscription query ([HandleSubscription]): a subscription then reaches every
-// instance of every owner. Commands are never shared: [HandleCommand] with Shared returns an
+// lists as exclusive and another as shared. A streaming query ([StreamingQueryHandler]) may be shared
+// too, and so may a subscription query ([SubscriptionQueryHandler]): a subscription then reaches every
+// instance of every owner. Commands are never shared: [CommandHandler] with Shared returns an
 // error.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Shared query types).
 func Shared() HandlerOption { return func(c *handlerConfig) { c.shared = true } }
@@ -87,7 +87,7 @@ type queryDecoder func(codec PayloadCodec, payload []byte) (any, error)
 type handler struct {
 	kind handlerKind
 	name string
-	// idempotent is set by HandleIdempotentCommand: the external-call adapter wraps its invoke.
+	// idempotent is set by IdempotentCommandHandler: the external-call adapter wraps its invoke.
 	idempotent bool
 	invoke     invoker       // a command, a query, or a subscription query's initial result
 	stream     streamInvoker // a streaming query
@@ -104,7 +104,7 @@ type decodeError struct{ err error }
 func (e *decodeError) Error() string { return "cannot decode payload: " + e.err.Error() }
 func (e *decodeError) Unwrap() error { return e.err }
 
-// HandleCommand registers h as the handler of the command type C, by C's MessageType. C may be
+// CommandHandler registers h as the handler of the command type C, by C's MessageType. C may be
 // a struct type or a pointer to one ([Message] may have a pointer receiver); the payload is
 // decoded into a fresh C. R is the answer: [Empty] (or a nil pointer) answers {}.
 //
@@ -114,13 +114,13 @@ func (e *decodeError) Unwrap() error { return e.err }
 // [JWKS], a command with [Shared]) is returned, and also kept: Start returns every one of them,
 // joined, and does not start. See https://snodra.damoreira.com/docs/library-authors/protocol/ (Handling
 // a request).
-func HandleCommand[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
+func CommandHandler[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
 	return register(app, kindCommand, h, opts)
 }
 
-// HandleQuery registers h as the handler of the query type Q, by Q's MessageType, as
-// [HandleCommand] does for a command.
-func HandleQuery[Q Message, R any](app *App, h func(context.Context, Q) (R, error), opts ...HandlerOption) error {
+// QueryHandler registers h as the handler of the query type Q, by Q's MessageType, as
+// [CommandHandler] does for a command.
+func QueryHandler[Q Message, R any](app *App, h func(context.Context, Q) (R, error), opts ...HandlerOption) error {
 	return register(app, kindQuery, h, opts)
 }
 

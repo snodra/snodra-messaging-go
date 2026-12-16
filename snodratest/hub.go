@@ -14,7 +14,7 @@ import (
 // Hub is an in-process hub for tests: a gRPC hub on a free loopback port that routes commands and
 // queries between the apps connected to it, as the hub does, so a test runs two or more services
 // against each other without a container. Point each app at it with
-// snodra.Hubs(hub.Address()).
+// snodra.HubAddress(hub.Address()).
 //
 // It registers instances as the hub does: one stream per instance id (a newer one replaces the
 // older), a type owned by another service refused with ALREADY_EXISTS, and, its catalogue on, a

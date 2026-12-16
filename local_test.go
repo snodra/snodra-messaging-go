@@ -30,13 +30,13 @@ func TestACommandThisInstanceHandlesIsAnsweredInProcess(t *testing.T) {
 	rec := &recorder{}
 	seen := make(chan MessageInfo, 1)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
 			info, _ := MessageFrom(ctx)
 			seen <- info
 			return Receipt{OrderID: p.OrderID, Total: 7}, nil
 		}), nil)
 	}, Telemetry(rec))
-	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"}, Header("x-tenant", "t-1"),
+	r, err := Send[Receipt](context.Background(), app.Commands(), PlaceOrder{OrderID: "o-1"}, Header("x-tenant", "t-1"),
 		RoutingKey("o-1"), Timeout(time.Nanosecond), Priority(9))
 	is(t, err, nil)
 	is(t, r, Receipt{OrderID: "o-1", Total: 7})
@@ -56,17 +56,17 @@ func TestACommandThisInstanceHandlesIsAnsweredInProcess(t *testing.T) {
 func TestAQueryThisInstanceHandlesIsAnsweredInProcessUnlessShared(t *testing.T) {
 	hub := fakehub.Start(t)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleQuery(app, get), nil)
-		is(t, HandleQuery(app, func(context.Context, ListOrders) (Receipt, error) { return Receipt{}, nil }, Shared()), nil)
+		is(t, QueryHandler(app, get), nil)
+		is(t, QueryHandler(app, func(context.Context, ListOrders) (Receipt, error) { return Receipt{}, nil }, Shared()), nil)
 	})
-	r, err := Query[Receipt](context.Background(), app, GetOrder{OrderID: "o-2"})
+	r, err := Send[Receipt](context.Background(), app.Queries(), GetOrder{OrderID: "o-2"})
 	is(t, err, nil)
 	is(t, r.OrderID, "o-2")
 
 	// A shared query type goes through the hub, which spreads it over every owner.
 	done := make(chan error, 1)
 	go func() {
-		_, err := Query[Receipt](context.Background(), app, ListOrders{})
+		_, err := Send[Receipt](context.Background(), app.Queries(), ListOrders{})
 		done <- err
 	}()
 	req := s.RecvRequest(t)
@@ -76,7 +76,7 @@ func TestAQueryThisInstanceHandlesIsAnsweredInProcessUnlessShared(t *testing.T) 
 
 	// A query of a command type, and a command of a query type, are not served here.
 	go func() {
-		_, err := Query[Receipt](context.Background(), app, AuditOrder{})
+		_, err := Send[Receipt](context.Background(), app.Queries(), AuditOrder{})
 		done <- err
 	}()
 	req = s.RecvRequest(t)
@@ -88,13 +88,13 @@ func TestAQueryThisInstanceHandlesIsAnsweredInProcessUnlessShared(t *testing.T) 
 func TestAlwaysRouteThroughHubSendsEveryRequestToTheHub(t *testing.T) {
 	hub := fakehub.Start(t)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, place), nil)
-		is(t, HandleQuery(app, get), nil)
+		is(t, CommandHandler(app, place), nil)
+		is(t, QueryHandler(app, get), nil)
 	}, AlwaysRouteThroughHub(true))
 	for _, m := range []Message{PlaceOrder{OrderID: "o-1"}, GetOrder{OrderID: "o-1"}} {
 		done := make(chan error, 1)
 		go func() {
-			_, err := Send[Receipt](context.Background(), app, m)
+			_, err := Send[Receipt](context.Background(), app.Commands(), m)
 			done <- err
 		}()
 		req := s.RecvRequest(t)
@@ -105,20 +105,20 @@ func TestAlwaysRouteThroughHubSendsEveryRequestToTheHub(t *testing.T) {
 }
 
 func TestALocalCallNeedsNoHub(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"))
-	is(t, HandleCommand(app, place), nil)
+	app := newApp(t, HubAddress("127.0.0.1:1"))
+	is(t, CommandHandler(app, place), nil)
 	// Before Start: answered in-process; a type served elsewhere is never sent.
-	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"})
+	r, err := Send[Receipt](context.Background(), app.Commands(), PlaceOrder{OrderID: "o-1"})
 	is(t, err, nil)
 	is(t, r.Total, 42)
-	_, err = Send[Receipt](context.Background(), app, AuditOrder{})
+	_, err = Send[Receipt](context.Background(), app.Commands(), AuditOrder{})
 	is(t, errors.Is(err, ErrNeverSent), true)
 	// Started but no hub acknowledged, and after Shutdown: still in-process.
 	is(t, app.Start(context.Background()), nil)
-	_, err = Send[Receipt](context.Background(), app, PlaceOrder{})
+	_, err = Send[Receipt](context.Background(), app.Commands(), PlaceOrder{})
 	is(t, err, nil)
 	is(t, app.Shutdown(ctxWithin(t, 5*s)), nil)
-	_, err = Send[Receipt](context.Background(), app, PlaceOrder{})
+	_, err = Send[Receipt](context.Background(), app.Commands(), PlaceOrder{})
 	is(t, err, nil)
 }
 
@@ -132,18 +132,18 @@ func TestALocalCallActsForTheHandledRequestsCaller(t *testing.T) {
 	callers := make(chan Caller, 1)
 	app, s := serving(t, hub, func(app *App) {
 		// The outer handler, reached through the hub, sends ShipOrder, which this instance handles.
-		is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
-			return Send[Receipt](ctx, app, ShipOrder{OrderID: p.OrderID})
+		is(t, CommandHandler(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
+			return Send[Receipt](ctx, app.Commands(), ShipOrder{OrderID: p.OrderID})
 		}), nil)
-		is(t, HandleCommand(app, func(ctx context.Context, p ShipOrder) (Receipt, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, p ShipOrder) (Receipt, error) {
 			info, _ := MessageFrom(ctx)
 			inner <- info
 			c, _ := CallerFrom(ctx)
 			callers <- c
 			// Sent on from the in-process handler: the caller's token and trace go on.
-			return Send[Receipt](ctx, app, AuditOrder(p))
+			return Send[Receipt](ctx, app.Commands(), AuditOrder(p))
 		}, RequireRole("shipper")), nil)
-	}, JWKS(srv.URL, testIssuer), MaxConcurrent(1)) // one handler slot: the local call takes none
+	}, JWKS(srv.URL, testIssuer), MaxConcurrentHandlers(1)) // one handler slot: the local call takes none
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "r-1", Kind: hubpb.RequestKind_COMMAND, Type: "orders.PlaceOrder",
 		Payload: []byte(`{"orderId":"o-1"}`), Headers: map[string]string{"authorization": token,
 			"correlationId": "c-1", "traceparent": traceparent}}))
@@ -166,47 +166,47 @@ func TestALocalCallActsForTheHandledRequestsCaller(t *testing.T) {
 }
 
 func TestALocalCallFailsAsThroughTheHub(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), DefaultRetry(RetryPolicy{MaxAttempts: 3, InitialBackoff: ms, Multiplier: 2, MaxBackoff: ms}),
+	app := newApp(t, HubAddress("127.0.0.1:1"), Retry(RetryPolicy{MaxAttempts: 3, InitialBackoff: ms, Multiplier: 2, MaxBackoff: ms}),
 		JWKS("https://issuer.test/jwks", testIssuer))
 	calls := 0
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 		calls++
 		return Empty{}, WithDetails(errors.New("out of stock"), []string{"sku-1"})
 	}), nil)
-	is(t, HandleCommand(app, func(context.Context, ShipOrder) (Empty, error) { panic("boom") }), nil)
-	is(t, HandleCommand(app, func(context.Context, *CancelOrder) (Empty, error) { return Empty{}, nil },
+	is(t, CommandHandler(app, func(context.Context, ShipOrder) (Empty, error) { panic("boom") }), nil)
+	is(t, CommandHandler(app, func(context.Context, *CancelOrder) (Empty, error) { return Empty{}, nil },
 		RequireAuthenticated()), nil)
-	is(t, HandleQuery(app, func(context.Context, GetOrder) (string, error) { return "not a receipt", nil }), nil)
+	is(t, QueryHandler(app, func(context.Context, GetOrder) (string, error) { return "not a receipt", nil }), nil)
 
 	var e *Error
-	_, err := Send[Empty](context.Background(), app, PlaceOrder{})
+	_, err := Send[Empty](context.Background(), app.Commands(), PlaceOrder{})
 	is(t, errors.As(err, &e), true)
 	is(t, e.Code, CodeHandlerError)
 	is(t, e.Message, "out of stock")
 	is(t, string(e.Details), `["sku-1"]`)
 	is(t, calls, 1) // never retried
 
-	_, err = Send[Empty](context.Background(), app, ShipOrder{})
+	_, err = Send[Empty](context.Background(), app.Commands(), ShipOrder{})
 	is(t, errors.As(err, &e), true)
 	is(t, e.Code, CodeHandlerError)
 	is(t, e.Message, "handler panicked")
 
-	_, err = Send[Empty](context.Background(), app, &CancelOrder{}) // an anonymous caller
+	_, err = Send[Empty](context.Background(), app.Commands(), &CancelOrder{}) // an anonymous caller
 	is(t, errors.As(err, &e), true)
 	is(t, e.Code, CodeUnauthenticated)
 
-	_, err = Query[Receipt](context.Background(), app, GetOrder{}) // the answer does not decode
+	_, err = Send[Receipt](context.Background(), app.Queries(), GetOrder{}) // the answer does not decode
 	is(t, err != nil && !errors.As(err, &e), true)
 
-	_, err = Send[Empty](context.Background(), app, PlaceOrder{}, Header("authorization", "x"))
+	_, err = Send[Empty](context.Background(), app.Commands(), PlaceOrder{}, Header("authorization", "x"))
 	is(t, errors.Is(err, ErrReservedHeader), true)
 	is(t, calls, 1)
 }
 
 func TestALocalCallRunsUnderTheCallersContext(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"))
+	app := newApp(t, HubAddress("127.0.0.1:1"))
 	started := make(chan struct{})
-	is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+	is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
 		close(started)
 		<-ctx.Done()
 		return Empty{}, ctx.Err()
@@ -214,7 +214,7 @@ func TestALocalCallRunsUnderTheCallersContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := Send[Empty](ctx, app, PlaceOrder{})
+		_, err := Send[Empty](ctx, app.Commands(), PlaceOrder{})
 		done <- err
 	}()
 	<-started
@@ -226,7 +226,7 @@ func TestALocalCallRunsUnderTheCallersContext(t *testing.T) {
 
 	// The handler's own *Error stays reachable with errors.As.
 	started2 := make(chan struct{})
-	is(t, HandleQuery(app, func(ctx context.Context, _ GetOrder) (Receipt, error) {
+	is(t, QueryHandler(app, func(ctx context.Context, _ GetOrder) (Receipt, error) {
 		close(started2)
 		<-ctx.Done()
 		return Receipt{}, &Error{Code: CodeInvalidRequest, Message: "refused"}
@@ -234,7 +234,7 @@ func TestALocalCallRunsUnderTheCallersContext(t *testing.T) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	done2 := make(chan error, 1)
 	go func() {
-		_, err := Query[Receipt](ctx2, app, GetOrder{})
+		_, err := Send[Receipt](ctx2, app.Queries(), GetOrder{})
 		done2 <- err
 	}()
 	<-started2
@@ -247,7 +247,7 @@ func TestALocalCallRunsUnderTheCallersContext(t *testing.T) {
 	is(t, strings.Contains(he.Message, "refused"), true)
 
 	// A context that ended before the call: the handler never runs.
-	_, err = Send[Empty](ctx, app, PlaceOrder{})
+	_, err = Send[Empty](ctx, app.Commands(), PlaceOrder{})
 	is(t, errors.Is(err, ErrNeverSent), true)
 	is(t, errors.Is(err, context.Canceled), true)
 }
@@ -262,10 +262,10 @@ func TestALocalCallSeesTheCallerTheHubWouldCarry(t *testing.T) {
 		hub := fakehub.Start(t)
 		callers := make(chan string, 2)
 		_, s := serving(t, hub, func(app *App) {
-			is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
-				return Send[Receipt](ctx, app, ShipOrder{OrderID: p.OrderID})
+			is(t, CommandHandler(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
+				return Send[Receipt](ctx, app.Commands(), ShipOrder{OrderID: p.OrderID})
 			}), nil)
-			is(t, HandleCommand(app, func(ctx context.Context, _ ShipOrder) (Receipt, error) {
+			is(t, CommandHandler(app, func(ctx context.Context, _ ShipOrder) (Receipt, error) {
 				c, _ := CallerFrom(ctx)
 				callers <- c.Subject
 				return Receipt{}, nil
@@ -298,20 +298,20 @@ func TestALocalCallSeesTheCallerTheHubWouldCarry(t *testing.T) {
 // The handler of a local call gets its own copy of the message, through the codec: what it
 // changes the caller never sees, as through a hub.
 func TestALocalCallGoesThroughTheCodec(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"))
-	is(t, HandleCommand(app, func(_ context.Context, c *CancelOrder) (Empty, error) {
+	app := newApp(t, HubAddress("127.0.0.1:1"))
+	is(t, CommandHandler(app, func(_ context.Context, c *CancelOrder) (Empty, error) {
 		c.ID = "changed by the handler"
 		return Empty{}, nil
 	}), nil)
-	is(t, HandleQuery(app, getOrderHandler), nil)
+	is(t, QueryHandler(app, getOrderHandler), nil)
 	msg := &CancelOrder{ID: "o-1"}
-	_, err := Send[Empty](context.Background(), app, msg)
+	_, err := Send[Empty](context.Background(), app.Commands(), msg)
 	is(t, err, nil)
 	is(t, msg.ID, "o-1")
 	// A query of a streaming type this instance serves: INVALID_REQUEST, as the hub path answers.
-	app2 := newApp(t, Hubs("127.0.0.1:1"))
-	is(t, HandleStream(app2, listOrders), nil)
-	_, err = Query[Receipt](context.Background(), app2, ListOrders{})
+	app2 := newApp(t, HubAddress("127.0.0.1:1"))
+	is(t, StreamingQueryHandler(app2, listOrders), nil)
+	_, err = Send[Receipt](context.Background(), app2.Queries(), ListOrders{})
 	var e *Error
 	is(t, errors.As(err, &e), true)
 	is(t, e.Code, CodeInvalidRequest)
@@ -326,31 +326,31 @@ func getOrderHandler(_ context.Context, q GetOrder) (Receipt, error) {
 // G-41: a service without a hub opens no stream; its own commands and queries, a shared query
 // type too, are answered in-process, and a command or query of any other type is NO_HANDLER.
 func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
-	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()))
+	app, err := New(ServiceName("orders-service"), HubEnabled(false), withTimings(scaled()))
 	is(t, err, nil) // no hub address needed
-	is(t, HandleCommand(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
+	is(t, CommandHandler(app, func(_ context.Context, p PlaceOrder) (Receipt, error) {
 		return Receipt{OrderID: p.OrderID, Total: 3}, nil
 	}), nil)
-	is(t, HandleQuery(app, func(context.Context, ListOrders) (Receipt, error) { return Receipt{Total: 9}, nil }, Shared()), nil)
-	is(t, HandleQuery(app, func(_ context.Context, q GetOrder) (Receipt, error) {
+	is(t, QueryHandler(app, func(context.Context, ListOrders) (Receipt, error) { return Receipt{Total: 9}, nil }, Shared()), nil)
+	is(t, QueryHandler(app, func(_ context.Context, q GetOrder) (Receipt, error) {
 		return Receipt{OrderID: q.OrderID, Total: 7}, nil
 	}), nil)
 	is(t, app.Start(context.Background()), nil)
 	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
-	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"})
+	r, err := Send[Receipt](context.Background(), app.Commands(), PlaceOrder{OrderID: "o-1"})
 	is(t, err, nil)
 	is(t, r, Receipt{OrderID: "o-1", Total: 3})
-	q, err := Query[Receipt](context.Background(), app, ListOrders{})
+	q, err := Send[Receipt](context.Background(), app.Queries(), ListOrders{})
 	is(t, err, nil)
 	is(t, q.Total, 9)
-	g, err := Query[Receipt](context.Background(), app, GetOrder{OrderID: "o-1"})
+	g, err := Send[Receipt](context.Background(), app.Queries(), GetOrder{OrderID: "o-1"})
 	is(t, err, nil)
 	is(t, g, Receipt{OrderID: "o-1", Total: 7})
-	_, err = Send[Empty](context.Background(), app, AuditOrder{OrderID: "o-1"})
+	_, err = Send[Empty](context.Background(), app.Commands(), AuditOrder{OrderID: "o-1"})
 	if !isNoHandlerOf(err, "orders.AuditOrder") {
 		t.Fatalf("a type nobody here handles: %v", err)
 	}
-	_, err = Query[Receipt](context.Background(), app, AuditOrder{OrderID: "o-1"})
+	_, err = Send[Receipt](context.Background(), app.Queries(), AuditOrder{OrderID: "o-1"})
 	if !isNoHandlerOf(err, "orders.AuditOrder") {
 		t.Fatalf("a query type nobody here handles: %v", err)
 	}
@@ -377,21 +377,21 @@ func TestAServiceWithoutAHubAnswersItsOwnTypesInProcess(t *testing.T) {
 // it. A type the service does handle is still answered in-process (D-29).
 func TestAServiceWithoutAHubFailsAnUnhandledTypeAsNoHandlerWithoutRetrying(t *testing.T) {
 	// A policy whose first wait is two seconds: a retried call could not return quickly.
-	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()),
-		DefaultRetry(RetryPolicy{MaxAttempts: 5, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 2 * time.Second}))
+	app, err := New(ServiceName("orders-service"), HubEnabled(false), withTimings(scaled()),
+		Retry(RetryPolicy{MaxAttempts: 5, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 2 * time.Second}))
 	is(t, err, nil)
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Receipt, error) { return Receipt{Total: 3}, nil }), nil)
-	is(t, HandleQuery(app, func(context.Context, GetOrder) (Receipt, error) { return Receipt{Total: 7}, nil }), nil)
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Receipt, error) { return Receipt{Total: 3}, nil }), nil)
+	is(t, QueryHandler(app, func(context.Context, GetOrder) (Receipt, error) { return Receipt{Total: 7}, nil }), nil)
 	for _, c := range []struct {
 		name string
 		call func(context.Context) error
 	}{
 		{"Send", func(ctx context.Context) error {
-			_, err := Send[Empty](ctx, app, AuditOrder{OrderID: "o-1"})
+			_, err := Send[Empty](ctx, app.Commands(), AuditOrder{OrderID: "o-1"})
 			return err
 		}},
 		{"Query", func(ctx context.Context) error {
-			_, err := Query[Empty](ctx, app, AuditOrder{OrderID: "o-1"})
+			_, err := Send[Empty](ctx, app.Queries(), AuditOrder{OrderID: "o-1"})
 			return err
 		}},
 	} {
@@ -406,10 +406,10 @@ func TestAServiceWithoutAHubFailsAnUnhandledTypeAsNoHandlerWithoutRetrying(t *te
 		})
 	}
 	// D-29: the service's own command and query types are still answered in-process.
-	r, err := Send[Receipt](context.Background(), app, PlaceOrder{OrderID: "o-1"})
+	r, err := Send[Receipt](context.Background(), app.Commands(), PlaceOrder{OrderID: "o-1"})
 	is(t, err, nil)
 	is(t, r.Total, 3)
-	q, err := Query[Receipt](context.Background(), app, GetOrder{OrderID: "o-1"})
+	q, err := Send[Receipt](context.Background(), app.Queries(), GetOrder{OrderID: "o-1"})
 	is(t, err, nil)
 	is(t, q.Total, 7)
 }
@@ -427,26 +427,26 @@ func isNoHandlerOf(err error, typ string) bool {
 // the error says no hub is available, and no retry policy sends it again.
 func TestAServiceWithoutAHubRefusesTheHubModesAtOnceWithoutRetrying(t *testing.T) {
 	// A policy whose first wait is two seconds: a retried call could not return quickly.
-	app, err := New(Service("orders-service"), HubDisabled(), withTimings(scaled()),
-		DefaultRetry(RetryPolicy{MaxAttempts: 5, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 2 * time.Second}))
+	app, err := New(ServiceName("orders-service"), HubEnabled(false), withTimings(scaled()),
+		Retry(RetryPolicy{MaxAttempts: 5, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 2 * time.Second}))
 	is(t, err, nil)
 	const want = "snodra: the request was never sent: the app connects to no hub (sending orders.AuditOrder)"
 	for _, c := range []struct {
 		name string
 		call func(context.Context) error
 	}{
-		{"Gather", func(ctx context.Context) error {
-			_, err := Gather[Empty](ctx, app, AuditOrder{})
+		{"ScatterGather", func(ctx context.Context) error {
+			_, err := ScatterGather[Empty](ctx, app.Queries(), AuditOrder{})
 			return err
 		}},
 		{"Stream", func(ctx context.Context) error {
-			for _, err := range Stream[Empty](ctx, app, AuditOrder{}) {
+			for _, err := range Stream[Empty](ctx, app.Queries(), AuditOrder{}) {
 				return err
 			}
 			return nil
 		}},
 		{"Subscribe", func(ctx context.Context) error {
-			_, err := Subscribe[Empty, Empty](ctx, app, AuditOrder{})
+			_, err := Subscribe[Empty, Empty](ctx, app.Queries(), AuditOrder{})
 			return err
 		}},
 	} {
@@ -466,13 +466,13 @@ func TestAServiceWithoutAHubRefusesTheHubModesAtOnceWithoutRetrying(t *testing.T
 // together with AlwaysRouteThroughHub, whichever order the options come in, and names both.
 func TestHubDisabledWithAlwaysRouteThroughHubIsRefused(t *testing.T) {
 	for _, opts := range [][]Option{
-		{HubDisabled(), AlwaysRouteThroughHub(true)},
-		{AlwaysRouteThroughHub(true), HubDisabled()},
+		{HubEnabled(false), AlwaysRouteThroughHub(true)},
+		{AlwaysRouteThroughHub(true), HubEnabled(false)},
 	} {
-		_, err := New(append([]Option{Service("orders-service"), withTimings(scaled())}, opts...)...)
+		_, err := New(append([]Option{ServiceName("orders-service"), withTimings(scaled())}, opts...)...)
 		refusedTogether(t, err)
 	}
-	app, err := New(Service("orders-service"), HubDisabled(), AlwaysRouteThroughHub(false), withTimings(scaled()))
+	app, err := New(ServiceName("orders-service"), HubEnabled(false), AlwaysRouteThroughHub(false), withTimings(scaled()))
 	is(t, err, nil)
 	is(t, app.cfg.withoutHubs, true)
 }

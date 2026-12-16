@@ -43,7 +43,7 @@ func main() {
 }
 
 func run(ctx context.Context, opts ...snodra.Option) error {
-	app, err := snodra.New(append([]snodra.Option{snodra.Service("orders-service")}, opts...)...)
+	app, err := snodra.New(append([]snodra.Option{snodra.ServiceName("orders-service")}, opts...)...)
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func run(ctx context.Context, opts ...snodra.Option) error {
 	var mu sync.Mutex
 	orders := map[string]Receipt{}
 
-	err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+	err = snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
 		if cmd.OrderID == "" {
 			return Receipt{}, snodra.InvalidRequest("orderId is required")
 		}
@@ -63,7 +63,7 @@ func run(ctx context.Context, opts ...snodra.Option) error {
 	if err != nil {
 		return err
 	}
-	err = snodra.HandleQuery(app, func(ctx context.Context, q GetOrder) (Receipt, error) {
+	err = snodra.QueryHandler(app, func(ctx context.Context, q GetOrder) (Receipt, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		order, ok := orders[q.OrderID]

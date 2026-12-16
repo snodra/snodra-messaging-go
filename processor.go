@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 )
 
-// DefaultProcessor is the processor of the event handlers registered without [InProcessor]. Its
+// DefaultProcessor is the processor of the event handlers registered without [ProcessingGroup]. Its
 // subscription is "<prefix>.default" (the prefix is [SubscriptionPrefix], the service name by
 // default) and its stage-1 markers are "processor:default:<eventId>".
 const DefaultProcessor = "default"
@@ -41,7 +41,7 @@ type eventHandler struct {
 	name string
 	// disallowReplay keeps the handler from running again inside a replay range.
 	disallowReplay bool
-	// idempotent is set by HandleIdempotentEvent: the body runs under an external-call record.
+	// idempotent is set by IdempotentEventHandler: the body runs under an external-call record.
 	idempotent bool
 	// invoke decodes one event and runs the handler.
 	invoke func(ctx context.Context, codec PayloadCodec, payload []byte) error

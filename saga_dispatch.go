@@ -475,7 +475,7 @@ const (
 	sagaSendTransient
 )
 
-// noLocalHandler is a saga command that a service without a hub ([HubDisabled]) does not handle
+// noLocalHandler is a saga command that a service without a hub (HubEnabled(false)) does not handle
 // itself: nobody can take it, so no retry cures it.
 type noLocalHandler struct{ typ string }
 

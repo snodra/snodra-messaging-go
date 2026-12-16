@@ -49,7 +49,7 @@ var oldVariables = []env.Rename{
 //
 //   - SNODRA_SERVICE_NAME: [ServiceName]
 //   - SNODRA_INSTANCE_ID: [InstanceID] (default: a fresh random UUID)
-//   - SNODRA_SERVER_ADDRESS: [Hubs], a comma-separated list of host:port ("static://" optional),
+//   - SNODRA_SERVER_ADDRESS: [HubAddress], a comma-separated list of host:port ("static://" optional),
 //     or one dns:///name:port (default "static://snodra-server:7000" when no hub is configured
 //     yet)
 //   - SNODRA_SERVER_ENABLED: [HubEnabled] (default true)
@@ -105,7 +105,7 @@ var oldVariables = []env.Rename{
 //     SNODRA_SAGAS_RELAY_MAX_ATTEMPTS, SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS,
 //     SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS: [SagasRelay] (500 ms,
 //     30 s, 10, 1 s, 5 min and 1 min); the backoffs may be 0, the rest must be at least 1
-//   - SNODRA_DEADLINES_POLL_INTERVAL_MS, SNODRA_DEADLINES_LEASE_MS: [DeadlinesSettings], at least
+//   - SNODRA_DEADLINES_POLL_INTERVAL_MS, SNODRA_DEADLINES_LEASE_MS: [Deadlines], at least
 //     1 ms (default 1 s and 30 s)
 //   - SNODRA_EXTERNAL_CALLS_LEASE_MS: [ExternalCallsLease], at least 1 ms (default 5 minutes)
 //

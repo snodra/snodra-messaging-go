@@ -34,7 +34,7 @@ func testLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 // background work started unless the test starts it.
 func eventsApp(t *testing.T, opts ...Option) *App {
 	t.Helper()
-	all := append([]Option{Hubs("127.0.0.1:1"), Logger(testLogger())}, opts...)
+	all := append([]Option{HubAddress("127.0.0.1:1"), Logger(testLogger())}, opts...)
 	return newApp(t, all...)
 }
 
@@ -68,7 +68,7 @@ func TestPublishFillsTheSevenHeaders(t *testing.T) {
 		traceparent:   testTraceparent,
 		authorization: "Bearer secret",
 	})
-	if err := Publish(ctx, app, OrderPlaced{OrderID: "o-1", Cents: 1250}, Key("order-1")); err != nil {
+	if err := Publish(ctx, app.Events(), OrderPlaced{OrderID: "o-1", Cents: 1250}, Key("order-1")); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	entry := claimEntry(t, store.Outbox())
@@ -115,7 +115,7 @@ func TestPublishFillsTheSevenHeaders(t *testing.T) {
 func TestPublishOutsideAnyHandling(t *testing.T) {
 	store := NewMemoryMessageStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
-	if err := Publish(context.Background(), app, OrderPlaced{OrderID: "o-1"}); err != nil {
+	if err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "o-1"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	entry := claimEntry(t, store.Outbox())
@@ -138,9 +138,9 @@ func TestPublishInsideACommandCarriesTheCommand(t *testing.T) {
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(events), OutboxEnabled(false))
 	var command MessageInfo
-	if err := HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Empty, error) {
+	if err := CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (Empty, error) {
 		command, _ = MessageFrom(ctx)
-		return Empty{}, Publish(ctx, app, OrderPlaced{OrderID: cmd.OrderID, Cents: 1})
+		return Empty{}, Publish(ctx, app.Events(), OrderPlaced{OrderID: cmd.OrderID, Cents: 1})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestPublishInsideACommandCarriesTheCommand(t *testing.T) {
 		caller: &Caller{Subject: "user-7"},
 	})
 	// Send answers in-process; the handling context above is the caller's.
-	if _, err := Send[Empty](ctx, app, PlaceOrder{OrderID: "o-1"}); err != nil {
+	if _, err := Send[Empty](ctx, app.Commands(), PlaceOrder{OrderID: "o-1"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	is(t, command.CorrelationID, "correlation-1")
@@ -175,7 +175,7 @@ func TestPublishJoinsTheCallersTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(txctx, app, OrderPlaced{OrderID: "rolled-back"}); err != nil {
+	if err := Publish(txctx, app.Events(), OrderPlaced{OrderID: "rolled-back"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	if pending, err := store.Outbox().Pending(ctx); err != nil || pending != 0 {
@@ -192,7 +192,7 @@ func TestPublishJoinsTheCallersTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Publish(txctx, app, OrderPlaced{OrderID: "committed"}); err != nil {
+	if err := Publish(txctx, app.Events(), OrderPlaced{OrderID: "committed"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	if err := tx.Commit(txctx); err != nil {
@@ -207,7 +207,7 @@ func TestPublishJoinsTheCallersTransaction(t *testing.T) {
 func TestPublishRefusesAnEventTheOutboxWouldRefuse(t *testing.T) {
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()))
 	var missing *OrderPlaced
-	err := Publish(context.Background(), app, missing)
+	err := Publish(context.Background(), app.Events(), missing)
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("got %v, want ErrInvalid", err)
 	}

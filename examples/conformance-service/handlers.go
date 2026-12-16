@@ -22,34 +22,34 @@ type service struct {
 // far, as an application would.
 func registerHandlers(app *snodra.App, e env) error {
 	s := &service{app: app, env: e, ops: newOperations()}
-	watches, err := snodra.HandleSubscription[Watch, WatchInitial, WatchUpdate](app, func(_ context.Context, m Watch) (WatchInitial, error) {
+	watches, err := snodra.SubscriptionQueryHandler[Watch, WatchInitial, WatchUpdate](app, func(_ context.Context, m Watch) (WatchInitial, error) {
 		return WatchInitial{Topic: m.Topic, Value: 0, InstanceID: e.instance}, nil
 	})
 	s.watches = watches
 	return errors.Join(
 		err,
-		snodra.HandleCommand(app, s.emit),
-		snodra.HandleCommand(app, func(ctx context.Context, m Echo) (EchoAnswer, error) { return s.echo(ctx, m.RawMessage), nil }),
-		snodra.HandleCommand(app, func(ctx context.Context, _ Versioned) (VersionedAnswer, error) {
+		snodra.CommandHandler(app, s.emit),
+		snodra.CommandHandler(app, func(ctx context.Context, m Echo) (EchoAnswer, error) { return s.echo(ctx, m.RawMessage), nil }),
+		snodra.CommandHandler(app, func(ctx context.Context, _ Versioned) (VersionedAnswer, error) {
 			a := s.echo(ctx, nil)
 			return VersionedAnswer{InstanceID: a.InstanceID, Headers: a.Headers}, nil
 		}),
-		snodra.HandleQuery(app, func(ctx context.Context, m EchoQuery) (EchoAnswer, error) { return s.echo(ctx, m.RawMessage), nil }),
-		snodra.HandleCommand(app, func(context.Context, Done) (snodra.Empty, error) { return snodra.Empty{}, nil }),
-		snodra.HandleCommand(app, func(ctx context.Context, m Sleep) (SleepAnswer, error) { return s.sleep(ctx, m.Ms) }),
-		snodra.HandleQuery(app, func(ctx context.Context, m SleepQuery) (SleepAnswer, error) { return s.sleep(ctx, m.Ms) }),
+		snodra.QueryHandler(app, func(ctx context.Context, m EchoQuery) (EchoAnswer, error) { return s.echo(ctx, m.RawMessage), nil }),
+		snodra.CommandHandler(app, func(context.Context, Done) (snodra.Empty, error) { return snodra.Empty{}, nil }),
+		snodra.CommandHandler(app, func(ctx context.Context, m Sleep) (SleepAnswer, error) { return s.sleep(ctx, m.Ms) }),
+		snodra.QueryHandler(app, func(ctx context.Context, m SleepQuery) (SleepAnswer, error) { return s.sleep(ctx, m.Ms) }),
 		// Shared: other services may own it too.
-		snodra.HandleQuery(app, func(context.Context, SharedQuery) (SharedQueryAnswer, error) {
+		snodra.QueryHandler(app, func(context.Context, SharedQuery) (SharedQueryAnswer, error) {
 			return SharedQueryAnswer{Service: e.service, InstanceID: e.instance}, nil
 		}, snodra.Shared()),
-		snodra.HandleCommand(app, s.fail),
-		snodra.HandleCommand(app, func(_ context.Context, m Strict) (StrictAnswer, error) { return StrictAnswer(m), nil }),
+		snodra.CommandHandler(app, s.fail),
+		snodra.CommandHandler(app, func(_ context.Context, m Strict) (StrictAnswer, error) { return StrictAnswer(m), nil }),
 		registerGuarded(app, e),
-		snodra.HandleCommand(app, s.relay),
-		snodra.HandleCommand(app, func(ctx context.Context, m Send) (json.RawMessage, error) { return s.send(ctx, m) }),
-		snodra.HandleQuery(app, func(ctx context.Context, m Outcome) (json.RawMessage, error) { return s.outcome(ctx, m) }),
-		snodra.HandleQuery(app, s.view),
-		snodra.HandleStream(app, stream),
+		snodra.CommandHandler(app, s.relay),
+		snodra.CommandHandler(app, func(ctx context.Context, m Send) (json.RawMessage, error) { return s.send(ctx, m) }),
+		snodra.QueryHandler(app, func(ctx context.Context, m Outcome) (json.RawMessage, error) { return s.outcome(ctx, m) }),
+		snodra.QueryHandler(app, s.view),
+		snodra.StreamingQueryHandler(app, stream),
 	)
 }
 
@@ -91,7 +91,7 @@ func registerGuarded(app *snodra.App, e env) error {
 	if e.jwksURL == "" {
 		return nil
 	}
-	return snodra.HandleCommand(app, guarded, snodra.RequireCaller(func(c snodra.Caller) bool { return c.Subject != "conformance-refused" }))
+	return snodra.CommandHandler(app, guarded, snodra.RequireCaller(func(c snodra.Caller) bool { return c.Subject != "conformance-refused" }))
 }
 
 // guarded answers the count and the caller's subject: an anonymous caller was refused before
@@ -131,9 +131,9 @@ func (s *service) relay(ctx context.Context, m Relay) (RelayAnswer, error) {
 		err   error
 	)
 	if m.Target == "missing" {
-		reply, err = snodra.Send[json.RawMessage](ctx, s.app, Missing{m.Payload})
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Commands(), Missing{m.Payload})
 	} else {
-		reply, err = snodra.Send[json.RawMessage](ctx, s.app, Probe{m.Payload})
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Commands(), Probe{m.Payload})
 	}
 	if err != nil {
 		return RelayAnswer{}, err

@@ -7,9 +7,9 @@ package snodra
 // as a duplicate would be. A dead letter parked during a replay is retried as a replay too, so
 // this handler stays out of that retry.
 //
-// It is an [EventOption] of [HandleEvent], like [InProcessor]:
+// It is an [EventOption] of [EventHandler], like [ProcessingGroup]:
 //
-//	snodra.HandleEvent[OrderPlaced](app, sendMail, snodra.InProcessor("mail"), snodra.DisallowReplay())
+//	snodra.EventHandler[OrderPlaced](app, sendMail, snodra.ProcessingGroup("mail"), snodra.DisallowReplay())
 func DisallowReplay() EventOption {
 	return func(c *eventConfig) { c.disallowReplay = true }
 }

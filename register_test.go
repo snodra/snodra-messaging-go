@@ -36,10 +36,10 @@ func (Broken) MessageType() string { panic("no name") }
 
 func TestRegisterListsTheHandledTypes(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleCommand(app, place), nil)
-	is(t, HandleQuery(app, get), nil)
-	is(t, HandleCommand(app, func(context.Context, AddItem) (Empty, error) { return Empty{}, nil }), nil)
+	app := newApp(t, HubAddress(hub.Addr()))
+	is(t, CommandHandler(app, place), nil)
+	is(t, QueryHandler(app, get), nil)
+	is(t, CommandHandler(app, func(context.Context, AddItem) (Empty, error) { return Empty{}, nil }), nil)
 	is(t, app.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, strings.Join(r.GetCommandTypes(), ","), "orders.AddItem,orders.PlaceOrder") // sorted
@@ -49,16 +49,16 @@ func TestRegisterListsTheHandledTypes(t *testing.T) {
 
 func TestRegistrationAfterStartIsRefused(t *testing.T) {
 	hub := fakehub.Start(t)
-	started := startApp(t, Hubs(hub.Addr()))
-	is(t, errors.Is(HandleCommand(started, place), ErrRegistrationClosed), true)
-	is(t, errors.Is(HandleQuery(started, get), ErrRegistrationClosed), true)
+	started := startApp(t, HubAddress(hub.Addr()))
+	is(t, errors.Is(CommandHandler(started, place), ErrRegistrationClosed), true)
+	is(t, errors.Is(QueryHandler(started, get), ErrRegistrationClosed), true)
 	is(t, hub.Next(t).RecvRegister(t).GetCommandTypes() == nil, true) // nothing registered late
 }
 
 func TestStartReturnsEveryRegistrationError(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleCommand(app, place), nil)
+	app := newApp(t, HubAddress(hub.Addr()))
+	is(t, CommandHandler(app, place), nil)
 	var errs []error
 	keep := func(err error) {
 		t.Helper()
@@ -67,12 +67,12 @@ func TestStartReturnsEveryRegistrationError(t *testing.T) {
 		}
 		errs = append(errs, err)
 	}
-	keep(HandleCommand(app, place))                                                                  // the same type twice
-	keep(HandleQuery(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil })) // command and query
-	keep(HandleCommand(app, func(context.Context, Unnamed) (Empty, error) { return Empty{}, nil }))  // empty type name
-	keep(HandleCommand(app, func(context.Context, Message) (Empty, error) { return Empty{}, nil }))  // an interface type
-	keep(HandleCommand(app, func(context.Context, Broken) (Empty, error) { return Empty{}, nil }))   // MessageType panics
-	keep(HandleQuery[GetOrder, Receipt](app, nil))                                                   // no handler
+	keep(CommandHandler(app, place))                                                                  // the same type twice
+	keep(QueryHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil })) // command and query
+	keep(CommandHandler(app, func(context.Context, Unnamed) (Empty, error) { return Empty{}, nil }))  // empty type name
+	keep(CommandHandler(app, func(context.Context, Message) (Empty, error) { return Empty{}, nil }))  // an interface type
+	keep(CommandHandler(app, func(context.Context, Broken) (Empty, error) { return Empty{}, nil }))   // MessageType panics
+	keep(QueryHandler[GetOrder, Receipt](app, nil))                                                   // no handler
 	for _, want := range []string{"already registered", "both", "empty type name", "interface", "no name", "nil handler"} {
 		if !slices.ContainsFunc(errs, func(e error) bool { return strings.Contains(e.Error(), want) }) {
 			t.Fatalf("no registration error mentions %q: %v", want, errs)
@@ -95,12 +95,12 @@ func TestStartReturnsEveryRegistrationError(t *testing.T) {
 // Every Register carries the declaration, the empty one of a shutdown clears it with the lists.
 func TestRegisterDeclaresTheSubscriptionTypes(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleQuery(app, get), nil)
-	is(t, HandleStream(app, listOrders), nil)
-	_, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+	app := newApp(t, HubAddress(hub.Addr()))
+	is(t, QueryHandler(app, get), nil)
+	is(t, StreamingQueryHandler(app, listOrders), nil)
+	_, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 	is(t, err, nil)
-	_, err = HandleSubscription[GetStock, Stock, Stock](app, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared())
+	_, err = SubscriptionQueryHandler[GetStock, Stock, Stock](app, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared())
 	is(t, err, nil)
 	is(t, app.Start(context.Background()), nil)
 	s := hub.Next(t)
@@ -121,8 +121,8 @@ func TestRegisterDeclaresTheSubscriptionTypes(t *testing.T) {
 	is(t, <-done, nil)
 
 	// Without a subscription handler, nothing is declared.
-	plain := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleQuery(plain, get), nil)
+	plain := newApp(t, HubAddress(hub.Addr()))
+	is(t, QueryHandler(plain, get), nil)
 	is(t, plain.Start(context.Background()), nil)
 	is(t, len(hub.Next(t).RecvRegister(t).GetSubscriptionQueryTypes()), 0)
 }

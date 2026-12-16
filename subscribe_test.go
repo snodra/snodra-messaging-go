@@ -21,7 +21,7 @@ func update(id string, seq uint64) *hubpb.ServerMessage {
 // subscribing subscribes to WatchOrders on topic t in the background.
 func subscribing(app *App, ctx context.Context, opts ...SendOption) <-chan outcome[*Subscription[OrderView, OrderUpdate]] {
 	return async(func() (*Subscription[OrderView, OrderUpdate], error) {
-		return Subscribe[OrderView, OrderUpdate](ctx, app, WatchOrders{Topic: "t"}, opts...)
+		return Subscribe[OrderView, OrderUpdate](ctx, app.Queries(), WatchOrders{Topic: "t"}, opts...)
 	})
 }
 
@@ -266,7 +266,7 @@ func TestSubscribeIsRetriedUntilTheInitialResult(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	p := RetryNeverRan
 	p.InitialBackoff = 10 * ms
-	sub := subscribing(app, context.Background(), Retry(p), Timeout(2*time.Second))
+	sub := subscribing(app, context.Background(), SendRetry(p), Timeout(2*time.Second))
 	first := s.RecvRequest(t)
 	is(t, first.GetTimeoutMs(), uint32(2000))
 	s.Send(t, fakehub.HubError(first.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
@@ -289,11 +289,11 @@ func TestSubscribeIsRetriedUntilTheInitialResult(t *testing.T) {
 
 func TestSubscribeRefusesWhatItCannotSend(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	_, err := Subscribe[OrderView, OrderUpdate](context.Background(), app, nil)
+	_, err := Subscribe[OrderView, OrderUpdate](context.Background(), app.Queries(), nil)
 	is(t, err != nil, true)
-	_, err = Subscribe[OrderView, OrderUpdate](context.Background(), app, WatchOrders{}, Header("authorization", "x"))
+	_, err = Subscribe[OrderView, OrderUpdate](context.Background(), app.Queries(), WatchOrders{}, Header("authorization", "x"))
 	is(t, errors.Is(err, ErrReservedHeader), true)
-	_, err = Subscribe[OrderView, OrderUpdate](context.Background(), nil, WatchOrders{})
+	_, err = Subscribe[OrderView, OrderUpdate](context.Background(), (*App)(nil).Queries(), WatchOrders{})
 	is(t, err != nil, true)
 	s.Nothing(t, 200*ms, "request")
 	var nilSub *Subscription[OrderView, OrderUpdate]

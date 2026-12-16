@@ -434,7 +434,7 @@ func TestTheDeadLetterPublishTimeoutIs30Seconds(t *testing.T) {
 	settings.deadLetterMode = DeadLetterModeEventStore
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), withEventSettings(settings),
 		OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	app.freezeTypes()

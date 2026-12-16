@@ -81,7 +81,7 @@ func options(m Send) []snodra.SendOption {
 		if m.Retry.InitialBackoffMs != nil {
 			p.InitialBackoff = time.Duration(*m.Retry.InitialBackoffMs) * time.Millisecond
 		}
-		opts = append(opts, snodra.Retry(p))
+		opts = append(opts, snodra.SendRetry(p))
 	}
 	if m.MaxResults != nil {
 		opts = append(opts, snodra.MaxResults(clampUint32(*m.MaxResults)))
@@ -103,21 +103,21 @@ func (s *service) unary(ctx context.Context, m Send) map[string]any {
 	)
 	switch m.Target {
 	case "probe":
-		reply, err = snodra.Send[json.RawMessage](ctx, s.app, Probe{m.Payload}, opts...)
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Commands(), Probe{m.Payload}, opts...)
 	case "probe-query":
-		reply, err = snodra.Query[json.RawMessage](ctx, s.app, ProbeQuery{m.Payload}, opts...)
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Queries(), ProbeQuery{m.Payload}, opts...)
 	case "missing":
-		reply, err = snodra.Send[json.RawMessage](ctx, s.app, Missing{m.Payload}, opts...)
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Commands(), Missing{m.Payload}, opts...)
 	case "echo":
-		reply, err = snodra.Send[json.RawMessage](ctx, s.app, Echo{m.Payload}, opts...)
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Commands(), Echo{m.Payload}, opts...)
 	case "echo-query":
-		reply, err = snodra.Query[json.RawMessage](ctx, s.app, EchoQuery{m.Payload}, opts...)
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Queries(), EchoQuery{m.Payload}, opts...)
 	case "shared-query":
-		reply, err = snodra.Query[json.RawMessage](ctx, s.app, SharedQuery{m.Payload}, opts...)
+		reply, err = snodra.Send[json.RawMessage](ctx, s.app.Queries(), SharedQuery{m.Payload}, opts...)
 	case "versioned":
 		// The reply type is the named VersionedAnswer: the library sends the response version from it.
 		var answer VersionedAnswer
-		if answer, err = snodra.Send[VersionedAnswer](ctx, s.app, Versioned{m.Payload}, opts...); err == nil {
+		if answer, err = snodra.Send[VersionedAnswer](ctx, s.app.Commands(), Versioned{m.Payload}, opts...); err == nil {
 			reply, err = json.Marshal(answer)
 		}
 	default:
@@ -139,11 +139,11 @@ func (s *service) scatter(ctx context.Context, m Send) map[string]any {
 	)
 	switch m.Target {
 	case "probe-query":
-		g, err = snodra.Gather[json.RawMessage](ctx, s.app, ProbeQuery{m.Payload}, opts...)
+		g, err = snodra.ScatterGather[json.RawMessage](ctx, s.app.Queries(), ProbeQuery{m.Payload}, opts...)
 	case "echo-query":
-		g, err = snodra.Gather[json.RawMessage](ctx, s.app, EchoQuery{m.Payload}, opts...)
+		g, err = snodra.ScatterGather[json.RawMessage](ctx, s.app.Queries(), EchoQuery{m.Payload}, opts...)
 	case "shared-query":
-		g, err = snodra.Gather[json.RawMessage](ctx, s.app, SharedQuery{m.Payload}, opts...)
+		g, err = snodra.ScatterGather[json.RawMessage](ctx, s.app.Queries(), SharedQuery{m.Payload}, opts...)
 	default:
 		return unsupported("target " + m.Target + " is not a query target")
 	}
@@ -171,7 +171,7 @@ func (s *service) stream(ctx context.Context, m Send) map[string]any {
 	var items iter.Seq2[json.RawMessage, error]
 	switch m.Target {
 	case "probe-stream":
-		items = snodra.Stream[json.RawMessage](ctx, s.app, ProbeStream{m.Payload}, opts...)
+		items = snodra.Stream[json.RawMessage](ctx, s.app.Queries(), ProbeStream{m.Payload}, opts...)
 	case "stream":
 		var q Stream
 		if len(m.Payload) > 0 {
@@ -179,7 +179,7 @@ func (s *service) stream(ctx context.Context, m Send) map[string]any {
 				return unsupported("payload of conformance.Stream: " + err.Error())
 			}
 		}
-		items = snodra.Stream[json.RawMessage](ctx, s.app, q, opts...)
+		items = snodra.Stream[json.RawMessage](ctx, s.app.Queries(), q, opts...)
 	default:
 		return unsupported("target " + m.Target + " is not a streaming target")
 	}
@@ -197,7 +197,7 @@ func (s *service) subscribe(ctx context.Context, m Send) map[string]any {
 	)
 	switch m.Target {
 	case "probe-watch":
-		sub, err = snodra.Subscribe[json.RawMessage, json.RawMessage](ctx, s.app, ProbeWatch{m.Payload}, opts...)
+		sub, err = snodra.Subscribe[json.RawMessage, json.RawMessage](ctx, s.app.Queries(), ProbeWatch{m.Payload}, opts...)
 	case "watch":
 		var q Watch
 		if len(m.Payload) > 0 {
@@ -205,7 +205,7 @@ func (s *service) subscribe(ctx context.Context, m Send) map[string]any {
 				return unsupported("payload of conformance.Watch: " + err.Error())
 			}
 		}
-		sub, err = snodra.Subscribe[json.RawMessage, json.RawMessage](ctx, s.app, q, opts...)
+		sub, err = snodra.Subscribe[json.RawMessage, json.RawMessage](ctx, s.app.Queries(), q, opts...)
 	default:
 		return unsupported("target " + m.Target + " is not a subscription target")
 	}

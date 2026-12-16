@@ -77,7 +77,7 @@ func TestFromEnv(t *testing.T) {
 	is(t, app.cfg.tags["tier"], "gold")
 
 	// A later option overrides FromEnv.
-	app, err = New(FromEnv(), Service("billing-service"), MaxConcurrent(4), Hubs("hub-3:7000"))
+	app, err = New(FromEnv(), ServiceName("billing-service"), MaxConcurrentHandlers(4), HubAddress("hub-3:7000"))
 	is(t, err, nil)
 	is(t, app.cfg.service, "billing-service")
 	is(t, app.cfg.maxConcurrent, 4)
@@ -233,13 +233,13 @@ func TestFromEnvIdentitySettings(t *testing.T) {
 }
 
 func TestSendOptionsOfTheApp(t *testing.T) {
-	_, err := New(Service("orders-service"), Hubs("hub:7000"), DefaultTimeout(-ms))
+	_, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), RequestTimeout(-ms))
 	is(t, err != nil, true)
-	_, err = New(Service("orders-service"), Hubs("hub:7000"), DefaultRetry(RetryPolicy{MaxAttempts: 0}))
+	_, err = New(ServiceName("orders-service"), HubAddress("hub:7000"), Retry(RetryPolicy{MaxAttempts: 0}))
 	is(t, err != nil, true)
-	_, err = New(Service("orders-service"), Hubs("hub:7000"), DefaultRetry(RetryPolicy{MaxAttempts: 3, Multiplier: math.Inf(1)}))
+	_, err = New(ServiceName("orders-service"), HubAddress("hub:7000"), Retry(RetryPolicy{MaxAttempts: 3, Multiplier: math.Inf(1)}))
 	is(t, err != nil, true)
-	app, err := New(Service("orders-service"), Hubs("hub:7000"), DefaultRetry(RetryNeverRan), DefaultTimeout(2*s),
+	app, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), Retry(RetryNeverRan), RequestTimeout(2*s),
 		Priorities(map[string]int32{"orders.PlaceOrder": 3}))
 	is(t, err, nil)
 	is(t, *app.cfg.retry, RetryNeverRan)
@@ -489,12 +489,12 @@ func TestDeadLetterRetentionIsReadAndBounded(t *testing.T) {
 	}
 	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", "")
 
-	app, err = New(Service("orders-service"), Hubs("hub:7000"), DeadLetterRetention(48*time.Hour))
+	app, err = New(ServiceName("orders-service"), HubAddress("hub:7000"), DeadLetterRetention(48*time.Hour))
 	is(t, err, nil)
 	is(t, app.cfg.events.deadLetterRetention, 48*time.Hour)
 	// At least 1 s, whatever the mode.
 	for _, mode := range []string{DeadLetterModeCollection, DeadLetterModeLog} {
-		_, err = New(Service("orders-service"), Hubs("hub:7000"), DeadLetterMode(mode), DeadLetterRetention(999*ms))
+		_, err = New(ServiceName("orders-service"), HubAddress("hub:7000"), DeadLetterMode(mode), DeadLetterRetention(999*ms))
 		if err == nil || !strings.Contains(err.Error(), "DeadLetterRetention") {
 			t.Fatalf("mode %s: got %v, want an error naming DeadLetterRetention", mode, err)
 		}
@@ -544,10 +544,10 @@ func TestEverySagaRelayDeadlineAndExternalCallVariableIsRead(t *testing.T) {
 }
 
 func TestTheSagaRelayDeadlineAndExternalCallOptions(t *testing.T) {
-	base := []Option{Service("orders-service"), Hubs("hub:7000")}
-	app, err := New(append(base, SagasEnabled(false), SagaMaxAttempts(2),
-		SagaRelay(SagaRelayConfig{PollInterval: 100 * ms, MaxAttempts: 3, SendTimeout: 20 * s}),
-		Deadlines(0, 10*s), ExternalCallLease(time.Minute))...)
+	base := []Option{ServiceName("orders-service"), HubAddress("hub:7000")}
+	app, err := New(append(base, SagasEnabled(false), SagasMaxAttempts(2),
+		SagasRelay(SagasRelayConfig{PollInterval: 100 * ms, MaxAttempts: 3, SendTimeout: 20 * s}),
+		Deadlines(0, 10*s), ExternalCallsLease(time.Minute))...)
 	is(t, err, nil)
 	e := app.cfg.events
 	is(t, e.sagasDisabled, true)
@@ -564,26 +564,26 @@ func TestTheSagaRelayDeadlineAndExternalCallOptions(t *testing.T) {
 	is(t, app.externalLease, time.Minute)
 
 	for what, option := range map[string]Option{
-		"SagaMaxAttempts":   SagaMaxAttempts(0),
-		"SagaRelay":         SagaRelay(SagaRelayConfig{Lease: -s}),
-		"Deadlines":         Deadlines(-s, 0),
-		"ExternalCallLease": ExternalCallLease(0),
+		"SagasMaxAttempts":   SagasMaxAttempts(0),
+		"SagasRelay":         SagasRelay(SagasRelayConfig{Lease: -s}),
+		"Deadlines":          Deadlines(-s, 0),
+		"ExternalCallsLease": ExternalCallsLease(0),
 	} {
 		_, err := New(append(base, option)...)
 		if err == nil || !strings.Contains(err.Error(), what) {
 			t.Fatalf("%s: got %v, want an error naming it", what, err)
 		}
 	}
-	for field, relay := range map[string]SagaRelayConfig{
+	for field, relay := range map[string]SagasRelayConfig{
 		"MaxAttempts":    {MaxAttempts: -1},
 		"PollInterval":   {PollInterval: -ms},
 		"InitialBackoff": {InitialBackoff: -ms},
 		"MaxBackoff":     {MaxBackoff: -ms},
 		"SendTimeout":    {SendTimeout: -ms},
 	} {
-		_, err = New(append(base, SagaRelay(relay))...)
-		if err == nil || !strings.Contains(err.Error(), "SagaRelay") || !strings.Contains(err.Error(), field) {
-			t.Fatalf("a negative %s: got %v, want an error naming SagaRelay and it", field, err)
+		_, err = New(append(base, SagasRelay(relay))...)
+		if err == nil || !strings.Contains(err.Error(), "SagasRelay") || !strings.Contains(err.Error(), field) {
+			t.Fatalf("a negative %s: got %v, want an error naming SagasRelay and it", field, err)
 		}
 	}
 }
@@ -630,8 +630,8 @@ func TestAnOutboxLeaseAtOrBelow45SecondsIsRefused(t *testing.T) {
 
 func TestTheSubscriptionPrefixNamesTheSubscriptions(t *testing.T) {
 	names := func(app *App) []string {
-		is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }), nil)
-		is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor("billing")), nil)
+		is(t, EventHandler(app, func(context.Context, OrderPlaced) error { return nil }), nil)
+		is(t, EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup("billing")), nil)
 		app.freezeProcessors()
 		var out []string
 		for _, p := range app.processors {
@@ -655,7 +655,7 @@ func TestTheSubscriptionPrefixNamesTheSubscriptions(t *testing.T) {
 	app, err = New(FromEnv(), SubscriptionPrefix("orders-v3"))
 	is(t, err, nil)
 	is(t, strings.Join(names(app), ","), "orders-v3.default,orders-v3.billing")
-	_, err = New(Service("orders-service"), Hubs("hub:7000"), SubscriptionPrefix(" "))
+	_, err = New(ServiceName("orders-service"), HubAddress("hub:7000"), SubscriptionPrefix(" "))
 	if err == nil || !strings.Contains(err.Error(), "SubscriptionPrefix") {
 		t.Fatalf("got %v, want an error naming SubscriptionPrefix", err)
 	}

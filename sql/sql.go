@@ -122,7 +122,7 @@ type Config struct {
 	Driver Driver
 	// MaxOpenConns is the connection pool's size (default 10, at least 2): a write that commits
 	// on its own inside the service's transaction takes a second connection. Each idempotent
-	// event in flight (snodra.HandleIdempotentEvent) takes two, so size the pool above the
+	// event in flight (snodra.IdempotentEventHandler) takes two, so size the pool above the
 	// number of processors plus the concurrent snodra.AcceptExternal calls.
 	MaxOpenConns int
 	// MaxIdleConns is how many idle connections the pool keeps (default 5).

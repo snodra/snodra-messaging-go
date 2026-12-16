@@ -169,7 +169,7 @@ func TestOneRequestRecordPerCall(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"), Telemetry(rec))
 	policy := RetryPolicy{MaxAttempts: 3, InitialBackoff: 10 * ms, Multiplier: 2, MaxBackoff: 100 * ms}
 	sent := async(func() (Empty, error) {
-		return Send[Empty](ctxWithin(t, 5*time.Second), app, PlaceOrder{}, Retry(policy))
+		return Send[Empty](ctxWithin(t, 5*time.Second), app.Commands(), PlaceOrder{}, SendRetry(policy))
 	})
 	for range 2 { // two refusals, retried
 		s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), hubpb.ErrorCode_NO_HANDLER, "nobody"))
@@ -184,14 +184,14 @@ func TestOneRequestRecordPerCall(t *testing.T) {
 	within(t, reqs[0].took, 20*ms, 5*time.Second) // the backoffs are in it
 
 	// A query that fails, and a call that never reaches a hub.
-	q := async(func() (Receipt, error) { return Query[Receipt](ctxWithin(t, 5*time.Second), app, GetOrder{}) })
+	q := async(func() (Receipt, error) { return Send[Receipt](ctxWithin(t, 5*time.Second), app.Queries(), GetOrder{}) })
 	s.Send(t, failWith(s.RecvRequest(t).GetId(), hubpb.ErrorCode_HANDLER_ERROR, "boom", ""))
 	is(t, await(t, q).err != nil, true)
 	reqs, _ = rec.snapshot()
 	is(t, len(reqs), 2)
 	is(t, reqs[1], requestRecord{"query", "orders.GetOrder", "handler_error", reqs[1].took})
 
-	_, err := Send[Empty](context.Background(), app, PlaceOrder{}, Header("traceparent", "x"))
+	_, err := Send[Empty](context.Background(), app.Commands(), PlaceOrder{}, Header("traceparent", "x"))
 	is(t, errors.Is(err, ErrReservedHeader), true)
 	reqs, _ = rec.snapshot()
 	is(t, len(reqs), 2) // a call its options refused is no call
@@ -200,7 +200,9 @@ func TestOneRequestRecordPerCall(t *testing.T) {
 func TestAnUndecodableReplyIsInvalidRequest(t *testing.T) {
 	rec := &recorder{}
 	app, _, s := sending(t, fakehub.Ack("hub-1"), Telemetry(rec))
-	sent := async(func() (Receipt, error) { return Send[Receipt](ctxWithin(t, 5*time.Second), app, PlaceOrder{}) })
+	sent := async(func() (Receipt, error) {
+		return Send[Receipt](ctxWithin(t, 5*time.Second), app.Commands(), PlaceOrder{})
+	})
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{"total":"many"}`))
 	is(t, await(t, sent).err != nil, true)
 	reqs, _ := rec.snapshot()
@@ -213,7 +215,7 @@ func TestTokenFetchesAreCounted(t *testing.T) {
 	fetch := func(h http.HandlerFunc) {
 		t.Helper()
 		srv := httptest.NewServer(h)
-		app, err := New(Service("orders-service"), Hubs("hub:7000"), Telemetry(rec),
+		app, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), Telemetry(rec),
 			JWT(NewClientCredentials(ClientCredentials{TokenURL: srv.URL, ClientID: "a", ClientSecret: "b"})))
 		is(t, err, nil)
 		_, _ = app.cfg.tokenSource.Token(context.Background())
@@ -232,7 +234,7 @@ func TestTokenFetchesAreCounted(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
-	app, err := New(Service("orders-service"), Hubs("hub:7000"), Telemetry(rec),
+	app, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), Telemetry(rec),
 		JWT(NewClientCredentials(ClientCredentials{TokenURL: url, ClientID: "a", ClientSecret: "b"})))
 	is(t, err, nil)
 	_, err = app.cfg.tokenSource.Token(context.Background())
@@ -249,7 +251,7 @@ func TestCredentialRefreshesAndCertificateRotationsAreCounted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	writeFile(t, path, "t-1")
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), TokenFile(path), Telemetry(rec))
+	startApp(t, HubAddress(hub.Addr()), TokenFile(path), Telemetry(rec))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, ackEvery("hub-1", 50*ms))
@@ -266,7 +268,7 @@ func TestCredentialRefreshesAndCertificateRotationsAreCounted(t *testing.T) {
 	tm := scaled()
 	tm.certCheckInterval, tm.rollDelayMax = 50*ms, 0
 	crec := &recorder{}
-	app := newApp(t, Hubs(thub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	app := newApp(t, HubAddress(thub.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile), withTimings(tm), Telemetry(crec))
 	is(t, app.Start(context.Background()), nil)
 	cs := thub.Next(t)
@@ -287,9 +289,9 @@ func TestCredentialRefreshesAndCertificateRotationsAreCounted(t *testing.T) {
 func TestGaugesReadTheLiveState(t *testing.T) {
 	rec := &recorder{}
 	a, b := fakehub.Start(t), fakehub.Start(t)
-	app := newApp(t, Hubs(a.Addr(), b.Addr()), Telemetry(rec))
+	app := newApp(t, HubAddress(a.Addr(), b.Addr()), Telemetry(rec))
 	running, release := make(chan struct{}, 1), make(chan struct{})
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 		running <- struct{}{}
 		<-release
 		return Empty{}, nil
@@ -324,7 +326,7 @@ func TestStartHandlingGetsTheRequestAndItsResult(t *testing.T) {
 	rec := &recorder{}
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(_ context.Context, m PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(_ context.Context, m PlaceOrder) (Empty, error) {
 			switch m.OrderID {
 			case "panic":
 				panic("boom")
@@ -333,7 +335,7 @@ func TestStartHandlingGetsTheRequestAndItsResult(t *testing.T) {
 			}
 			return Empty{}, nil
 		}), nil)
-		is(t, HandleQuery(app, func(context.Context, GetOrder) (Receipt, error) { return Receipt{}, nil }), nil)
+		is(t, QueryHandler(app, func(context.Context, GetOrder) (Receipt, error) { return Receipt{}, nil }), nil)
 	}, Telemetry(rec))
 	send := func(id, typ, payload string, headers map[string]string) {
 		t.Helper()
@@ -413,8 +415,8 @@ func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	logs := &logRecorder{}
 	hub := fakehub.Start(t)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
-			return Send[Empty](ctx, app, &CancelOrder{ID: "o-1"})
+		is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+			return Send[Empty](ctx, app.Commands(), &CancelOrder{ID: "o-1"})
 		}), nil)
 	}, Telemetry(panicking{}), Logger(slog.New(logs)))
 	nested(t, s, "r-1", map[string]string{"traceparent": tp}) // the handler ran, the nested send went out
@@ -432,7 +434,7 @@ func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	app.tel.externalCall("orders.Charge", externalSucceeded)
 	app.tel.sagaCommandFailure("orders.ResolveOrder", FailureDenied)
 	// A direct call has no peer to answer: it is sent, its record panics, the call returns.
-	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*time.Second), app, PlaceOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*time.Second), app.Commands(), PlaceOrder{}) })
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{}`))
 	is(t, await(t, sent).err, nil)
 	is(t, logs.count(slog.LevelError, "the telemetry implementation panicked; it keeps being called, its later panics are not logged"), 1)
@@ -502,7 +504,7 @@ func (r *readingInside) ObserveGauges(read func() Gauges) {
 func TestStartDoesNotHoldItsLockWhileTheImplementationReadsTheGauges(t *testing.T) {
 	rec := &readingInside{got: make(chan Gauges, 1)}
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()), Telemetry(rec))
+	app := newApp(t, HubAddress(hub.Addr()), Telemetry(rec))
 	started := make(chan error, 1)
 	go func() { started <- app.Start(context.Background()) }()
 	select {
@@ -538,7 +540,7 @@ func TestAShutdownBeforeTheRegistrationRegistersNothing(t *testing.T) {
 
 func TestAnOlderCertificateComingBackIsNotARotation(t *testing.T) {
 	rec := &recorder{}
-	app := newApp(t, Hubs("127.0.0.1:1"), Telemetry(rec))
+	app := newApp(t, HubAddress("127.0.0.1:1"), Telemetry(rec))
 	rotations := func() int { return rec.count(func(r *recorder) int { return r.rotated }) }
 	app.certPresented(&clientIdentity{fingerprint: "aaaa"}) // the first pair: no rotation
 	is(t, rotations(), 0)
@@ -556,7 +558,7 @@ func TestACallersCancellationRecordsNothing(t *testing.T) {
 	rec := &recorder{}
 	app, _, s := sending(t, fakehub.Ack("hub-1"), Telemetry(rec))
 	ctx, cancel := context.WithCancel(context.Background())
-	sent := async(func() (Empty, error) { return Send[Empty](ctx, app, PlaceOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), PlaceOrder{}) })
 	s.RecvRequest(t)
 	cancel() // written, unanswered
 	is(t, errors.Is(await(t, sent).err, context.Canceled), true)
@@ -565,7 +567,7 @@ func TestACallersCancellationRecordsNothing(t *testing.T) {
 	policy := RetryPolicy{MaxAttempts: 3, InitialBackoff: 2 * time.Second, Multiplier: 2, MaxBackoff: 4 * time.Second}
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	sent2 := async(func() (Empty, error) {
-		return Send[Empty](ctx2, app, PlaceOrder{}, Retry(policy), Timeout(30*time.Second))
+		return Send[Empty](ctx2, app.Commands(), PlaceOrder{}, SendRetry(policy), Timeout(30*time.Second))
 	})
 	s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), hubpb.ErrorCode_NO_HANDLER, "nobody"))
 	time.AfterFunc(100*ms, cancel2)
@@ -574,7 +576,7 @@ func TestACallersCancellationRecordsNothing(t *testing.T) {
 	is(t, len(reqs), 0)
 
 	// The hub's own CANCELLED is recorded, and a deadline is a timeout.
-	q := async(func() (Receipt, error) { return Query[Receipt](ctxWithin(t, 5*time.Second), app, GetOrder{}) })
+	q := async(func() (Receipt, error) { return Send[Receipt](ctxWithin(t, 5*time.Second), app.Queries(), GetOrder{}) })
 	s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), hubpb.ErrorCode_CANCELLED, "x"))
 	await(t, q)
 	reqs, _ = rec.snapshot()
@@ -586,8 +588,8 @@ func TestACallersCancellationRecordsNothing(t *testing.T) {
 func TestALocalRefusalRecordsNothing(t *testing.T) {
 	rec := &recorder{}
 	app, _, _ := sending(t, fakehub.Ack("hub-1"), Telemetry(rec))
-	for _, c := range []SendOption{Header("traceparent", "x"), Timeout(-time.Second), Retry(RetryPolicy{})} {
-		_, err := Send[Empty](context.Background(), app, PlaceOrder{}, c)
+	for _, c := range []SendOption{Header("traceparent", "x"), Timeout(-time.Second), SendRetry(RetryPolicy{})} {
+		_, err := Send[Empty](context.Background(), app.Commands(), PlaceOrder{}, c)
 		is(t, err != nil, true)
 	}
 	reqs, _ := rec.snapshot()
@@ -606,7 +608,7 @@ func TestAPanicAfterPrepareIsNotRecordedAsOK(t *testing.T) {
 	done := make(chan any, 1)
 	go func() {
 		defer func() { done <- recover() }()
-		_, _ = Send[Receipt](ctxWithin(t, 5*time.Second), app, PlaceOrder{})
+		_, _ = Send[Receipt](ctxWithin(t, 5*time.Second), app.Commands(), PlaceOrder{})
 	}()
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{}`))
 	is(t, <-done, any("codec")) // the panic goes on
@@ -625,7 +627,7 @@ func TestACertificateRenewalIsOneRotationWithSeveralHubs(t *testing.T) {
 	tm := scaled()
 	tm.certCheckInterval, tm.rollDelayMax = 50*ms, 0
 	rec := &recorder{}
-	app := newApp(t, Hubs(a.Addr(), b.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
+	app := newApp(t, HubAddress(a.Addr(), b.Addr()), TLS(TLSConfig{CAFile: ca.caFile(t), ServerName: "hub.test"}),
 		ClientCertificate(certFile, keyFile), withTimings(tm), Telemetry(rec))
 	is(t, app.Start(context.Background()), nil)
 	streams := map[*fakehub.Hub]*fakehub.Stream{}
@@ -673,8 +675,8 @@ func minAllocs(f func()) float64 {
 
 func TestNoOpTelemetryAddsNoAllocationToRequestAndRun(t *testing.T) {
 	build := func(opts ...Option) *App {
-		app := newApp(t, append([]Option{Hubs("hub:7000")}, opts...)...)
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }), nil)
+		app := newApp(t, append([]Option{HubAddress("hub:7000")}, opts...)...)
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }), nil)
 		return app
 	}
 	for name, opt := range map[string]Option{"value": Telemetry(NopInstrumentation{}), "pointer": Telemetry(&NopInstrumentation{}), "none": Telemetry(nil)} {
@@ -767,7 +769,7 @@ func TestAHandledEventIsCountedAndTimed(t *testing.T) {
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), OutboxEnabled(false),
 		withEventSettings(consumerSettings()), Telemetry(rec))
-	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error {
+	is(t, EventHandler(app, func(context.Context, OrderPlaced) error {
 		time.Sleep(5 * ms)
 		return nil
 	}), nil)
@@ -802,7 +804,7 @@ func TestADuplicateASkippedVersionAFailureAndAParkedRecordAreCounted(t *testing.
 	settings.consumerTries = 2
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), OutboxEnabled(false),
 		withEventSettings(settings), Telemetry(rec))
-	is(t, HandleEvent(app, func(ctx context.Context, _ OrderPlaced) error {
+	is(t, EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
 		if info, _ := MessageFrom(ctx); info.ID == "bad" {
 			return errors.New("this event never works")
 		}
@@ -829,7 +831,7 @@ func TestADuplicateASkippedVersionAFailureAndAParkedRecordAreCounted(t *testing.
 	settings.consumerTries = 1
 	logApp := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(logEvents), OutboxEnabled(false),
 		withEventSettings(settings), DeadLetterMode(DeadLetterModeLog), Telemetry(logRec))
-	is(t, HandleEvent(logApp, func(context.Context, OrderPlaced) error { return errors.New("no") }), nil)
+	is(t, EventHandler(logApp, func(context.Context, OrderPlaced) error { return errors.New("no") }), nil)
 	is(t, logApp.Start(context.Background()), nil)
 	publishTestEvent(t, logEvents, "bad", "orders.OrderPlaced", nil, nil)
 	waitUntil(t, "the failed record", func() bool { _, c, _ := logRec.events(); return len(c) >= 1 })
@@ -846,8 +848,8 @@ func TestAnUnhandledTypeIsCountedAsOther(t *testing.T) {
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events), OutboxEnabled(false),
 		withEventSettings(consumerSettings()), Telemetry(rec))
-	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }), nil)
-	is(t, HandleEvent(app, func(context.Context, OrderShipped) error { return nil }, InProcessor("audit")), nil)
+	is(t, EventHandler(app, func(context.Context, OrderPlaced) error { return nil }), nil)
+	is(t, EventHandler(app, func(context.Context, OrderShipped) error { return nil }, ProcessingGroup("audit")), nil)
 	is(t, app.Start(context.Background()), nil)
 	publishTestEvent(t, events, "u-1", "orders.Unknown", nil, nil)
 	publishTestEvent(t, events, "s-1", "orders.OrderShipped", nil, nil)
@@ -883,8 +885,8 @@ func TestGaugesCarryTheOutboxAndEveryProcessor(t *testing.T) {
 	settings.poll = time.Hour // one claim at the start: the entries stay pending
 	app := eventsApp(t, WithStore(store), WithEventStore(failingPublisher{events}), withEventSettings(settings),
 		withTimings(tm), Telemetry(rec))
-	is(t, HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }), nil)
-	is(t, HandleEvent(app, func(context.Context, OrderShipped) error { return nil }, InProcessor("audit")), nil)
+	is(t, EventHandler(app, func(context.Context, OrderPlaced) error { return nil }), nil)
+	is(t, EventHandler(app, func(context.Context, OrderShipped) error { return nil }, ProcessingGroup("audit")), nil)
 	created := time.Now().Add(-time.Minute)
 	appendRelayEntry(t, store, "e-1", "", 1, created)
 	appendRelayEntry(t, store, "e-2", "", 2, created.Add(time.Second))
@@ -940,7 +942,7 @@ func TestAPublishedEventCarriesTheInjectedTraceContext(t *testing.T) {
 		caller:      &Caller{Subject: "user-7"},
 		traceparent: testTraceparent,
 	})
-	is(t, Publish(ctx, app, OrderPlaced{OrderID: "o-1"}), nil)
+	is(t, Publish(ctx, app.Events(), OrderPlaced{OrderID: "o-1"}), nil)
 	entry := claimEntry(t, store.Outbox())
 	is(t, entry.Headers[HeaderTraceparent], child)
 	is(t, entry.Headers[tracestateHeader], "v=2")
@@ -950,7 +952,7 @@ func TestAPublishedEventCarriesTheInjectedTraceContext(t *testing.T) {
 	// Outside any handling the instrumentation's own trace context (an application's span) is
 	// written too; an invalid one is not.
 	rec.inject = func(_ context.Context, h map[string]string) { h[HeaderTraceparent] = child }
-	is(t, Publish(context.Background(), app, OrderPlaced{OrderID: "o-2"}), nil)
+	is(t, Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "o-2"}), nil)
 	entry = claimEntry(t, store.Outbox())
 	is(t, entry.Headers[HeaderTraceparent], child)
 	_, state := entry.Headers[tracestateHeader]
@@ -958,7 +960,7 @@ func TestAPublishedEventCarriesTheInjectedTraceContext(t *testing.T) {
 	is(t, store.Outbox().MarkSent(context.Background(), []string{entry.ID}), nil)
 
 	rec.inject = func(_ context.Context, h map[string]string) { h[HeaderTraceparent] = "not-valid" }
-	is(t, Publish(context.Background(), app, OrderPlaced{OrderID: "o-3"}), nil)
+	is(t, Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "o-3"}), nil)
 	entry = claimEntry(t, store.Outbox())
 	_, carried := entry.Headers[HeaderTraceparent]
 	is(t, carried, false)
@@ -1086,7 +1088,7 @@ func sagaTelemetryApp(t *testing.T, store MessageStore, define func(app *App)) (
 	settings := consumerSettings()
 	settings.sagaInitialBackoff = ms
 	settings.sagaHandlerPause = ms
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(settings), OutboxEnabled(false), Telemetry(rec))
 	define(app)
 	app.sagaRuntime = newSagaRuntime(app)
@@ -1110,7 +1112,7 @@ func TestAStartedAndAnEndedSagaAreCounted(t *testing.T) {
 			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 				func(_ context.Context, saga *SagaContext, _ *sagaState, e OrderPlaced) error {
 					if e.OrderID == "o-2" {
-						_, err := saga.Schedule(0, "timeout", nil)
+						_, err := saga.Deadlines().Schedule(0, "timeout", nil)
 						return err
 					}
 					return nil
@@ -1187,10 +1189,10 @@ func TestAFiredDeadlineIsCounted(t *testing.T) {
 		is(t, HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 				func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
-					if _, err := saga.Schedule(0, "timeout", nil); err != nil {
+					if _, err := saga.Deadlines().Schedule(0, "timeout", nil); err != nil {
 						return err
 					}
-					_, err := saga.Schedule(0, "reminder", nil)
+					_, err := saga.Deadlines().Schedule(0, "reminder", nil)
 					return err
 				}))
 			d.OnDeadline(Deadline("timeout", func(_ context.Context, _ *SagaContext, state *sagaState, _ any) error {
@@ -1230,8 +1232,8 @@ func TestAFiredDeadlineIsCounted(t *testing.T) {
 func TestEachExternalCallOutcomeIsCounted(t *testing.T) {
 	rec := &recorder{}
 	store := NewMemoryMessageStore()
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), OutboxEnabled(false), Telemetry(rec))
-	is(t, HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), OutboxEnabled(false), Telemetry(rec))
+	is(t, IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 		switch c.Mode {
 		case "fail":
 			return ExternalReceipt{}, errors.New("card declined")
@@ -1247,7 +1249,7 @@ func TestEachExternalCallOutcomeIsCounted(t *testing.T) {
 		Attempts: 1, UpdatedAt: now, LeaseUntil: now.Add(time.Hour), Owner: "another-call"})
 	is(t, err, nil)
 	send := func(key, mode string) {
-		_, _ = Send[ExternalReceipt](context.Background(), app, ExternalCharge{ID: "c-1", Mode: mode}, externalKey(key))
+		_, _ = Send[ExternalReceipt](context.Background(), app.Commands(), ExternalCharge{ID: "c-1", Mode: mode}, externalKey(key))
 	}
 	send("k-ok", "")
 	send("k-ok", "")
@@ -1270,7 +1272,7 @@ func TestEachExternalCallOutcomeIsCounted(t *testing.T) {
 // refuses is counted with the reason INVALID.
 func TestACommandFailureNobodyHandlesIsCounted(t *testing.T) {
 	failing := func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 			return Empty{}, PermissionDenied("no caller")
 		}), nil)
 	}

@@ -34,7 +34,7 @@ func Example_usage() {
 			return err
 		}
 		defer func() { _ = store.Close(context.Background()) }() // after the app shut down
-		app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+		app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv(),
 			snodra.WithStore(store),       // the outbox, the markers and every other message-store port
 			snodra.WithEventStore(events), // where the relay publishes and the processors read
 		)
@@ -53,7 +53,7 @@ func Example_transaction() {
 		store *mongo.Store
 	)
 	// snippet:begin mongo-transaction
-	err := snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (snodra.Empty, error) {
+	err := snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (snodra.Empty, error) {
 		// txctx carries the session: the service's document and the outbox entry commit together.
 		txctx, tx, err := store.Begin(ctx)
 		if err != nil {
@@ -63,7 +63,7 @@ func Example_transaction() {
 		if _, err := store.Database().Collection("orders").InsertOne(txctx, cmd); err != nil {
 			return snodra.Empty{}, err
 		}
-		err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
+		err = snodra.Publish(txctx, app.Events(), OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
 		if err != nil {
 			return snodra.Empty{}, err
 		}

@@ -70,12 +70,12 @@ func isAlive(t *testing.T, s *fakehub.Stream) {
 const s_ = time.Second
 
 // twoHubs starts an app on two fake hubs, both acknowledged (hub-1 and hub-2). With
-// MaxConcurrent(1) each stream offers 1 permit, so a hub that leaves tops nothing up: no Permits
+// MaxConcurrentHandlers(1) each stream offers 1 permit, so a hub that leaves tops nothing up: no Permits
 // frame gets in the way of the Recv helpers.
 func twoHubs(t *testing.T, opts ...Option) (*App, [2]*fakehub.Hub, [2]*fakehub.Stream) {
 	t.Helper()
 	h := [2]*fakehub.Hub{fakehub.Start(t), fakehub.Start(t)}
-	app := startApp(t, append([]Option{Hubs(h[0].Addr(), h[1].Addr()), MaxConcurrent(1)}, opts...)...)
+	app := startApp(t, append([]Option{HubAddress(h[0].Addr(), h[1].Addr()), MaxConcurrentHandlers(1)}, opts...)...)
 	s1, _ := registered(t, h[0], "hub-1")
 	s2, _ := registered(t, h[1], "hub-2")
 	hubIDsAre(t, app, "hub-1", "hub-2")
@@ -91,7 +91,7 @@ func keyFor(t *testing.T, winner string) string {
 // roundTrip sends a command and answers it on s, the stream it must arrive on.
 func roundTrip(t *testing.T, app *App, s *fakehub.Stream, opts ...SendOption) *hubpb.Request {
 	t.Helper()
-	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app, PlaceOrder{}, opts...) })
+	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, opts...) })
 	r := s.RecvRequest(t)
 	s.Send(t, replyTo(r.GetId(), "{}"))
 	is(t, await(t, sent).err, nil)
@@ -136,7 +136,7 @@ func TestPickSkipsADrainingConnection(t *testing.T) {
 
 func TestOneStreamPerHubID(t *testing.T) {
 	a, b, c := fakehub.Start(t), fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(a.Addr(), b.Addr(), c.Addr()), StatusInterval(50*ms))
+	app := startApp(t, HubAddress(a.Addr(), b.Addr(), c.Addr()), StatusInterval(50*ms))
 	sa, ra := registered(t, a, "hub-x")
 	sb, rb := registered(t, b, "hub-y")
 	hubIDsAre(t, app, "hub-x", "hub-y")
@@ -171,7 +171,7 @@ func sortedIDs(st *hubpb.InstanceStatus) []string {
 
 func TestAParkedAddressComesBackWhenItsOwnerAnswersAnotherID(t *testing.T) { // SG-22
 	a, c := fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(a.Addr(), c.Addr()))
+	app := startApp(t, HubAddress(a.Addr(), c.Addr()))
 	sa, _ := registered(t, a, "hub-x")
 	hubIDsAre(t, app, "hub-x")
 	sc, _ := registered(t, c, "hub-x")
@@ -197,7 +197,7 @@ func TestAParkedAddressComesBackWhenItsOwnerLeavesDNS(t *testing.T) { // SG-22
 	}
 	tm := scaled()
 	tm.dnsRefresh = 50 * ms
-	app := startApp(t, Hubs("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve))
+	app := startApp(t, HubAddress("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve))
 	sa, _ := registered(t, a, "hub-x")
 	hubIDsAre(t, app, "hub-x")
 	sc, _ := registered(t, c, "hub-x")
@@ -218,7 +218,7 @@ func TestAnHTTPSAddressIsReachedOverTLS(t *testing.T) {
 	is(t, targets[0], target{address: "hub-1:7000", https: true})
 	is(t, targets[1], target{address: "hub-1:7000"})
 	is(t, targets[0].String(), "https://hub-1:7000")
-	plain := newApp(t, Hubs("https://hub-1:7000", "hub-2:7000"))
+	plain := newApp(t, HubAddress("https://hub-1:7000", "hub-2:7000"))
 	conns := plain.newPoolForTest().all()
 	creds, err := conns[0].transport(nil)
 	is(t, err, nil)
@@ -227,7 +227,7 @@ func TestAnHTTPSAddressIsReachedOverTLS(t *testing.T) {
 	is(t, err, nil)
 	is(t, creds.Info().SecurityProtocol, "insecure")
 	// With a TLS configuration every hub is reached over TLS, http:// ones too.
-	configured := newApp(t, Hubs("http://hub-1:7000"), TLS(TLSConfig{}))
+	configured := newApp(t, HubAddress("http://hub-1:7000"), TLS(TLSConfig{}))
 	creds, err = configured.newPoolForTest().all()[0].transport(nil)
 	is(t, err, nil)
 	is(t, creds.Info().SecurityProtocol, "tls")
@@ -235,7 +235,7 @@ func TestAnHTTPSAddressIsReachedOverTLS(t *testing.T) {
 
 func TestALoneRollingHubKeepsItsStatus(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), StatusInterval(50*ms))
+	app := startApp(t, HubAddress(hub.Addr()), StatusInterval(50*ms))
 	s1, _ := registered(t, hub, "hub-1")
 	hubIDsAre(t, app, "hub-1")
 	app.pool.all()[0].setRolling(true) // a client certificate rollover waiting for its handlers
@@ -272,7 +272,7 @@ func waitStatuses(t *testing.T, s *fakehub.Stream, n int) {
 
 func TestPermitsAreSplitAndToppedUp(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(a.Addr(), b.Addr()), MaxConcurrent(5))
+	app := startApp(t, HubAddress(a.Addr(), b.Addr()), MaxConcurrentHandlers(5))
 	sa, ra := registered(t, a, "hub-a")
 	_, rb := registered(t, b, "hub-b")
 	is(t, ra.GetInitialPermits(), uint32(3))
@@ -293,13 +293,13 @@ func TestPermitsAreSplitAndToppedUp(t *testing.T) {
 	hubIDsAre(t, app, "hub-a")
 	sa.Nothing(t, 300*ms, "permits")
 	isAlive(t, sa)
-	is(t, cap(app.slots), 5) // the local bound stays MaxConcurrent
+	is(t, cap(app.slots), 5) // the local bound stays MaxConcurrentHandlers
 }
 
 func TestAFailedFirstAttemptShrinksN(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)
 	b.Down() // refuses TCP from the start
-	app := startApp(t, Hubs(a.Addr(), b.Addr()), MaxConcurrent(5))
+	app := startApp(t, HubAddress(a.Addr(), b.Addr()), MaxConcurrentHandlers(5))
 	sa, ra := registered(t, a, "hub-a")
 	hubIDsAre(t, app, "hub-a")
 	offered := ra.GetInitialPermits()
@@ -329,7 +329,7 @@ func TestUnwrittenRequestMovesToAnotherHubWithTheSameID(t *testing.T) {
 	held := make(chan *hubpb.Request, 1)
 	app, _, st := twoHubs(t, blockFirstRequest(held))
 	sent := async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey(keyFor(t, "hub-1")))
+		return Send[Receipt](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey(keyFor(t, "hub-1")))
 	})
 	first := receive(t, held) // in hub-1's outbound buffer, not written
 	st[0].Close(codes.Unavailable, "restart")
@@ -345,7 +345,7 @@ func TestUnwrittenRequestMovesToAnotherHubWithTheSameID(t *testing.T) {
 func TestAnUnwrittenRequestMovesAtMostEightTimes(t *testing.T) { // SG-10
 	held := make(chan *hubpb.Request, 16)
 	h := [2]*fakehub.Hub{fakehub.Start(t), fakehub.Start(t)}
-	app := startApp(t, Hubs(h[0].Addr(), h[1].Addr()), MaxConcurrent(1), withWriteHook(func(ctx context.Context, m *hubpb.ClientMessage) {
+	app := startApp(t, HubAddress(h[0].Addr(), h[1].Addr()), MaxConcurrentHandlers(1), withWriteHook(func(ctx context.Context, m *hubpb.ClientMessage) {
 		if r := m.GetRequest(); r != nil {
 			held <- r // never written: held until its stream ends
 			<-ctx.Done()
@@ -356,7 +356,7 @@ func TestAnUnwrittenRequestMovesAtMostEightTimes(t *testing.T) { // SG-10
 	st[1], _ = registered(t, h[1], "hub-2")
 	hubIDsAre(t, app, "hub-1", "hub-2")
 	sent := async(func() (Empty, error) {
-		return Send[Empty](ctxWithin(t, 20*s_), app, PlaceOrder{}, RoutingKey(keyFor(t, "hub-1")))
+		return Send[Empty](ctxWithin(t, 20*s_), app.Commands(), PlaceOrder{}, RoutingKey(keyFor(t, "hub-1")))
 	})
 	id := receive(t, held).GetId()
 	at := 0 // the hub whose buffer holds the request
@@ -380,7 +380,7 @@ func TestNoHandlerIsTriedOnTheOtherHubs(t *testing.T) {
 	app, _, st := twoHubs(t)
 	// hub-2 (the winner of order-42) has no handler: the same request goes to hub-1.
 	sent := async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey("order-42"), Timeout(2*s_))
+		return Send[Receipt](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey("order-42"), Timeout(2*s_))
 	})
 	r := st[1].RecvRequest(t)
 	st[1].Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "no handler"))
@@ -393,7 +393,7 @@ func TestNoHandlerIsTriedOnTheOtherHubs(t *testing.T) {
 	is(t, o.value.Total, 7)
 	// Both hubs NO_HANDLER: the last answer comes back at once.
 	sent = async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey("order-42"))
+		return Send[Receipt](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey("order-42"))
 	})
 	r = st[1].RecvRequest(t)
 	st[1].Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "no handler"))
@@ -417,7 +417,7 @@ func TestNoHandlerAfterTheDeadlineWithAHubUntriedIsNeverSent(t *testing.T) {
 	// no hop starts then, and hub-1, still untried, makes the call fail as never sent.
 	key := keyFor(t, "hub-2")
 	sent := async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey(key), Timeout(300*ms))
+		return Send[Receipt](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey(key), Timeout(300*ms))
 	})
 	r := st[1].RecvRequest(t)
 	time.Sleep(500 * ms) // past the deadline, within the hop's guard (300 ms + 1 s)
@@ -431,7 +431,7 @@ func TestNoHandlerAfterTheDeadlineWithAHubUntriedIsNeverSent(t *testing.T) {
 	is(t, waiting(app), 0)
 	// Every live hub declined, the last after the deadline: that answer comes back.
 	sent = async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey(key), Timeout(300*ms))
+		return Send[Receipt](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey(key), Timeout(300*ms))
 	})
 	r = st[1].RecvRequest(t)
 	st[1].Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "no handler"))
@@ -449,7 +449,7 @@ func TestAHubThatLostTheRequestIsNotTriedAgainInTheSameCall(t *testing.T) {
 	held := make(chan *hubpb.Request, 1)
 	ids := []string{"hub-1", "hub-2", "hub-3"}
 	h := [3]*fakehub.Hub{fakehub.Start(t), fakehub.Start(t), fakehub.Start(t)}
-	app := startApp(t, Hubs(h[0].Addr(), h[1].Addr(), h[2].Addr()), MaxConcurrent(1), blockFirstRequest(held))
+	app := startApp(t, HubAddress(h[0].Addr(), h[1].Addr(), h[2].Addr()), MaxConcurrentHandlers(1), blockFirstRequest(held))
 	st := [3]*fakehub.Stream{}
 	for i := range h {
 		st[i], _ = registered(t, h[i], ids[i])
@@ -460,7 +460,7 @@ func TestAHubThatLostTheRequestIsNotTriedAgainInTheSameCall(t *testing.T) {
 	at := map[string]int{"hub-1": 0, "hub-2": 1, "hub-3": 2}
 	first, second, third := at[order[0]], at[order[1]], at[order[2]]
 	sent := async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey(key), Timeout(3*s_))
+		return Send[Receipt](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey(key), Timeout(3*s_))
 	})
 	id := receive(t, held).GetId() // in the first hub's outbound buffer, not written
 	st[first].Close(codes.Unavailable, "restart")
@@ -483,7 +483,9 @@ func TestAHubThatLostTheRequestIsNotTriedAgainInTheSameCall(t *testing.T) {
 
 func TestAGatherIsNotWalkedOverTheHubsOnNoHandler(t *testing.T) {
 	app, _, st := twoHubs(t)
-	got := async(func() (*Gathered[Receipt], error) { return Gather[Receipt](ctxWithin(t, 5*s_), app, GetOrder{}) })
+	got := async(func() (*Gathered[Receipt], error) {
+		return ScatterGather[Receipt](ctxWithin(t, 5*s_), app.Queries(), GetOrder{})
+	})
 	r := st[0].RecvRequest(t)
 	st[0].Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "no handler"))
 	var e *Error
@@ -496,7 +498,7 @@ func TestAGatherIsNotWalkedOverTheHubsOnNoHandler(t *testing.T) {
 func TestStreamsStayOnTheirHub(t *testing.T) {
 	app, _, st := twoHubs(t)
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r := st[0].RecvRequest(t)
 	st[0].Send(t, line(r.GetId(), 1))
@@ -513,7 +515,7 @@ func TestAnUnwrittenStreamMovesToAnotherHub(t *testing.T) {
 	held := make(chan *hubpb.Request, 1)
 	app, _, st := twoHubs(t, blockFirstRequest(held))
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	first := receive(t, held)
 	st[0].Close(codes.Unavailable, "restart")
@@ -550,8 +552,8 @@ func TestInstanceStatusOnEveryStream(t *testing.T) {
 	var started sync.WaitGroup
 	started.Add(2)
 	h := [2]*fakehub.Hub{fakehub.Start(t), fakehub.Start(t)}
-	app := newApp(t, Hubs(h[0].Addr(), h[1].Addr()), StatusInterval(200*ms))
-	is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+	app := newApp(t, HubAddress(h[0].Addr(), h[1].Addr()), StatusInterval(200*ms))
+	is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
 		started.Done()
 		<-release
 		return Empty{}, nil
@@ -625,7 +627,7 @@ func TestDNSTargets(t *testing.T) {
 	}
 	tm := scaled()
 	tm.dnsRefresh = 50 * ms
-	app := startApp(t, Hubs("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve), MaxConcurrent(1))
+	app := startApp(t, HubAddress("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve), MaxConcurrentHandlers(1))
 	sa, _ := registered(t, a, "hub-a")
 	hubIDsAre(t, app, "hub-a")
 	// A new address in the answer connects.
@@ -648,7 +650,7 @@ func TestDNSTargets(t *testing.T) {
 	// A vanished address leaves the routing at once, gets a Register with no types, and is
 	// closed once nothing of the instance is in flight on it.
 	held := async(func() (Empty, error) {
-		return Send[Empty](ctxWithin(t, 5*s_), app, PlaceOrder{}, RoutingKey(keyForIDs(t, "hub-a", "hub-b", "hub-a")))
+		return Send[Empty](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}, RoutingKey(keyForIDs(t, "hub-a", "hub-b", "hub-a")))
 	})
 	r := sa.RecvRequest(t) // written to hub-a, unanswered
 	mu.Lock()
@@ -691,13 +693,13 @@ func TestADNSAddressBackWhileDrainingIsKept(t *testing.T) {
 	}
 	tm := scaled()
 	tm.dnsRefresh = 50 * ms
-	app := newApp(t, Hubs("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve), MaxConcurrent(1))
-	is(t, HandleCommand(app, func(context.Context, GetOrder) (Empty, error) { return Empty{}, nil }), nil)
+	app := newApp(t, HubAddress("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve), MaxConcurrentHandlers(1))
+	is(t, CommandHandler(app, func(context.Context, GetOrder) (Empty, error) { return Empty{}, nil }), nil)
 	is(t, app.Start(context.Background()), nil)
 	sa, first := registered(t, a, "hub-a")
 	is(t, strings.Join(first.GetCommandTypes(), ","), "orders.GetOrder")
 	hubIDsAre(t, app, "hub-a")
-	held := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app, PlaceOrder{}) })
+	held := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}) })
 	r := sa.RecvRequest(t) // keeps the drain waiting
 	mu.Lock()
 	answer = []string{"127.0.0.1:1"} // hub-a left the answer
@@ -718,15 +720,15 @@ func TestADNSAddressBackWhileDrainingIsKept(t *testing.T) {
 }
 
 func TestAResolvedAddressIsCheckedAgainstTheDNSName(t *testing.T) {
-	app := newApp(t, Hubs("dns:///hubs.example:7000"), TLS(TLSConfig{}))
+	app := newApp(t, HubAddress("dns:///hubs.example:7000"), TLS(TLSConfig{}))
 	c := app.newPoolForTest().newConn("10.0.0.1:7000", "hubs.example", false)
 	is(t, c.tlsServerName(), "hubs.example")
 	_, err := c.transport(nil)
 	is(t, err, nil)
-	named := newApp(t, Hubs("dns:///hubs.example:7000"), TLS(TLSConfig{ServerName: "hub.internal"}))
+	named := newApp(t, HubAddress("dns:///hubs.example:7000"), TLS(TLSConfig{ServerName: "hub.internal"}))
 	c = named.newPoolForTest().newConn("10.0.0.1:7000", "hubs.example", false)
 	is(t, c.tlsServerName(), "hub.internal") // the configured name wins
-	static := newApp(t, Hubs("h:7000"), TLS(TLSConfig{}))
+	static := newApp(t, HubAddress("h:7000"), TLS(TLSConfig{}))
 	is(t, static.newPoolForTest().all()[0].tlsServerName(), "") // the dialled host
 }
 
@@ -736,14 +738,14 @@ func (a *App) newPoolForTest() *pool { return newPool(a) }
 func TestAWithdrawnAddressBackInDNSRegistersItsTypesAgain(t *testing.T) {
 	a := fakehub.Start(t)
 	failing := func(context.Context, string, string) ([]string, error) { return nil, errors.New("no such host") }
-	app := newApp(t, Hubs("dns:///hubs.example:7000"), withResolver(failing))
-	is(t, HandleCommand(app, func(context.Context, GetOrder) (Empty, error) { return Empty{}, nil }), nil)
+	app := newApp(t, HubAddress("dns:///hubs.example:7000"), withResolver(failing))
+	is(t, CommandHandler(app, func(context.Context, GetOrder) (Empty, error) { return Empty{}, nil }), nil)
 	is(t, app.Start(context.Background()), nil)
 	app.pool.apply([]string{a.Addr()})
 	sa, _ := registered(t, a, "hub-a")
 	hubIDsAre(t, app, "hub-a")
 	c := app.pool.all()[0]
-	held := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app, PlaceOrder{}) })
+	held := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}) })
 	r := sa.RecvRequest(t) // in flight: the drain waits for it
 	// The answers applied one after the other, the drain's goroutine given no chance to run in
 	// between: the withdrawal is decided with the role, so the revival undoes it.
@@ -769,14 +771,14 @@ func TestAWithdrawnAddressBackInDNSRegistersItsTypesAgain(t *testing.T) {
 
 func TestASendWaitsForALoneHubRolledOver(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), MaxConcurrent(1))
+	app := startApp(t, HubAddress(hub.Addr()), MaxConcurrentHandlers(1))
 	s1, _ := registered(t, hub, "hub-1")
 	hubIDsAre(t, app, "hub-1")
 	c := app.pool.all()[0]
 	c.setRolling(true) // the rollover closed the only hub's stream; it reconnects with the renewed pair
 	s1.Close(codes.Unavailable, "rollover")
 	hubIDsAre(t, app)
-	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app, PlaceOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}) })
 	s2, _ := registered(t, hub, "hub-1") // back: the send that waited goes out
 	r := s2.RecvRequest(t)
 	s2.Send(t, replyTo(r.GetId(), "{}"))
@@ -785,14 +787,14 @@ func TestASendWaitsForALoneHubRolledOver(t *testing.T) {
 	hub.Down()
 	hubIDsAre(t, app)
 	o := await(t, async(func() (Empty, error) {
-		return Send[Empty](context.Background(), app, PlaceOrder{}, Timeout(300*ms))
+		return Send[Empty](context.Background(), app.Commands(), PlaceOrder{}, Timeout(300*ms))
 	}))
 	is(t, errors.Is(o.err, ErrNeverSent), true)
 	within(t, o.elapsed, 290*ms, 1500*ms)
 	// Without a rollover too: a call waits for a hub within its timeout.
 	c.setRolling(false)
 	o = await(t, async(func() (Empty, error) {
-		return Send[Empty](context.Background(), app, PlaceOrder{}, Timeout(300*ms))
+		return Send[Empty](context.Background(), app.Commands(), PlaceOrder{}, Timeout(300*ms))
 	}))
 	is(t, errors.Is(o.err, ErrNeverSent), true)
 	within(t, o.elapsed, 290*ms, 1500*ms)
@@ -800,7 +802,7 @@ func TestASendWaitsForALoneHubRolledOver(t *testing.T) {
 
 func TestAHubIDFreedByADuplicateRevivesTheAddressParkedBehindIt(t *testing.T) { // SG-22
 	a, b, c := fakehub.Start(t), fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(a.Addr(), b.Addr(), c.Addr()))
+	app := startApp(t, HubAddress(a.Addr(), b.Addr(), c.Addr()))
 	sa, _ := registered(t, a, "hub-x")
 	registered(t, b, "hub-y")
 	hubIDsAre(t, app, "hub-x", "hub-y")
@@ -832,7 +834,7 @@ func nextStatus(t *testing.T, s *fakehub.Stream, d time.Duration) *hubpb.Instanc
 
 func TestInstanceStatusWhenTheLiveHubsChange(t *testing.T) {
 	h := [2]*fakehub.Hub{fakehub.Start(t), fakehub.Start(t)}
-	app := startApp(t, Hubs(h[0].Addr(), h[1].Addr())) // the periodic report only every 5 s
+	app := startApp(t, HubAddress(h[0].Addr(), h[1].Addr())) // the periodic report only every 5 s
 	s1, _ := registered(t, h[0], "hub-1")
 	s2, _ := registered(t, h[1], "hub-2")
 	hubIDsAre(t, app, "hub-1", "hub-2")
@@ -868,7 +870,7 @@ func TestInstanceStatusAfterADNSRemoval(t *testing.T) {
 	}
 	tm := scaled()
 	tm.dnsRefresh = 50 * ms
-	app := startApp(t, Hubs("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve)) // status every 5 s
+	app := startApp(t, HubAddress("dns:///hubs.example:7000"), withTimings(tm), withResolver(resolve)) // status every 5 s
 	registered(t, a, "hub-a")
 	sb, _ := registered(t, b, "hub-b")
 	hubIDsAre(t, app, "hub-a", "hub-b")

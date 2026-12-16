@@ -20,8 +20,8 @@ func relaying(t *testing.T, opts ...Option) *fakehub.Stream {
 	t.Helper()
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
-			return Send[Empty](ctx, app, &CancelOrder{ID: "o-1"})
+		is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+			return Send[Empty](ctx, app.Commands(), &CancelOrder{ID: "o-1"})
 		}), nil)
 	}, opts...)
 	return s
@@ -77,7 +77,7 @@ func TestOutsideAnyHandlingTheCorrelationIDIsFresh(t *testing.T) {
 	ctx := ctxWithin(t, 5*time.Second)
 	seen := map[string]bool{}
 	for range 2 {
-		sent := async(func() (Empty, error) { return Send[Empty](ctx, app, PlaceOrder{}) })
+		sent := async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), PlaceOrder{}) })
 		r := s.RecvRequest(t)
 		id := r.GetHeaders()["correlationId"]
 		is(t, uuidV4.MatchString(id), true)
@@ -110,14 +110,14 @@ func TestReservedHeadersAreRefusedBeforeAnythingIsSent(t *testing.T) {
 	ctx := ctxWithin(t, 5*time.Second)
 	for _, h := range []string{"authorization", "traceparent", "tracestate", "correlationId", "correlation-id",
 		"AUTHORIZATION", "CORRELATIONID", "Correlation-Id", "TraceState"} {
-		_, err := Send[Empty](ctx, app, PlaceOrder{}, Header("x-tenant", "t-1"), Header(h, "x"))
+		_, err := Send[Empty](ctx, app.Commands(), PlaceOrder{}, Header("x-tenant", "t-1"), Header(h, "x"))
 		is(t, errors.Is(err, ErrReservedHeader), true)
 		is(t, errors.Is(err, ErrNeverSent), false) // a refusal, not a failure to send
 	}
 	s.Nothing(t, 200*time.Millisecond, "request")
 	// Any other header reaches the hub, with the library's own.
 	sent := async(func() (Empty, error) {
-		return Send[Empty](ctx, app, PlaceOrder{}, Header("x-tenant", "t-1"), Header("x-trace-note", "n"))
+		return Send[Empty](ctx, app.Commands(), PlaceOrder{}, Header("x-tenant", "t-1"), Header("x-trace-note", "n"))
 	})
 	r := s.RecvRequest(t)
 	is(t, r.GetHeaders()["x-tenant"], "t-1")

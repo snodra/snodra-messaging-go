@@ -14,13 +14,13 @@ import (
 func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app, err := New(Service("orders-service"), HubDisabled(), WithStore(store), WithEventStore(events),
+	app, err := New(ServiceName("orders-service"), HubEnabled(false), WithStore(store), WithEventStore(events),
 		Logger(testLogger()), withEventSettings(consumerSettings()))
 	if err != nil {
 		t.Fatalf("New without a hub: %v", err)
 	}
 	handled := make(chan string, 1)
-	if err := HandleEvent(app, func(ctx context.Context, e OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, e OrderPlaced) error {
 		handled <- e.OrderID
 		return nil
 	}); err != nil {
@@ -29,7 +29,7 @@ func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 	if err := app.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if err := Publish(context.Background(), app, OrderPlaced{OrderID: "o-1"}); err != nil {
+	if err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "o-1"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	select {
@@ -38,7 +38,7 @@ func TestAnAppWithoutHubsRunsItsEventsAndStops(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the published event was not handled")
 	}
-	if _, err := Send[Empty](context.Background(), app, resolveOrder{OrderID: "o-1"}); !isNoHandlerOf(err, "orders.ResolveOrder") {
+	if _, err := Send[Empty](context.Background(), app.Commands(), resolveOrder{OrderID: "o-1"}); !isNoHandlerOf(err, "orders.ResolveOrder") {
 		t.Fatalf("a remote command without hubs: %v", err)
 	}
 	is(t, len(app.HubIDs()), 0)
@@ -66,7 +66,7 @@ func TestTheSeamIsSet(t *testing.T) {
 		seam.ProcessedIDs == nil || seam.SagaCorrelationHeader != sagaCorrelationHeader {
 		t.Fatal("a seam hook is not set")
 	}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		EventsSource("orders.events"))
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	seam.SetClock(app, func() time.Time { return at })

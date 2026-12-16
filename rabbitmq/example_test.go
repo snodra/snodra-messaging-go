@@ -21,7 +21,7 @@ func Example_usage() {
 			return err
 		}
 		defer func() { _ = events.Close() }() // after the app shut down
-		app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+		app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv(),
 			snodra.WithEventStore(events), // the super stream the relay publishes to and the processors read
 			snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
 		)

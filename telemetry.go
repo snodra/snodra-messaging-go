@@ -176,7 +176,7 @@ type Gauges struct {
 // ProcessorGauges are one event processor's gauges, from the status the instance reports to the
 // hubs.
 type ProcessorGauges struct {
-	// Processor is the processor's name ("default", or the InProcessor name).
+	// Processor is the processor's name ("default", or the ProcessingGroup name).
 	Processor string
 	// State is "starting", "running", "paused", "failing" or "stopped".
 	State string

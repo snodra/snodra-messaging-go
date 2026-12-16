@@ -109,7 +109,7 @@ func guarded(t *testing.T, opts []Option, guard ...HandlerOption) (*fakehub.Stre
 	callers := make(chan *Caller, 16)
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, _ PlaceOrder) (Empty, error) {
 			if c, ok := CallerFrom(ctx); ok {
 				callers <- &c
 			} else {
@@ -288,15 +288,15 @@ func TestAGuardNeedsAJWKS(t *testing.T) {
 		"RequireCaller":        RequireCaller(func(Caller) bool { return true }),
 	}
 	for name, guard := range guards {
-		app := newApp(t, Hubs("127.0.0.1:7000"))
-		is(t, HandleQuery(app, get), nil) // no guard: fine without a JWKS
-		err := HandleCommand(app, place, guard)
+		app := newApp(t, HubAddress("127.0.0.1:7000"))
+		is(t, QueryHandler(app, get), nil) // no guard: fine without a JWKS
+		err := CommandHandler(app, place, guard)
 		if err == nil || !strings.Contains(err.Error(), "JWKS") || !strings.Contains(err.Error(), "orders.PlaceOrder") {
 			t.Fatalf("%s: got %v, want an error naming the type and the JWKS", name, err)
 		}
-		_, err = HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders, guard)
+		_, err = SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders, guard)
 		is(t, err != nil, true)
-		is(t, HandleStream(app, listOrders, guard) != nil, true)
+		is(t, StreamingQueryHandler(app, listOrders, guard) != nil, true)
 		startErr := app.Start(context.Background())
 		if startErr == nil || !strings.Contains(startErr.Error(), "JWKS") {
 			t.Fatalf("%s: Start returned %v, want the guard's error", name, startErr)
@@ -305,8 +305,8 @@ func TestAGuardNeedsAJWKS(t *testing.T) {
 		is(t, app.Run(ctx) != nil, true) // Run fails the same way
 		cancel()
 		// With a JWKS, the same registrations start.
-		withKeys := newApp(t, Hubs("127.0.0.1:7000"), JWKS("https://issuer.test/jwks", testIssuer))
-		is(t, HandleCommand(withKeys, place, guard), nil)
+		withKeys := newApp(t, HubAddress("127.0.0.1:7000"), JWKS("https://issuer.test/jwks", testIssuer))
+		is(t, CommandHandler(withKeys, place, guard), nil)
 		is(t, withKeys.Start(context.Background()), nil)
 	}
 }
@@ -328,20 +328,20 @@ func TestABadTokenIsRefusedEvenWithoutAGuard(t *testing.T) { // SG-18
 }
 
 func TestIdentitySettings(t *testing.T) {
-	_, err := New(Service("orders-service"), Hubs("127.0.0.1:7000"), JWKS("", testIssuer))
+	_, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:7000"), JWKS("", testIssuer))
 	is(t, err != nil, true)
-	_, err = New(Service("orders-service"), Hubs("127.0.0.1:7000"), JWKS("https://issuer.test/jwks", ""))
+	_, err = New(ServiceName("orders-service"), HubAddress("127.0.0.1:7000"), JWKS("https://issuer.test/jwks", ""))
 	is(t, err != nil, true)
-	app := newApp(t, Hubs("127.0.0.1:7000"))
+	app := newApp(t, HubAddress("127.0.0.1:7000"))
 	is(t, app.cfg.forwardJWT, true) // the default
 	is(t, app.identity.verifier == nil, true)
-	app = newApp(t, Hubs("127.0.0.1:7000"), JWKS("https://issuer.test/jwks", testIssuer), RolesClaim("scope"), ForwardJWT(false))
+	app = newApp(t, HubAddress("127.0.0.1:7000"), JWKS("https://issuer.test/jwks", testIssuer), RolesClaim("scope"), ForwardJWT(false))
 	is(t, app.cfg.forwardJWT, false)
 	is(t, app.identity.verifier != nil, true)
 	is(t, app.identity.roles.scope, true)
 	// A guard needs a function.
-	app = newApp(t, Hubs("127.0.0.1:7000"))
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }, RequireCaller(nil)) != nil, true)
+	app = newApp(t, HubAddress("127.0.0.1:7000"))
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }, RequireCaller(nil)) != nil, true)
 }
 
 // An anonymous caller is refused before the payload is decoded; a caller a guard refuses after
@@ -414,17 +414,17 @@ func TestAMessageGuardReadsTheDecodedMessage(t *testing.T) {
 	is(t, code, hubpb.ErrorCode_UNAUTHENTICATED)
 
 	// The guard is written for the handler's message type; another type, or none, is an error.
-	app := newApp(t, Hubs("127.0.0.1:7000"), JWKS(srv.URL, testIssuer))
-	err := HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
+	app := newApp(t, HubAddress("127.0.0.1:7000"), JWKS(srv.URL, testIssuer))
+	err := CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
 		RequireMessage(func(Caller, GetOrder) bool { return true }))
 	if err == nil || !strings.Contains(err.Error(), "GetOrder") {
 		t.Fatalf("a guard of another message type: %v", err)
 	}
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
 		RequireMessage[PlaceOrder](nil)) != nil, true)
 	// Like every guard, it needs a JWKS.
-	without := newApp(t, Hubs("127.0.0.1:7000"))
-	is(t, HandleCommand(without, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
+	without := newApp(t, HubAddress("127.0.0.1:7000"))
+	is(t, CommandHandler(without, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil },
 		RequireMessage(func(Caller, PlaceOrder) bool { return true })) != nil, true)
 }
 
@@ -439,7 +439,7 @@ func TestAMessageGuardRefusesOnEveryPath(t *testing.T) {
 	t.Run("streaming", func(t *testing.T) {
 		ran := make(chan struct{}, 1)
 		_, s := serving(t, fakehub.Start(t), func(app *App) {
-			is(t, HandleStream(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
+			is(t, StreamingQueryHandler(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
 				ran <- struct{}{}
 				return listOrders(ctx, q, w)
 			}, RequireMessage(func(_ Caller, q ListOrders) bool { return q.Count < 5 })), nil)
@@ -465,7 +465,7 @@ func TestAMessageGuardRefusesOnEveryPath(t *testing.T) {
 		store := NewMemoryMessageStore()
 		var bodies atomic.Int64
 		_, s := serving(t, fakehub.Start(t), func(app *App) {
-			is(t, HandleIdempotentCommand(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
+			is(t, IdempotentCommandHandler(app, func(_ context.Context, c ExternalCharge) (ExternalReceipt, error) {
 				bodies.Add(1)
 				return ExternalReceipt{ID: c.ID}, nil
 			}, RequireMessage(func(_ Caller, c ExternalCharge) bool { return c.Amount < 100 })), nil)
@@ -484,12 +484,12 @@ func TestAMessageGuardRefusesOnEveryPath(t *testing.T) {
 		inner := make(chan struct{}, 1)
 		sent := make(chan error, 1)
 		_, s := serving(t, fakehub.Start(t), func(app *App) {
-			is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Empty, error) {
-				_, err := Send[Empty](ctx, app, ShipOrder{OrderID: p.OrderID})
+			is(t, CommandHandler(app, func(ctx context.Context, p PlaceOrder) (Empty, error) {
+				_, err := Send[Empty](ctx, app.Commands(), ShipOrder{OrderID: p.OrderID})
 				sent <- err
 				return Empty{}, nil
 			}), nil)
-			is(t, HandleCommand(app, func(context.Context, ShipOrder) (Empty, error) {
+			is(t, CommandHandler(app, func(context.Context, ShipOrder) (Empty, error) {
 				inner <- struct{}{}
 				return Empty{}, nil
 			}, RequireMessage(func(_ Caller, o ShipOrder) bool { return o.OrderID != "o-blocked" })), nil)

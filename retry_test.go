@@ -64,7 +64,7 @@ func TestRetryAfterNoHandlerWithAFreshIDAndTheRemainingBudget(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	policy := RetryPolicy{MaxAttempts: 3, InitialBackoff: 20 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}
 	sent := async(func() (Receipt, error) {
-		return Send[Receipt](ctxWithin(t, 10*time.Second), app, PlaceOrder{}, Retry(policy), Timeout(5*time.Second))
+		return Send[Receipt](ctxWithin(t, 10*time.Second), app.Commands(), PlaceOrder{}, SendRetry(policy), Timeout(5*time.Second))
 	})
 	r1 := s.RecvRequest(t)
 	is(t, r1.GetTimeoutMs() > 0 && r1.GetTimeoutMs() <= 5000, true)
@@ -79,9 +79,9 @@ func TestRetryAfterNoHandlerWithAFreshIDAndTheRemainingBudget(t *testing.T) {
 }
 
 func TestRetryWithoutACallerTimeoutNeverSendsZero(t *testing.T) {
-	app, _, s := sending(t, fakehub.Ack("hub-1"), DefaultRetry(RetryPolicy{MaxAttempts: 3, InitialBackoff: 20 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}))
+	app, _, s := sending(t, fakehub.Ack("hub-1"), Retry(RetryPolicy{MaxAttempts: 3, InitialBackoff: 20 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}))
 	// No deadline on the context: the caller chose no timeout (await bounds the wait).
-	sent := async(func() (Empty, error) { return Send[Empty](context.Background(), app, PlaceOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](context.Background(), app.Commands(), PlaceOrder{}) })
 	r1 := s.RecvRequest(t)
 	is(t, r1.GetTimeoutMs() > 0 && r1.GetTimeoutMs() <= 5000, true) // the ack's default 5000 is the budget
 	s.Send(t, fakehub.HubError(r1.GetId(), hubpb.ErrorCode_RESOURCE_EXHAUSTED, "busy"))
@@ -93,10 +93,10 @@ func TestRetryWithoutACallerTimeoutNeverSendsZero(t *testing.T) {
 
 func TestACommandIsNeverRetriedAfterAnUnknownOutcome(t *testing.T) {
 	policy := RetryPolicy{MaxAttempts: 3, InitialBackoff: 20 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}
-	app, hub, s := sending(t, fakehub.Ack("hub-1"), DefaultRetry(policy))
+	app, hub, s := sending(t, fakehub.Ack("hub-1"), Retry(policy))
 	ctx := ctxWithin(t, 10*time.Second)
 	for _, code := range []hubpb.ErrorCode{hubpb.ErrorCode_TIMEOUT, hubpb.ErrorCode_HANDLER_DISCONNECTED} {
-		sent := async(func() (Empty, error) { return Send[Empty](ctx, app, PlaceOrder{}) })
+		sent := async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), PlaceOrder{}) })
 		s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), code, "unknown"))
 		var e *Error
 		o := await(t, sent)
@@ -104,12 +104,12 @@ func TestACommandIsNeverRetriedAfterAnUnknownOutcome(t *testing.T) {
 		s.Nothing(t, 200*ms, "request")
 	}
 	// A query is retried after them.
-	queried := async(func() (Empty, error) { return Query[Empty](ctx, app, GetOrder{}) })
+	queried := async(func() (Empty, error) { return Send[Empty](ctx, app.Queries(), GetOrder{}) })
 	s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), hubpb.ErrorCode_TIMEOUT, "slow"))
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{}`))
 	is(t, await(t, queried).err, nil)
 	// The stream broken after the write.
-	sent := async(func() (Empty, error) { return Send[Empty](ctx, app, PlaceOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), PlaceOrder{}) })
 	s.RecvRequest(t)
 	s.Close(codes.Unavailable, "restart")
 	is(t, errors.Is(await(t, sent).err, ErrOutcomeUnknown), true)
@@ -127,8 +127,8 @@ func TestARequestNeverWrittenMovesToTheNextStream(t *testing.T) {
 	held := make(chan *hubpb.Request, 2)
 	release := make(chan struct{})
 	policy := RetryPolicy{MaxAttempts: 10, InitialBackoff: 50 * ms, Multiplier: 2, MaxBackoff: 200 * ms}
-	app, hub, s := sending(t, fakehub.Ack("hub-1"), DefaultRetry(policy), blockRequests(held, release), ReconnectBackoff(10*ms, 20*ms))
-	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 10*time.Second), app, PlaceOrder{}) })
+	app, hub, s := sending(t, fakehub.Ack("hub-1"), Retry(policy), blockRequests(held, release), ReconnectBackoff(10*ms, 20*ms))
+	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 10*time.Second), app.Commands(), PlaceOrder{}) })
 	first := receive(t, held) // held in the first stream's buffer
 	s.Close(codes.Unavailable, "restart")
 	s2 := hub.Next(t)
@@ -148,7 +148,7 @@ func TestNoRetryWithLessThanTheMinimumLeft(t *testing.T) { // SG-2
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	policy := RetryPolicy{MaxAttempts: 3, InitialBackoff: 100 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}
 	sent := async(func() (Empty, error) {
-		return Send[Empty](ctxWithin(t, 5*time.Second), app, PlaceOrder{}, Retry(policy), Timeout(300*ms))
+		return Send[Empty](ctxWithin(t, 5*time.Second), app.Commands(), PlaceOrder{}, SendRetry(policy), Timeout(300*ms))
 	})
 	r := s.RecvRequest(t)
 	time.Sleep(100 * ms) // the first answer at 100 ms: 300 - 100 - ~100 leaves less than 250 ms
@@ -161,14 +161,14 @@ func TestNoRetryWithLessThanTheMinimumLeft(t *testing.T) { // SG-2
 
 func TestNoRetryAfterTheLastAttemptOrWithNoRetry(t *testing.T) {
 	policy := RetryPolicy{MaxAttempts: 2, InitialBackoff: 10 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}
-	app, _, s := sending(t, fakehub.Ack("hub-1"), DefaultRetry(policy))
+	app, _, s := sending(t, fakehub.Ack("hub-1"), Retry(policy))
 	ctx := context.Background() // no deadline: no caller timeout (await bounds the wait)
-	sent := async(func() (Empty, error) { return Send[Empty](ctx, app, PlaceOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), PlaceOrder{}) })
 	s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), hubpb.ErrorCode_NO_HANDLER, "nobody"))
 	s.Send(t, fakehub.HubError(s.RecvRequest(t).GetId(), hubpb.ErrorCode_NO_HANDLER, "nobody"))
 	is(t, await(t, sent).err != nil, true)
 	s.Nothing(t, 200*ms, "request") // two attempts in all
-	sent = async(func() (Empty, error) { return Send[Empty](ctx, app, PlaceOrder{}, NoRetry()) })
+	sent = async(func() (Empty, error) { return Send[Empty](ctx, app.Commands(), PlaceOrder{}, NoRetry()) })
 	r := s.RecvRequest(t)
 	is(t, r.GetTimeoutMs(), uint32(0)) // one attempt: the hub decides, as without a policy
 	s.Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "nobody"))

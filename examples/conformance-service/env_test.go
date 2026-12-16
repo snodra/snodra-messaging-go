@@ -76,7 +76,7 @@ func TestEnvMapsOntoOptions(t *testing.T) {
 	})); err == nil || !strings.Contains(err.Error(), "CONFORMANCE_MAX_SUBSCRIPTIONS") {
 		t.Fatalf("a bad subscription limit: %v", err)
 	}
-	if _, err := snodra.New(append(e.options(), snodra.Hubs("127.0.0.1:7000"))...); err != nil {
+	if _, err := snodra.New(append(e.options(), snodra.HubAddress("127.0.0.1:7000"))...); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readEnv(lookup(map[string]string{

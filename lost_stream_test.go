@@ -15,17 +15,17 @@ func TestALostStreamEndsWhatArrivedOnIt(t *testing.T) {
 	stopped := make(chan error, 1)
 	var updates *Updates[WatchOrders, OrderUpdate]
 	app, s := serving(t, hub, func(app *App) {
-		u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+		u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 		is(t, err, nil)
 		updates = u
-		is(t, HandleStream(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
+		is(t, StreamingQueryHandler(app, func(ctx context.Context, q ListOrders, w *StreamWriter[OrderLine]) error {
 			err := listOrders(ctx, q, w)
 			<-ctx.Done()
 			stopped <- ctx.Err()
 			return err
 		}), nil)
-		is(t, HandleCommand(app, place), nil)
-	}, MaxConcurrent(1), ReconnectBackoff(50*ms, 200*ms))
+		is(t, CommandHandler(app, place), nil)
+	}, MaxConcurrentHandlers(1), ReconnectBackoff(50*ms, 200*ms))
 
 	// Served on stream 1: a streaming handler waiting for credit, and a subscription.
 	s.Send(t, streamRequest("s#1", 1, `{"count":5}`))
@@ -35,7 +35,7 @@ func TestALostStreamEndsWhatArrivedOnIt(t *testing.T) {
 
 	// Sent through stream 1: a stream and a subscription, each with its first part.
 	streamed := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	sr := s.RecvRequest(t)
 	s.Send(t, line(sr.GetId(), 1))

@@ -17,21 +17,21 @@ func TestProcessorNamesAndMarkers(t *testing.T) {
 }
 
 // A processor name matches [a-z0-9][a-z0-9-]{0,47}; "default" is where handlers without
-// InProcessor run.
-func TestInProcessorRefusesBadNames(t *testing.T) {
+// ProcessingGroup run.
+func TestProcessingGroupRefusesBadNames(t *testing.T) {
 	app := eventsApp(t)
 	register := func(opts ...EventOption) error {
-		return HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, opts...)
+		return EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, opts...)
 	}
 	for _, name := range []string{"", " ", "default", "Mail", "-mail", "mail_", "x y", strings.Repeat("a", 49)} {
-		err := register(InProcessor(name))
-		if err == nil || !strings.Contains(err.Error(), "InProcessor") {
-			t.Errorf("InProcessor(%q): got %v, want a refusal naming InProcessor", name, err)
+		err := register(ProcessingGroup(name))
+		if err == nil || !strings.Contains(err.Error(), "ProcessingGroup") {
+			t.Errorf("ProcessingGroup(%q): got %v, want a refusal naming ProcessingGroup", name, err)
 		}
 	}
 	for _, name := range []string{"mail", "a", "0", "mail-2", strings.Repeat("a", 48)} {
-		if err := register(InProcessor(name)); err != nil {
-			t.Errorf("InProcessor(%q): %v", name, err)
+		if err := register(ProcessingGroup(name)); err != nil {
+			t.Errorf("ProcessingGroup(%q): %v", name, err)
 		}
 	}
 	for _, name := range []string{"mail", "a", "0", "mail-2", strings.Repeat("a", 48)} {
@@ -42,23 +42,23 @@ func TestInProcessorRefusesBadNames(t *testing.T) {
 }
 
 // A nil event handler, a nil app and a registration after Start are refused.
-func TestHandleEventRegistrationErrors(t *testing.T) {
-	if err := HandleEvent[OrderPlaced](nil, func(context.Context, OrderPlaced) error { return nil }); err == nil {
+func TestEventHandlerRegistrationErrors(t *testing.T) {
+	if err := EventHandler[OrderPlaced](nil, func(context.Context, OrderPlaced) error { return nil }); err == nil {
 		t.Fatal("a nil App accepted an event handler")
 	}
 	app := eventsApp(t)
-	if err := HandleEvent[OrderPlaced](app, nil); err == nil || !strings.Contains(err.Error(), "nil event handler") {
+	if err := EventHandler[OrderPlaced](app, nil); err == nil || !strings.Contains(err.Error(), "nil event handler") {
 		t.Fatalf("a nil handler: %v", err)
 	}
 	other := eventsApp(t)
-	if err := HandleEvent(other, func(context.Context, OrderPlaced) error { return nil }, InProcessor("bad name")); err == nil {
+	if err := EventHandler(other, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup("bad name")); err == nil {
 		t.Fatal("a bad processor name was accepted")
 	}
 	started := eventsApp(t)
 	if err := started.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	err := HandleEvent(started, func(context.Context, OrderShipped) error { return nil })
+	err := EventHandler(started, func(context.Context, OrderShipped) error { return nil })
 	if !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("registration after Start: got %v, want ErrRegistrationClosed", err)
 	}
@@ -73,13 +73,13 @@ func TestSeveralHandlersOfOneEventType(t *testing.T) {
 	var order []string
 	first := func(context.Context, OrderPlaced) error { order = append(order, "first"); return nil }
 	second := func(context.Context, OrderPlaced) error { order = append(order, "second"); return nil }
-	if err := HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }); err != nil {
+	if err := CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) { return Empty{}, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, first); err != nil {
+	if err := EventHandler(app, first); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, second); err != nil {
+	if err := EventHandler(app, second); err != nil {
 		t.Fatal(err)
 	}
 	// The command type and the event types are separate namespaces.
@@ -105,10 +105,10 @@ func TestSeveralHandlersOfOneEventType(t *testing.T) {
 func TestTheDefaultProcessorComesFirst(t *testing.T) {
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), ConsumerEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor("audit")); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup("audit")); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {

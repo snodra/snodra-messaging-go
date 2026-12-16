@@ -64,7 +64,7 @@ func run(ctx context.Context, opts ...snodra.Option) error {
 	// The message store is the service's own database; the event store is where events are
 	// published. Both in-memory ones are for tests and local runs: they are not durable.
 	app, err := snodra.New(append([]snodra.Option{
-		snodra.Service("orders-service"),
+		snodra.ServiceName("orders-service"),
 		snodra.WithStore(snodra.NewMemoryMessageStore()),
 		snodra.WithEventStore(snodra.NewMemoryEventStore()),
 	}, opts...)...)
@@ -78,14 +78,14 @@ func run(ctx context.Context, opts ...snodra.Option) error {
 	var mu sync.Mutex
 	placed := map[string]Receipt{}
 
-	err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (snodra.Empty, error) {
+	err = snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (snodra.Empty, error) {
 		if cmd.OrderID == "" {
 			return snodra.Empty{}, snodra.InvalidRequest("orderId is required")
 		}
 		// The event is appended to the outbox in the command's transaction: it is published only
 		// if this handler succeeds. A command that writes to a database first writes both in one
 		// store transaction, so neither the data nor the event is lost.
-		return snodra.Empty{}, snodra.Publish(ctx, app, OrderPlaced(cmd), snodra.Key(cmd.OrderID))
+		return snodra.Empty{}, snodra.Publish(ctx, app.Events(), OrderPlaced(cmd), snodra.Key(cmd.OrderID))
 	})
 	if err != nil {
 		return err
@@ -93,7 +93,7 @@ func run(ctx context.Context, opts ...snodra.Option) error {
 
 	// The processor reads <service>.default: every event instance of the service competes for
 	// its segments.
-	err = snodra.HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	err = snodra.EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		mu.Lock()
 		defer mu.Unlock()
 		placed[event.OrderID] = Receipt(event)
@@ -103,7 +103,7 @@ func run(ctx context.Context, opts ...snodra.Option) error {
 		return err
 	}
 
-	err = snodra.HandleQuery(app, func(ctx context.Context, q GetPlacedOrder) (Receipt, error) {
+	err = snodra.QueryHandler(app, func(ctx context.Context, q GetPlacedOrder) (Receipt, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		receipt, ok := placed[q.OrderID]

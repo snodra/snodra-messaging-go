@@ -61,8 +61,8 @@ func paymentSaga(d *snodra.SagaDefinition[PaymentState]) {
 	d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 		func(_ context.Context, saga *snodra.SagaContext, state *PaymentState, e OrderPlaced) error {
 			state.OrderID = e.OrderID
-			saga.Associate("paymentRef", "pay-"+e.OrderID)
-			if _, err := saga.Schedule(15*time.Minute, "charge-timeout", nil); err != nil {
+			saga.AssociateWith("paymentRef", "pay-"+e.OrderID)
+			if _, err := saga.Deadlines().Schedule(15*time.Minute, "charge-timeout", nil); err != nil {
 				return err
 			}
 			return saga.Send(RequestCharge{PaymentRef: "pay-" + e.OrderID, Cents: e.Cents}, e.OrderID)
@@ -108,13 +108,13 @@ func TestAConfirmedChargeShipsTheOrder(t *testing.T) {
 // snippet:begin in-memory
 // registerShipping is the service's own registration: it ships every order it is told of.
 func registerShipping(app *snodra.App) error {
-	return snodra.HandleEvent(app, func(ctx context.Context, e OrderPlaced) error {
-		return snodra.Publish(ctx, app, OrderShipped{OrderID: e.OrderID}, snodra.Key(e.OrderID))
-	}, snodra.InProcessor("shipping"))
+	return snodra.EventHandler(app, func(ctx context.Context, e OrderPlaced) error {
+		return snodra.Publish(ctx, app.Events(), OrderShipped{OrderID: e.OrderID}, snodra.Key(e.OrderID))
+	}, snodra.ProcessingGroup("shipping"))
 }
 
 func TestAPlacedOrderIsShipped(t *testing.T) {
-	m := snodratest.NewInMemory(t, registerShipping, snodra.Service("shipping-service"))
+	m := snodratest.NewInMemory(t, registerShipping, snodra.ServiceName("shipping-service"))
 	id := m.Publish(OrderPlaced{OrderID: "o1", Cents: 42}, "o1", nil)
 	m.AwaitProcessed(id, "shipping", 10*time.Second)
 	shipped := m.AwaitPublished(1, 10*time.Second)
@@ -133,7 +133,7 @@ func TestAPlacedOrderIsShipped(t *testing.T) {
 // when the test ends.
 func startOn(t *testing.T, hub *snodratest.Hub, service string, register func(*snodra.App) error) *snodra.App {
 	t.Helper()
-	app, err := snodra.New(snodra.Service(service), snodra.Hubs(hub.Address()))
+	app, err := snodra.New(snodra.ServiceName(service), snodra.HubAddress(hub.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func startOn(t *testing.T, hub *snodratest.Hub, service string, register func(*s
 func TestAnOrderIsShippedThroughTheHub(t *testing.T) {
 	hub := snodratest.NewHub(t)
 	startOn(t, hub, "shipping-service", func(app *snodra.App) error {
-		return snodra.HandleCommand(app, func(_ context.Context, c ShipOrder) (OrderShipped, error) {
+		return snodra.CommandHandler(app, func(_ context.Context, c ShipOrder) (OrderShipped, error) {
 			return OrderShipped(c), nil
 		})
 	})
@@ -163,7 +163,7 @@ func TestAnOrderIsShippedThroughTheHub(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	shipped, err := snodra.Send[OrderShipped](ctx, orders, ShipOrder{OrderID: "o1"})
+	shipped, err := snodra.Send[OrderShipped](ctx, orders.Commands(), ShipOrder{OrderID: "o1"})
 	if err != nil || shipped.OrderID != "o1" {
 		t.Fatalf("shipped %+v, %v", shipped, err)
 	}

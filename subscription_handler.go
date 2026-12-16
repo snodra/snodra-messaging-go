@@ -10,29 +10,29 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
 
-// HandleSubscription registers the subscription query type Q, by Q's MessageType: initial
+// SubscriptionQueryHandler registers the subscription query type Q, by Q's MessageType: initial
 // answers a subscription's initial result (an I), and the returned [Updates] pushes the updates
 // (each a U) to the subscriptions this instance serves, until they complete or fail. I and U are
 // what a subscriber reads with [Subscribe][I, U]. U cannot be inferred: give the three types,
-// HandleSubscription[Q, I, U](app, initial). Q is registered in
+// SubscriptionQueryHandler[Q, I, U](app, initial). Q is registered in
 // Register.query_types (with [Shared], in Register.shared_query_types), and declared in
-// Register.subscription_query_types: the hub serves it in mode SUBSCRIPTION only, so a [Query],
-// [Stream] or [Gather] of Q is answered INVALID_REQUEST by the hub before any instance sees it
+// Register.subscription_query_types: the hub serves it in mode SUBSCRIPTION only, so a [Send],
+// [Stream] or [ScatterGather] of Q is answered INVALID_REQUEST by the hub before any instance sees it
 // (this instance answers one that reaches it, through another hub or in-process, the same way).
 //
 // The hub subscribes every live instance of every owner of Q: each gets the subscription (a
 // request <id>#n, which this instance registers at once, before its admission: the caller's
 // token, the guards, the decoding of the query and the limit, [MaxSubscriptions]), and one of
-// them also gets the initial request <id>#0, which initial answers like a [HandleQuery]
+// them also gets the initial request <id>#0, which initial answers like a [QueryHandler]
 // handler. Any other unary request of Q is answered INVALID_REQUEST. A subscription takes no
 // permit and no handler slot: it is passive, fed by [Updates.Emit] from anywhere in the
 // application, and ends with [Updates.Complete] or [Updates.Fail], when the hub cancels it (the
 // caller closed it, another owner failed, a limit), when its hub stream is lost, or at
 // [App.Shutdown], which completes every one of them.
 //
-// Registration errors are those of [HandleCommand]; the Updates is nil then.
+// Registration errors are those of [CommandHandler]; the Updates is nil then.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Subscription).
-func HandleSubscription[Q Message, I, U any](app *App, initial func(context.Context, Q) (I, error), opts ...HandlerOption) (*Updates[Q, U], error) {
+func SubscriptionQueryHandler[Q Message, I, U any](app *App, initial func(context.Context, Q) (I, error), opts ...HandlerOption) (*Updates[Q, U], error) {
 	if app == nil {
 		return nil, errors.New("snodra: registration on a nil App")
 	}
@@ -69,7 +69,7 @@ func MaxSubscriptions(n int) Option {
 }
 
 // Updates pushes the updates, of type U, of the subscription query type Q to the subscriptions this
-// instance serves ([HandleSubscription]). Each call reaches every open subscription of Q whose
+// instance serves ([SubscriptionQueryHandler]). Each call reaches every open subscription of Q whose
 // query match accepts (a nil match accepts every one), in call order per subscription; a call never
 // waits for a hub stream. It is safe for concurrent use, also from a match.
 //

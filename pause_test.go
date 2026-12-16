@@ -49,7 +49,7 @@ func TestPauseStopsDeliveryWithoutLeavingTheSubscriptionAndResumesInPlace(t *tes
 	var handled atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(recorder),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		handled.Add(1)
 		return nil
 	}); err != nil {
@@ -100,7 +100,7 @@ func TestAStartedProcessorReadsItsPauseAtStart(t *testing.T) {
 	var handled atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		handled.Add(1)
 		return nil
 	}); err != nil {
@@ -151,7 +151,7 @@ func TestAPauseDoesNotTouchTheResetLock(t *testing.T) {
 		t.Fatalf("Lock: %+v, %v", outcome, err)
 	}
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store))
@@ -377,7 +377,7 @@ func TestARecordHandedOutWhilePausingIsRedeliveredNotHandled(t *testing.T) {
 	var handled atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(wrapper),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		handled.Add(1)
 		return nil
 	}); err != nil {
@@ -414,13 +414,13 @@ func TestAProcessorPausedLocallyStopsAndResumes(t *testing.T) {
 	var handled atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		handled.Add(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.PauseProcessor(context.Background(), DefaultProcessor); err == nil {
+	if err := app.ProcessorControl().Pause(context.Background(), DefaultProcessor); err == nil {
 		t.Fatal("a pause before Start was accepted")
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -432,8 +432,8 @@ func TestAProcessorPausedLocallyStopsAndResumes(t *testing.T) {
 		return processorStatusOf(t, app, DefaultProcessor).GetState() == hubpb.ProcessorState_PROCESSOR_RUNNING
 	})
 
-	if err := app.PauseProcessor(context.Background(), DefaultProcessor); err != nil {
-		t.Fatalf("PauseProcessor: %v", err)
+	if err := app.ProcessorControl().Pause(context.Background(), DefaultProcessor); err != nil {
+		t.Fatalf("Pause: %v", err)
 	}
 	is(t, processorStatusOf(t, app, DefaultProcessor).GetState(), hubpb.ProcessorState_PROCESSOR_PAUSED)
 	state, err := store.Control().Get(context.Background(), DefaultProcessor)
@@ -447,8 +447,8 @@ func TestAProcessorPausedLocallyStopsAndResumes(t *testing.T) {
 	// The next control poll reads the pause it wrote, and keeps it.
 	is(t, processorStatusOf(t, app, DefaultProcessor).GetState(), hubpb.ProcessorState_PROCESSOR_PAUSED)
 
-	if err := app.ResumeProcessor(context.Background(), DefaultProcessor); err != nil {
-		t.Fatalf("ResumeProcessor: %v", err)
+	if err := app.ProcessorControl().Resume(context.Background(), DefaultProcessor); err != nil {
+		t.Fatalf("Resume: %v", err)
 	}
 	waitUntil(t, "the record held by the pause", func() bool { return handled.Load() == 2 })
 	waitUntil(t, "the processor running again", func() bool {
@@ -459,12 +459,12 @@ func TestAProcessorPausedLocallyStopsAndResumes(t *testing.T) {
 		t.Fatalf("the resume was not kept: %+v, %v", state, err)
 	}
 
-	if err := app.PauseProcessor(context.Background(), "billing"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
+	if err := app.ProcessorControl().Pause(context.Background(), "billing"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "billing") {
 		t.Fatalf("a processor this instance does not run: %v", err)
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := app.PauseProcessor(cancelled, DefaultProcessor); !errors.Is(err, context.Canceled) {
+	if err := app.ProcessorControl().Pause(cancelled, DefaultProcessor); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a pause with an ended context: %v", err)
 	}
 	is(t, processorStatusOf(t, app, DefaultProcessor).GetState(), hubpb.ProcessorState_PROCESSOR_RUNNING)

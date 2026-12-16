@@ -52,7 +52,7 @@ type App struct {
 	// handlerCtx is the base context of every handler; cancelled at the hard stop.
 	handlerCtx     context.Context
 	cancelHandlers context.CancelFunc
-	slots          chan struct{} // MaxConcurrent handlers at once
+	slots          chan struct{} // MaxConcurrentHandlers handlers at once
 	inflight       *inflight     // requests being served
 	// handlers by type, written before Start only; commandTypes, queryTypes,
 	// sharedQueryTypes and subscriptionTypes are their names, sorted, fixed by Start.
@@ -77,7 +77,7 @@ type App struct {
 	// and what a store implementing StoreLifecycle gets.
 	now       func() time.Time
 	outboxSeq atomic.Int64
-	// externalLease is an idempotent call's lease (ExternalCallLease), which also bounds each of
+	// externalLease is an idempotent call's lease (ExternalCallsLease), which also bounds each of
 	// its record's writes; a test shortens it.
 	externalLease time.Duration
 	// deadLetterKick asks the dead-letter sampler to look before its next tick.
@@ -211,7 +211,7 @@ func New(opts ...Option) (*App, error) {
 // Start opens a connection to every hub and returns at once; each connection registers and
 // reconnects on its own until [App.Shutdown]. Handlers can no longer be registered after it.
 // [App.Ready] waits until every hub acknowledged the registration. When a registration failed,
-// Start returns every registration error, joined, and starts nothing. With [HubDisabled] it opens
+// Start returns every registration error, joined, and starts nothing. With HubEnabled(false) it opens
 // no connection.
 //
 // ctx is checked on entry and bounds the message store's schema preparation when the store
@@ -626,7 +626,7 @@ const readyPoll = 20 * time.Millisecond
 // waited for. When a hub that has not acknowledged the registration refuses it, Ready returns at
 // once a [*RegistrationRejectedError] with that refusal; so does a connection that could get no
 // access token ([JWT]). It returns ctx's error when ctx ends first, and an error when the app
-// shuts down first. An app that is not started yet is waited for; one with [HubDisabled] has no
+// shuts down first. An app that is not started yet is waited for; one with HubEnabled(false) has no
 // hub and is never ready (Ready returns when ctx ends or the app shuts down).
 func (a *App) Ready(ctx context.Context) error {
 	ticker := time.NewTicker(readyPoll)
@@ -924,7 +924,14 @@ func (a *App) emptyRegisterMsg() *hubpb.Register {
 // pausedByLocal is who a pause made from the service's own code is kept as (PausedBy).
 const pausedByLocal = "local"
 
-// PauseProcessor pauses the event processor named processor on every instance of the service:
+// ProcessorControl pauses and resumes the service's event processors from code. Get it with
+// [App.ProcessorControl].
+type ProcessorControl struct{ app *App }
+
+// ProcessorControl is the app's processor control.
+func (a *App) ProcessorControl() ProcessorControl { return ProcessorControl{app: a} }
+
+// Pause pauses the event processor named processor on every instance of the service:
 // the pause is kept in the message store (by "local"), this instance stops consuming at once
 // without leaving the processor's subscription, and the others follow at their next control poll.
 // The status reports the processor paused. The records it would have read wait; the reset lock is
@@ -932,18 +939,18 @@ const pausedByLocal = "local"
 // instance does not run it (or has not started), and with the store's error when the message store
 // cannot keep the pause; the store write is bounded (5 s).
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Processor control).
-func (a *App) PauseProcessor(ctx context.Context, processor string) error {
-	return a.pauseLocally(ctx, processor, true)
+func (p ProcessorControl) Pause(ctx context.Context, processor string) error {
+	return p.app.pauseLocally(ctx, processor, true)
 }
 
-// ResumeProcessor resumes the event processor named processor on every instance of the service:
+// Resume resumes the event processor named processor on every instance of the service:
 // it consumes again from where the pause stopped it, and its status reports it running. It fails
-// as [App.PauseProcessor] does.
-func (a *App) ResumeProcessor(ctx context.Context, processor string) error {
-	return a.pauseLocally(ctx, processor, false)
+// as [ProcessorControl.Pause] does.
+func (p ProcessorControl) Resume(ctx context.Context, processor string) error {
+	return p.app.pauseLocally(ctx, processor, false)
 }
 
-// pauseLocally is PauseProcessor and ResumeProcessor.
+// pauseLocally is ProcessorControl.Pause and ProcessorControl.Resume.
 func (a *App) pauseLocally(ctx context.Context, name string, paused bool) error {
 	if err := ctx.Err(); err != nil {
 		return err

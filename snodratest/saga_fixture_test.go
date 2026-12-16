@@ -86,20 +86,20 @@ func orderSaga(d *snodra.SagaDefinition[orderState]) {
 		func(ctx context.Context, saga *snodra.SagaContext, state *orderState, e orderPlaced) error {
 			state.OrderID, state.Cents = e.OrderID, e.Cents
 			if info, ok := snodra.MessageFrom(ctx); ok && info.Headers["payment-ref"] != "" {
-				saga.Associate("paymentRef", info.Headers["payment-ref"])
+				saga.AssociateWith("paymentRef", info.Headers["payment-ref"])
 			}
-			if _, err := saga.Schedule(payWithin, "payment-timeout", nil); err != nil {
+			if _, err := saga.Deadlines().Schedule(payWithin, "payment-timeout", nil); err != nil {
 				return err
 			}
-			if _, err := saga.Schedule(reminderEvery, "payment-reminder", nil); err != nil {
+			if _, err := saga.Deadlines().Schedule(reminderEvery, "payment-reminder", nil); err != nil {
 				return err
 			}
 			return saga.Send(requestPayment(e), e.OrderID)
 		}))
 	d.On(snodra.HandledOn(snodra.Associate("paymentRef", func(e paymentReceived) string { return e.PaymentRef }),
 		func(_ context.Context, saga *snodra.SagaContext, state *orderState, _ paymentReceived) error {
-			saga.CancelDeadlines("payment-timeout")
-			saga.CancelDeadlines("payment-reminder")
+			saga.Deadlines().CancelAll("payment-timeout")
+			saga.Deadlines().CancelAll("payment-reminder")
 			return saga.Send(shipOrder{OrderID: state.OrderID}, state.OrderID)
 		}))
 	d.On(snodra.HandledOn(snodra.Associate("orderId", func(e orderShipped) string { return e.OrderID }),
@@ -109,7 +109,7 @@ func orderSaga(d *snodra.SagaDefinition[orderState]) {
 	d.OnDeadline(snodra.Deadline("payment-reminder",
 		func(_ context.Context, saga *snodra.SagaContext, state *orderState, _ struct{}) error {
 			state.Reminders++
-			if _, err := saga.Schedule(reminderEvery, "payment-reminder", nil); err != nil {
+			if _, err := saga.Deadlines().Schedule(reminderEvery, "payment-reminder", nil); err != nil {
 				return err
 			}
 			return saga.Publish(paymentReminder{OrderID: state.OrderID, N: state.Reminders}, state.OrderID)
@@ -327,7 +327,7 @@ func TestAFailingHandlerFailsTheTestWithItsError(t *testing.T) {
 		snodratest.NewSagaFixture(tb, "orders", func(d *snodra.SagaDefinition[orderState]) {
 			d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e orderPlaced) string { return e.OrderID }),
 				func(_ context.Context, saga *snodra.SagaContext, _ *orderState, _ orderPlaced) error {
-					_, err := saga.Schedule(time.Minute, "late", nil)
+					_, err := saga.Deadlines().Schedule(time.Minute, "late", nil)
 					return err
 				}))
 			d.OnDeadline(snodra.Deadline("late", func(context.Context, *snodra.SagaContext, *orderState, struct{}) error {
@@ -457,12 +457,12 @@ func TestADeadlineThatKeepsReschedulingItselfFailsTheStep(t *testing.T) {
 		snodratest.NewSagaFixture(tb, "ticker", func(d *snodra.SagaDefinition[tickState]) {
 			d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e orderPlaced) string { return e.OrderID }),
 				func(_ context.Context, saga *snodra.SagaContext, _ *tickState, _ orderPlaced) error {
-					_, err := saga.Schedule(time.Second, "tick", nil)
+					_, err := saga.Deadlines().Schedule(time.Second, "tick", nil)
 					return err
 				}))
 			d.OnDeadline(snodra.Deadline("tick", func(_ context.Context, saga *snodra.SagaContext, state *tickState, _ struct{}) error {
 				state.Ticks++
-				_, err := saga.Schedule(0, "tick", nil) // due again at once
+				_, err := saga.Deadlines().Schedule(0, "tick", nil) // due again at once
 				return err
 			}))
 		}).GivenEvents(orderPlaced{OrderID: "o-1"}).WhenTimeElapses(time.Minute)
@@ -486,7 +486,7 @@ func TestDeadlinesDueAtTheSameInstantFireInSchedulingOrder(t *testing.T) {
 		d.StartOn(snodra.StartedOn(snodra.Associate("orderId", func(e orderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *snodra.SagaContext, _ *tickState, _ orderPlaced) error {
 				for _, name := range []string{"zulu", "alpha", "mike"} {
-					if _, err := saga.Schedule(time.Minute, name, nil); err != nil {
+					if _, err := saga.Deadlines().Schedule(time.Minute, name, nil); err != nil {
 						return err
 					}
 				}

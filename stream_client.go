@@ -20,19 +20,19 @@ import (
 // ignore it.
 func InitialCredit(n uint32) SendOption { return func(c *sendConfig) { c.initialCredit = n } }
 
-// Stream streams the result of the streaming query q from one instance of its owner ([HandleStream]
+// Stream streams the result of the streaming query q from one instance of its owner ([StreamingQueryHandler]
 // on the other side): ranging over the returned sequence sends one Request in mode STREAMING to
 // one hub, unkeyed, and yields the handler's items, decoded as T, in the handler's order, until
 // the hub's end. Nothing is sent until the range starts; each range sends the query anew.
 //
-//	for line, err := range snodra.Stream[OrderLine](ctx, app, ListOrders{}) {
+//	for line, err := range snodra.Stream[OrderLine](ctx, app.Queries(), ListOrders{}) {
 //		if err != nil {
 //			return err // the last thing the sequence yields
 //		}
 //		...
 //	}
 //
-// An error is the last thing the sequence yields: one of the errors of [Query] before the first
+// An error is the last thing the sequence yields: one of the errors of [Send] before the first
 // item; after it, the hub's end with an error (an [*Error] by its code: the handler's error, the
 // hub's idle timeout, HANDLER_DISCONNECTED, ...), [ErrOutcomeUnknown] when the hub stream was
 // lost, [ErrLostParts] when the hub dropped items (a gap in the parts' numbers, or an end that
@@ -40,14 +40,15 @@ func InitialCredit(n uint32) SendOption { return func(c *sendConfig) { c.initial
 // does not decode. Breaking out of the loop, an item that does not decode, lost parts and the
 // local guard cancel the stream at the hub, which tells the handler.
 //
-// The options are those of [Query]: [Timeout] (or [DefaultTimeout], or ctx's deadline) is the idle
+// The options are those of [Send]: [Timeout] (or [RequestTimeout], or ctx's deadline) is the idle
 // timeout, the longest the hub waits for the next item, sent as Request.timeout_ms; the local
 // guard waits the hub's bound plus 1 s between items and twice the bound plus 1 s for the first;
 // [InitialCredit] is the credit window; [MaxResults] ends the stream after that many items; the
 // retry policy applies until the first item (a retry is a new stream with a fresh id), never
 // after it. [RoutingKey] is ignored: a stream goes to one hub, unkeyed.
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Streaming).
-func Stream[T any](ctx context.Context, app *App, q Message, opts ...SendOption) iter.Seq2[T, error] {
+func Stream[T any](ctx context.Context, bus QueryBus, q Message, opts ...SendOption) iter.Seq2[T, error] {
+	app := bus.app
 	return func(yield func(T, error) bool) {
 		var zero T
 		out, err := prepare(ctx, app, hubpb.RequestKind_QUERY, hubpb.RequestMode_STREAMING, q, reflect.TypeFor[T](), opts)

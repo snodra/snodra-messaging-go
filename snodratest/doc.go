@@ -16,7 +16,7 @@
 // events to it and reads back what it published, its dead letters and its processed markers.
 //
 // [NewHub] starts an in-process hub on a loopback port that routes commands and queries between
-// the apps connected to it (snodra.Hubs(hub.Address())), so a test runs services against each
+// the apps connected to it (snodra.HubAddress(hub.Address())), so a test runs services against each
 // other without a container; [Hub.Control] sends a processor control request to one of them.
 //
 // An add-on's own test hands each conformance kit what it needs; the kit runs its checks as

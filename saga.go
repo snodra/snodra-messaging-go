@@ -50,9 +50,9 @@ func (c *SagaContext) SagaID() string { return c.id }
 // CorrelationID is the correlation id of the message whose handling recorded the effects.
 func (c *SagaContext) CorrelationID() string { return c.correlationID }
 
-// Associate adds key = value to the instance's associations. The same pair twice is recorded
+// AssociateWith adds key = value to the instance's associations. The same pair twice is recorded
 // once.
-func (c *SagaContext) Associate(key, value string) {
+func (c *SagaContext) AssociateWith(key, value string) {
 	for _, association := range c.associations {
 		if association.Key == key && association.Value == value {
 			return
@@ -61,8 +61,8 @@ func (c *SagaContext) Associate(key, value string) {
 	c.associations = append(c.associations, SagaAssociation{Key: key, Value: value})
 }
 
-// RemoveAssociation removes key = value from the instance's associations.
-func (c *SagaContext) RemoveAssociation(key, value string) {
+// RemoveAssociationWith removes key = value from the instance's associations.
+func (c *SagaContext) RemoveAssociationWith(key, value string) {
 	for i, association := range c.associations {
 		if association.Key == key && association.Value == value {
 			c.associations = append(c.associations[:i], c.associations[i+1:]...)
@@ -184,14 +184,23 @@ func (c *SagaContext) commandVersions(command Message, typ string, reply *reflec
 	return requestVersions{payload: payload, response: response}, nil
 }
 
+// SagaDeadlines schedules and cancels the deadlines of the saga instance a handler works on. Get
+// it with [SagaContext.Deadlines]; what it records commits with the handler's other effects.
+type SagaDeadlines struct{ c *SagaContext }
+
+// Deadlines is the instance's deadlines.
+func (c *SagaContext) Deadlines() SagaDeadlines { return SagaDeadlines{c: c} }
+
 // Schedule records a deadline named name to fire after d, with payload (nil for none). It
-// returns the deadline id, which [SagaContext.CancelDeadline] cancels.
-func (c *SagaContext) Schedule(after time.Duration, name string, payload any) (string, error) {
-	return c.ScheduleAt(c.now.Add(after), name, payload)
+// returns the deadline id, which [SagaDeadlines.Cancel] cancels.
+func (d SagaDeadlines) Schedule(after time.Duration, name string, payload any) (string, error) {
+	return d.ScheduleAt(d.c.now.Add(after), name, payload)
 }
 
-// ScheduleAt records a deadline named name to fire at at.
-func (c *SagaContext) ScheduleAt(at time.Time, name string, payload any) (string, error) {
+// ScheduleAt records a deadline named name to fire at at. Go has no overloading: this is
+// Schedule at an instant.
+func (d SagaDeadlines) ScheduleAt(at time.Time, name string, payload any) (string, error) {
+	c := d.c
 	id := uuid.New()
 	var encoded *string
 	var payloadType *string
@@ -212,15 +221,15 @@ func (c *SagaContext) ScheduleAt(at time.Time, name string, payload any) (string
 	return id, nil
 }
 
-// CancelDeadline cancels the deadline id. It has no effect when the deadline already fired or was
+// Cancel cancels the deadline id. It has no effect when the deadline already fired or was
 // cancelled.
-func (c *SagaContext) CancelDeadline(id string) {
-	c.deadlineOps = append(c.deadlineOps, sagaDeadlineOp{cancelID: id})
+func (d SagaDeadlines) Cancel(id string) {
+	d.c.deadlineOps = append(d.c.deadlineOps, sagaDeadlineOp{cancelID: id})
 }
 
-// CancelDeadlines cancels every scheduled deadline of the instance named name.
-func (c *SagaContext) CancelDeadlines(name string) {
-	c.deadlineOps = append(c.deadlineOps, sagaDeadlineOp{cancelName: name})
+// CancelAll cancels every scheduled deadline of the instance named name.
+func (d SagaDeadlines) CancelAll(name string) {
+	d.c.deadlineOps = append(d.c.deadlineOps, sagaDeadlineOp{cancelName: name})
 }
 
 type sagaDeadlineOp struct {
@@ -429,7 +438,7 @@ func (d *SagaDefinition[S]) OnCommandFailed(handler SagaCommandFailedHandler[S])
 // definition error names the saga and the handler; it is returned here and kept for [App.Start]
 // like every other registration error. A name may be registered once.
 //
-// A handler records what it sends through its [SagaContext]; the package-level [Send], [Query]
+// A handler records what it sends through its [SagaContext]; the package-level [Send]
 // and [Publish] are refused with an error while a saga handler runs.
 func HandleSaga[S any](app *App, name string, define func(*SagaDefinition[S])) error {
 	if app == nil {

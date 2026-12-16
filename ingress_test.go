@@ -75,11 +75,11 @@ func (h *whHandlers) jobs() []string {
 func ingressApp(t *testing.T, opts ...Option) (*App, *MemoryMessageStore, *whHandlers) {
 	t.Helper()
 	store := NewMemoryMessageStore()
-	all := append([]Option{Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	all := append([]Option{HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), OutboxEnabled(false)}, opts...)
 	app := newApp(t, all...)
 	handlers := &whHandlers{}
-	if err := HandleEvent(app, handlers.on); err != nil {
+	if err := EventHandler(app, handlers.on); err != nil {
 		t.Fatal(err)
 	}
 	if err := HandleSaga[whSagaState](app, "wh.Job", func(d *SagaDefinition[whSagaState]) {
@@ -273,13 +273,13 @@ func TestAReservedOrBlankSourceIsRefused(t *testing.T) {
 func TestAnotherVersionOfTheTypeIsSkipped(t *testing.T) {
 	logs := &logRecorder{}
 	store := NewMemoryMessageStore()
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), OutboxEnabled(false), Logger(slog.New(logs)))
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC).UnixNano())
 	app.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	var seen atomic.Int64
-	if err := HandleEvent(app, func(context.Context, whShipped) error { seen.Add(1); return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, whShipped) error { seen.Add(1); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	start(t, app)
@@ -351,11 +351,11 @@ func TestAcceptExternalNeedsAStartedApp(t *testing.T) {
 func TestTheCallerCannotNameTheActingUser(t *testing.T) {
 	app, store, handlers := ingressApp(t)
 	var seenUser atomic.Value
-	if err := HandleEvent(app, func(ctx context.Context, e whHook) error {
+	if err := EventHandler(app, func(ctx context.Context, e whHook) error {
 		info, _ := MessageFrom(ctx)
 		seenUser.Store(info.Headers[HeaderUserID])
-		return Publish(ctx, app, OrderShipped{OrderID: e.JobID})
-	}, InProcessor("audit")); err != nil {
+		return Publish(ctx, app.Events(), OrderShipped{OrderID: e.JobID})
+	}, ProcessingGroup("audit")); err != nil {
 		t.Fatal(err)
 	}
 	start(t, app)

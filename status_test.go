@@ -48,13 +48,13 @@ func TestStatusCarriesOneProcessorPerStartedProcessor(t *testing.T) {
 	hub := fakehub.Start(t)
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app := newApp(t, Hubs(hub.Addr()), WithStore(store), WithEventStore(events),
+	app := newApp(t, HubAddress(hub.Addr()), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false),
 		StatusInterval(10*ms))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }, InProcessor("mail")); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -139,15 +139,15 @@ func TestStatusStatesCountersSegmentsAndDeadLetters(t *testing.T) {
 	settings.consumerTries = 1
 	app := eventsApp(t, WithStore(store), WithEventStore(blocking),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		if mailFail.Load() {
 			return errText("mail cannot take it")
 		}
 		return nil
-	}, InProcessor("mail")); err != nil {
+	}, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -250,7 +250,7 @@ func TestStatusBuildingNeverBlocks(t *testing.T) {
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
 	handling := make(chan struct{})
 	release := make(chan struct{})
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		close(handling)
 		<-release
 		return nil
@@ -288,7 +288,7 @@ func TestStatusReportsNoDeadLetterCountOutsideCollection(t *testing.T) {
 	settings.deadLetterMode = DeadLetterModeLog
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		return errText("never works")
 	}); err != nil {
 		t.Fatal(err)
@@ -366,7 +366,7 @@ func TestStatusSortsACopyOfTheSubscriptionsSegments(t *testing.T) {
 func TestAProcessorThatNeverStartedIsNotReported(t *testing.T) {
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	app.freezeTypes()

@@ -244,7 +244,7 @@ func TestAPartnerTopicIsReadFromItsOwnGroup(t *testing.T) {
 
 	records := make(chan snodra.ExternalRecord, 4)
 	handled := make(chan snodra.MessageInfo, 4)
-	app, err := snodra.New(snodra.Service(service), snodra.Hubs("127.0.0.1:1"),
+	app, err := snodra.New(snodra.ServiceName(service), snodra.HubAddress("127.0.0.1:1"),
 		snodra.Logger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		snodra.WithStore(snodra.NewMemoryMessageStore()), snodra.WithEventStore(snodra.NewMemoryEventStore()),
 		snodra.OutboxEnabled(false),
@@ -259,7 +259,7 @@ func TestAPartnerTopicIsReadFromItsOwnGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := snodra.HandleEvent(app, func(ctx context.Context, e partnerPrinted) error {
+	if err := snodra.EventHandler(app, func(ctx context.Context, e partnerPrinted) error {
 		info, _ := snodra.MessageFrom(ctx)
 		handled <- info
 		return nil

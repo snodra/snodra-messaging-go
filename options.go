@@ -35,7 +35,7 @@ type config struct {
 	// alwaysRouteThroughHub sends every request through a hub, also those of a type this instance
 	// handles itself ([AlwaysRouteThroughHub]).
 	alwaysRouteThroughHub bool
-	// withoutHubs: the app connects to no hub ([HubDisabled]).
+	// withoutHubs: the app connects to no hub (HubEnabled(false)).
 	withoutHubs bool
 
 	// The message store and the event store of the service, both optional: only events need
@@ -87,18 +87,18 @@ func defaultConfig() config {
 // earlier one, [FromEnv] included.
 type Option func(*config) error
 
-// Service is the logical service name the instance registers (Register.service_name), for
+// ServiceName is the logical service name the instance registers (Register.service_name), for
 // example "orders-service". Required (or SNODRA_SERVICE_NAME with [FromEnv]).
-func Service(name string) Option {
+func ServiceName(name string) Option {
 	return func(c *config) error {
 		c.service = strings.TrimSpace(name)
 		return nil
 	}
 }
 
-// Instance is the instance id (Register.instance_id), unique per process, for example a pod
+// InstanceID is the instance id (Register.instance_id), unique per process, for example a pod
 // name. The default is a fresh random UUID.
-func Instance(id string) Option {
+func InstanceID(id string) Option {
 	return func(c *config) error {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -109,7 +109,7 @@ func Instance(id string) Option {
 	}
 }
 
-// Hubs are the hubs to connect to: each "host:port" (a "static://", "http://" or "https://"
+// HubAddress is the hubs to connect to: each "host:port" (a "static://", "http://" or "https://"
 // prefix is accepted; an "https://" hub is reached over TLS with the system's roots even
 // without [TLS]), or one "dns:///name:port" whose every address is a hub, resolved again every
 // 30 s (an address that leaves the answer is drained and closed, a new one connected). The
@@ -118,7 +118,7 @@ func Instance(id string) Option {
 // parked until that hub has no other address. See
 // https://snodra.damoreira.com/docs/library-authors/protocol/ (Several hubs). Required (or
 // SNODRA_SERVER_ADDRESS with [FromEnv]).
-func Hubs(addresses ...string) Option {
+func HubAddress(addresses ...string) Option {
 	return func(c *config) error {
 		targets, err := parseTargets(addresses)
 		if err != nil {
@@ -152,12 +152,12 @@ func StatusInterval(d time.Duration) Option {
 	}
 }
 
-// MaxConcurrent is how many handlers the instance runs at once (the permits it offers the
+// MaxConcurrentHandlers is how many handlers the instance runs at once (the permits it offers the
 // hubs). The default is 256.
-func MaxConcurrent(n int) Option {
+func MaxConcurrentHandlers(n int) Option {
 	return func(c *config) error {
 		if n < 1 {
-			return fmt.Errorf("snodra: MaxConcurrent must be at least 1 (the hub refuses a Register without permits), got %d", n)
+			return fmt.Errorf("snodra: MaxConcurrentHandlers must be at least 1 (the hub refuses a Register without permits), got %d", n)
 		}
 		c.maxConcurrent = n
 		return nil
@@ -211,24 +211,24 @@ func Codec(c PayloadCodec) Option {
 	}
 }
 
-// DefaultTimeout is the timeout of every call ([Send], [Query], [Gather], [Stream], [Subscribe])
+// RequestTimeout is the timeout of every call ([Send], [ScatterGather], [Stream], [Subscribe])
 // that sets none with [Timeout] (sent as Request.timeout_ms; for a [Stream], the longest wait for
 // its next part). The default is none (0): the hub applies its per-type override or its default
 // request timeout, which is what the protocol asks for.
-func DefaultTimeout(d time.Duration) Option {
+func RequestTimeout(d time.Duration) Option {
 	return func(c *config) error {
 		if d < 0 {
-			return fmt.Errorf("snodra: DefaultTimeout must not be negative, got %v", d)
+			return fmt.Errorf("snodra: RequestTimeout must not be negative, got %v", d)
 		}
 		c.defaultTimeout = d
 		return nil
 	}
 }
 
-// DefaultRetry is the retry policy of every call ([Send], [Query], [Gather], [Stream],
-// [Subscribe]) that sets none with [Retry] or [NoRetry]. The default is no retry; [RetryNeverRan]
+// Retry is the retry policy of every call ([Send], [ScatterGather], [Stream],
+// [Subscribe]) that sets none with [SendRetry] or [NoRetry]. The default is no retry; [RetryNeverRan]
 // is the usual policy.
-func DefaultRetry(p RetryPolicy) Option {
+func Retry(p RetryPolicy) Option {
 	return func(c *config) error {
 		if err := p.validate(); err != nil {
 			return err
@@ -247,13 +247,13 @@ func Priorities(p map[string]int32) Option {
 	}
 }
 
-// AlwaysRouteThroughHub, when on, sends every [Send] and [Query] through a hub, also those of a
+// AlwaysRouteThroughHub, when on, sends every [Send] through a hub, also those of a
 // type this instance handles itself (SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB with [FromEnv]). Off,
 // the default, a command, or a query that is not [Shared], of a type registered here is answered
 // in-process: its handler runs on the caller's goroutine, without a hub, a permit or a handler
 // slot (see [Send]). Turn it on where every request must be seen by the hubs (routing-key
-// affinity across instances, a conformance or an interoperability test). [Gather], [Stream] and
-// [Subscribe] always go through a hub. [New] refuses it on together with [HubDisabled].
+// affinity across instances, a conformance or an interoperability test). [ScatterGather], [Stream] and
+// [Subscribe] always go through a hub. [New] refuses it on together with HubEnabled(false).
 func AlwaysRouteThroughHub(on bool) Option {
 	return func(c *config) error {
 		c.alwaysRouteThroughHub = on
@@ -261,11 +261,12 @@ func AlwaysRouteThroughHub(on bool) Option {
 	}
 }
 
-// HubDisabled runs the service without a hub (SNODRA_SERVER_ENABLED=false with [FromEnv]): it
-// needs no hub address, opens no stream and registers nowhere. A [Send] or a [Query] of a type it
+// HubEnabled says whether the service connects to hubs (SNODRA_SERVER_ENABLED with [FromEnv]); on
+// by default. Off, it runs the service without a hub: it
+// needs no hub address, opens no stream and registers nowhere. A [Send] of a type it
 // handles itself, a [Shared] query type too, is answered in-process; a command or point query of
 // any other type fails at once with NO_HANDLER ([*Error], "no handler for type <type>", never
-// retried: no hub will bring an owner), and [Gather], [Stream] and [Subscribe] fail at once as
+// retried: no hub will bring an owner), and [ScatterGather], [Stream] and [Subscribe] fail at once as
 // never sent ([ErrNeverSent], "the app connects to no hub"), never retried: no hub can take them.
 // Its event side
 // (relay, processors, sagas, external sources) runs on its stores as with a hub; a saga command
@@ -273,9 +274,9 @@ func AlwaysRouteThroughHub(on bool) Option {
 // cures. [App.Ready] never reports ready, as there is no hub to acknowledge the registration.
 // Hub settings (addresses, credentials, TLS) are not used, and [New] refuses it together with
 // [AlwaysRouteThroughHub] on.
-func HubDisabled() Option {
+func HubEnabled(on bool) Option {
 	return func(c *config) error {
-		c.withoutHubs = true
+		c.withoutHubs = !on
 		return nil
 	}
 }
@@ -392,23 +393,23 @@ func SagasEnabled(on bool) Option {
 	}
 }
 
-// SagaMaxAttempts is the attempts of one saga event, the first included, on a version conflict, a
+// SagasMaxAttempts is the attempts of one saga event, the first included, on a version conflict, a
 // start-key duplicate or a handler error, before the event is parked as a saga failure
 // (SNODRA_SAGAS_MAX_ATTEMPTS). A handler error is tried at most twice, a quick pause apart, within
 // this count. The default is 5; it must be at least 1.
-func SagaMaxAttempts(n int) Option {
+func SagasMaxAttempts(n int) Option {
 	return func(c *config) error {
 		if n < 1 {
-			return fmt.Errorf("snodra: SagaMaxAttempts must be at least 1, got %d", n)
+			return fmt.Errorf("snodra: SagasMaxAttempts must be at least 1, got %d", n)
 		}
 		c.events.sagaAttempts = n
 		return nil
 	}
 }
 
-// SagaRelayConfig is the saga dispatch relay's settings ([SagaRelay]); a zero field keeps its
+// SagasRelayConfig is the saga dispatch relay's settings ([SagasRelay]); a zero field keeps its
 // default.
-type SagaRelayConfig struct {
+type SagasRelayConfig struct {
 	// PollInterval is how often the relay looks for sagas with a due entry
 	// (SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS, default 500 ms).
 	PollInterval time.Duration
@@ -432,9 +433,9 @@ type SagaRelayConfig struct {
 	MaxAttempts int
 }
 
-// SagaRelay sets the saga dispatch relay: its poll, lease, backoff, send bound and attempts. A
+// SagasRelay sets the saga dispatch relay: its poll, lease, backoff, send bound and attempts. A
 // zero field keeps its default; a negative one is refused.
-func SagaRelay(r SagaRelayConfig) Option {
+func SagasRelay(r SagasRelayConfig) Option {
 	return func(c *config) error {
 		for _, d := range []struct {
 			name  string
@@ -444,11 +445,11 @@ func SagaRelay(r SagaRelayConfig) Option {
 			{"MaxBackoff", r.MaxBackoff}, {"SendTimeout", r.SendTimeout},
 		} {
 			if d.value < 0 {
-				return fmt.Errorf("snodra: SagaRelay: %s must not be negative, got %v", d.name, d.value)
+				return fmt.Errorf("snodra: SagasRelay: %s must not be negative, got %v", d.name, d.value)
 			}
 		}
 		if r.MaxAttempts < 0 {
-			return fmt.Errorf("snodra: SagaRelay: MaxAttempts must not be negative, got %d", r.MaxAttempts)
+			return fmt.Errorf("snodra: SagasRelay: MaxAttempts must not be negative, got %d", r.MaxAttempts)
 		}
 		set := func(target *time.Duration, value time.Duration) {
 			if value > 0 {
@@ -487,13 +488,13 @@ func Deadlines(pollInterval, lease time.Duration) Option {
 	}
 }
 
-// ExternalCallLease is how long an idempotent handler's call may stay IN_PROGRESS before its
+// ExternalCallsLease is how long an idempotent handler's call may stay IN_PROGRESS before its
 // outcome counts as unknown (a crash in the middle of the call); it also bounds the record's own
 // writes (SNODRA_EXTERNAL_CALLS_LEASE_MS). The default is 5 minutes; it must be positive.
-func ExternalCallLease(d time.Duration) Option {
+func ExternalCallsLease(d time.Duration) Option {
 	return func(c *config) error {
 		if d <= 0 {
-			return fmt.Errorf("snodra: ExternalCallLease must be positive, got %v", d)
+			return fmt.Errorf("snodra: ExternalCallsLease must be positive, got %v", d)
 		}
 		c.events.externalLease = d
 		return nil
@@ -568,7 +569,7 @@ func (c *config) validate() error {
 			"every request through a hub (AlwaysRouteThroughHub, SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true): turn one off")
 	}
 	if c.maxConcurrent > math.MaxUint32 {
-		return fmt.Errorf("snodra: MaxConcurrent %d is too large", c.maxConcurrent)
+		return fmt.Errorf("snodra: MaxConcurrentHandlers %d is too large", c.maxConcurrent)
 	}
 	if err := checkBackoff(c.timings.backoffMin, c.timings.backoffMax,
 		"ReconnectBackoff, SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS / SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS"); err != nil {

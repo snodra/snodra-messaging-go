@@ -97,7 +97,7 @@ func TestARecordThatExhaustsItsAttemptsIsParked(t *testing.T) {
 	var good atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		if event.OrderID == "bad-1" {
 			return errText("this event never works")
 		}
@@ -158,7 +158,7 @@ func TestAFailingKeyParksItsLaterRecordsSequenced(t *testing.T) {
 	var calls atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		calls.Add(1)
 		if strings.HasPrefix(event.OrderID, "p-") {
 			return errText("poison")
@@ -216,7 +216,7 @@ func TestInvalidRecordsAreParkedWithoutBlockingTheirKey(t *testing.T) {
 	var handled atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		handled.Add(1)
 		return nil
 	}); err != nil {
@@ -271,7 +271,7 @@ func TestDeadLettersListRetryAndDiscardThroughControl(t *testing.T) {
 	fail.Store(true)
 	var handled atomic.Int64
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			handled.Add(1)
 			if strings.HasPrefix(event.OrderID, "bad-2") {
 				return errText("still broken")
@@ -371,7 +371,7 @@ func TestInvalidAndForeignLettersAreNotRetried(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -406,7 +406,7 @@ func TestARetryDeletesItsLetterInTheRecordsTransaction(t *testing.T) {
 	store := &flakyCommitStore{MessageStore: inner}
 	events := NewMemoryEventStore()
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(events))
@@ -458,7 +458,7 @@ func TestRetryAllStopsAKeyAtItsFirstFailure(t *testing.T) {
 	var mu sync.Mutex
 	failing := map[string]bool{"a-1": true, "b-1": true}
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if failing[event.OrderID] {
@@ -529,7 +529,7 @@ func TestAParkedRecordRedeliveredAfterACrashIsAcknowledged(t *testing.T) {
 	var mu sync.Mutex
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		mu.Lock()
 		seen = append(seen, event.OrderID)
 		mu.Unlock()
@@ -576,7 +576,7 @@ func TestAParkingFailureLeavesTheRecordUnacknowledged(t *testing.T) {
 	var calls atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return errText("never works")
 	}); err != nil {
@@ -615,7 +615,7 @@ func TestASequencedLetterWaitsBehindItsHead(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 			if fail.Load() && strings.HasPrefix(event.OrderID, "p-") {
 				return errText("poison")
 			}
@@ -661,7 +661,7 @@ func TestARetriedLetterWithItsMarkerIsDuplicate(t *testing.T) {
 	events := NewMemoryEventStore()
 	var calls atomic.Int64
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			calls.Add(1)
 			return nil
 		}); err != nil {
@@ -698,7 +698,7 @@ func TestDeadLetterActionsOutsideCollectionAreInvalid(t *testing.T) {
 	settings := consumerSettings()
 	settings.deadLetterMode = DeadLetterModeLog
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, withEventSettings(settings))
@@ -772,7 +772,7 @@ func TestAFailingSequenceCheckDoesNotHandleTheFollower(t *testing.T) {
 			var poison, follower atomic.Int64
 			app := eventsApp(t, WithStore(store), WithEventStore(observer),
 				withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-			if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+			if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 				if event.OrderID == "p-1" {
 					poison.Add(1)
 					return errText("poison")
@@ -847,7 +847,7 @@ func TestAnInvalidLettersKeyIsNotASequencingKey(t *testing.T) {
 	var handled atomic.Int64
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		handled.Add(1)
 		return nil
 	}); err != nil {
@@ -939,7 +939,7 @@ func TestAStoreWithoutThePortsStartsUnpausedAndRefusesControl(t *testing.T) {
 	events := NewMemoryEventStore()
 	var handled atomic.Int64
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			handled.Add(1)
 			return nil
 		}); err != nil {
@@ -985,7 +985,7 @@ func TestARecordThatCannotBeParkedIsSkipped(t *testing.T) {
 	app := eventsApp(t, WithStore(store), WithEventStore(observer),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false),
 		Logger(slog.New(recorder)))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return errText("never works")
 	}); err != nil {
@@ -1022,7 +1022,7 @@ func TestADeadLetterSummaryKeepsItsLongID(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, s := l3Serving(t, hub, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}, WithStore(store))
@@ -1046,16 +1046,16 @@ func TestADeadLetterSummaryKeepsItsLongID(t *testing.T) {
 func TestTheEventStoreDeadLetterModeNeedsTheCapability(t *testing.T) {
 	settings := defaultEventSettings()
 	settings.deadLetterMode = DeadLetterModeEventStore
-	_, err := New(Service("orders-service"), Hubs("127.0.0.1:1"), withEventSettings(settings))
+	_, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"), withEventSettings(settings))
 	if err == nil || !strings.Contains(err.Error(), "native-dead-letter") {
 		t.Fatalf("the event-store mode without an event store: %v", err)
 	}
-	_, err = New(Service("orders-service"), Hubs("127.0.0.1:1"),
+	_, err = New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"),
 		WithEventStore(NewMemoryEventStore()), withEventSettings(settings))
 	if err == nil || !strings.Contains(err.Error(), "native-dead-letter") {
 		t.Fatalf("the event-store mode without the capability: %v", err)
 	}
-	app, err := New(Service("orders-service"), Hubs("127.0.0.1:1"),
+	app, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"),
 		WithEventStore(&nativeDeadLetterEvents{MemoryEventStore: NewMemoryEventStore()}),
 		withEventSettings(settings))
 	if err != nil {
@@ -1068,13 +1068,13 @@ func TestTheEventStoreDeadLetterModeNeedsTheCapability(t *testing.T) {
 func TestDeadLetterModeOption(t *testing.T) {
 	events := &nativeDeadLetterEvents{MemoryEventStore: NewMemoryEventStore()}
 	for _, mode := range []string{DeadLetterModeCollection, DeadLetterModeEventStore, DeadLetterModeLog} {
-		app, err := New(Service("orders-service"), Hubs("127.0.0.1:1"), WithEventStore(events), DeadLetterMode(mode))
+		app, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"), WithEventStore(events), DeadLetterMode(mode))
 		if err != nil {
 			t.Fatalf("DeadLetterMode(%q): %v", mode, err)
 		}
 		is(t, app.cfg.events.deadLetterMode, mode)
 	}
-	if _, err := New(Service("orders-service"), Hubs("127.0.0.1:1"), DeadLetterMode("topic")); err == nil {
+	if _, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"), DeadLetterMode("topic")); err == nil {
 		t.Fatal("DeadLetterMode accepted an unknown mode")
 	}
 }
@@ -1118,7 +1118,7 @@ func TestTheEventStoreDeadLetterModePublishesAFailedRecord(t *testing.T) {
 	settings.consumerTries = 1
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		return errors.New("never works")
 	}); err != nil {
 		t.Fatal(err)
@@ -1177,7 +1177,7 @@ func TestTheEventStoreDeadLetterModeSendsAMalformedRecord(t *testing.T) {
 	settings.deadLetterMode = DeadLetterModeEventStore
 	app := eventsApp(t, WithStore(store), WithEventStore(events),
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -1228,7 +1228,7 @@ func TestTheLogDeadLetterModeLogsAndSkips(t *testing.T) {
 		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false),
 		Logger(slog.New(recorder)))
 	var good atomic.Int64
-	if err := HandleEvent(app, func(_ context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(_ context.Context, event OrderPlaced) error {
 		if event.OrderID == "bad-1" {
 			return errors.New("never works")
 		}

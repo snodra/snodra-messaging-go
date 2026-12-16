@@ -58,7 +58,7 @@ func writeFile(t testing.TB, path, content string) {
 
 func TestTheTokenIsOnEveryStream(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)
-	startApp(t, Hubs(a.Addr(), b.Addr()), Token(testToken))
+	startApp(t, HubAddress(a.Addr(), b.Addr()), Token(testToken))
 	sa, sb := a.Next(t), b.Next(t)
 	is(t, sa.RecvRegister(t).GetCredentials().GetToken(), testToken)
 	is(t, sb.RecvRegister(t).GetCredentials().GetToken(), testToken)
@@ -70,7 +70,7 @@ func TestTokenIsNeverLogged(t *testing.T) {
 	var buf lockedBuffer
 	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), Token(testToken), Logger(log))
+	app := startApp(t, HubAddress(hub.Addr()), Token(testToken), Logger(log))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetToken(), testToken)
 	s.Close(codes.Unauthenticated, "token not accepted")
@@ -81,8 +81,8 @@ func TestTokenIsNeverLogged(t *testing.T) {
 	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
 	rej, _ := app.Rejection()
 
-	_, errBoth := New(Service("orders-service"), Hubs(hub.Addr()), Token(testToken), JWT(staticSource{}))
-	_, errFile := New(Service("orders-service"), Hubs(hub.Addr()), TokenFile(filepath.Join(t.TempDir(), "absent")))
+	_, errBoth := New(ServiceName("orders-service"), HubAddress(hub.Addr()), Token(testToken), JWT(staticSource{}))
+	_, errFile := New(ServiceName("orders-service"), HubAddress(hub.Addr()), TokenFile(filepath.Join(t.TempDir(), "absent")))
 	for what, text := range map[string]string{
 		"the log":            buf.String(),
 		"the config":         fmt.Sprintf("%+v", app.cfg),
@@ -105,7 +105,7 @@ func TestTokenFileIsReadBeforeEveryConnect(t *testing.T) {
 	writeFile(t, path, "t-1\n")
 	rec := &logRecorder{}
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), TokenFile(path), Logger(slog.New(rec)))
+	startApp(t, HubAddress(hub.Addr()), TokenFile(path), Logger(slog.New(rec)))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetToken(), "t-1")
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -129,11 +129,11 @@ func TestAnEmptyOrMissingTokenFileIsRefusedAtStart(t *testing.T) {
 	dir := t.TempDir()
 	empty := filepath.Join(dir, "empty")
 	writeFile(t, empty, " \n")
-	_, err := New(Service("orders-service"), Hubs("hub:7000"), TokenFile(empty))
+	_, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), TokenFile(empty))
 	if err == nil || !strings.Contains(err.Error(), "is empty") || !strings.Contains(err.Error(), empty) {
 		t.Fatalf("an empty token file: %v", err)
 	}
-	_, err = New(Service("orders-service"), Hubs("hub:7000"), TokenFile(filepath.Join(dir, "absent")))
+	_, err = New(ServiceName("orders-service"), HubAddress("hub:7000"), TokenFile(filepath.Join(dir, "absent")))
 	if err == nil || !strings.Contains(err.Error(), "cannot be read") {
 		t.Fatalf("a missing token file: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestARotatedTokenFileReachesTheLiveStream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	writeFile(t, path, "t-1")
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), TokenFile(path))
+	startApp(t, HubAddress(hub.Addr()), TokenFile(path))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetToken(), "t-1")
 	s.Ack(t, ackEvery("hub-1", 50*ms))
@@ -233,7 +233,7 @@ func (e *tokenEndpoint) source() TokenSource {
 func TestTheJWTRegistersAndEachRenewalIsSentOnce(t *testing.T) {
 	e := newTokenEndpoint(t, 2)
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), JWT(e.source()))
+	startApp(t, HubAddress(hub.Addr()), JWT(e.source()))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetJwt(), "jwt-1")
 	s.Ack(t, ackEvery("hub-1", 200*ms))
@@ -263,7 +263,7 @@ func TestTheJWTRegistersAndEachRenewalIsSentOnce(t *testing.T) {
 func TestAnUnauthenticatedCloseRegistersWithANewlyFetchedToken(t *testing.T) {
 	e := newTokenEndpoint(t, 3600)
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), JWT(e.source()))
+	startApp(t, HubAddress(hub.Addr()), JWT(e.source()))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetJwt(), "jwt-1")
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -275,7 +275,7 @@ func TestAnUnauthenticatedCloseRegistersWithANewlyFetchedToken(t *testing.T) {
 func TestAPermissionDeniedCloseFetchesNothing(t *testing.T) {
 	e := newTokenEndpoint(t, 3600)
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), JWT(e.source()))
+	startApp(t, HubAddress(hub.Addr()), JWT(e.source()))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetJwt(), "jwt-1")
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -288,7 +288,7 @@ func TestATokenEndpointFailureIsExposedAndRetried(t *testing.T) { // SG-7
 	e := newTokenEndpoint(t, 3600)
 	e.status.Store(http.StatusInternalServerError)
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), JWT(e.source()), ReconnectBackoff(50*ms, 2*s))
+	app := startApp(t, HubAddress(hub.Addr()), JWT(e.source()), ReconnectBackoff(50*ms, 2*s))
 	hub.NoStreamWithin(t, 300*ms)
 	rej, ok := app.Rejection()
 	if !ok || !strings.Contains(rej.Message, "access token") || !strings.Contains(rej.Message, "HTTP 500") {
@@ -317,7 +317,7 @@ func TestOneCredentialKind(t *testing.T) {
 		{"token and certificate", []Option{Token("x"), ClientCertificate("c.pem", "k.pem")}, "Token", "ClientCertificate"},
 		{"JWT and certificate", []Option{JWT(staticSource{}), ClientCertificate("c.pem", "k.pem")}, "JWT", "ClientCertificate"},
 	} {
-		_, err := New(append([]Option{Service("orders-service"), Hubs("hub:7000")}, c.opts...)...)
+		_, err := New(append([]Option{ServiceName("orders-service"), HubAddress("hub:7000")}, c.opts...)...)
 		if err == nil || !strings.Contains(err.Error(), c.name) || !strings.Contains(err.Error(), c.also) {
 			t.Fatalf("%s: %v", c.what, err)
 		}
@@ -339,7 +339,7 @@ func TestClientCredentialsAreChecked(t *testing.T) {
 		{"an empty secret file", ClientCredentials{TokenURL: "http://idp/token", ClientSecretFile: emptySecret}, "is empty"},
 		{"a missing CA", ClientCredentials{TokenURL: "https://idp/token", ClientSecret: "x", CAFile: filepath.Join(dir, "absent")}, "cannot be read"},
 	} {
-		_, err := New(Service("orders-service"), Hubs("hub:7000"), JWT(NewClientCredentials(c.cc)))
+		_, err := New(ServiceName("orders-service"), HubAddress("hub:7000"), JWT(NewClientCredentials(c.cc)))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%s: %v", c.what, err)
 		}
@@ -355,7 +355,7 @@ func TestTheClientIDDefaultsToTheServiceName(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	hub := fakehub.Start(t)
-	startApp(t, Hubs(hub.Addr()), JWT(NewClientCredentials(ClientCredentials{TokenURL: srv.URL, ClientSecret: "x"})))
+	startApp(t, HubAddress(hub.Addr()), JWT(NewClientCredentials(ClientCredentials{TokenURL: srv.URL, ClientSecret: "x"})))
 	is(t, hub.Next(t).RecvRegister(t).GetCredentials().GetJwt(), "jwt-1")
 	is(t, got.Load(), any("orders-service"))
 }
@@ -432,7 +432,7 @@ func TestNothingPrintsASecret(t *testing.T) {
 	t.Cleanup(p.close)
 	tok, err := p.token(context.Background())
 	is(t, err, nil)
-	app := newApp(t, Hubs("hub:7000"), Token(secretValue))
+	app := newApp(t, HubAddress("hub:7000"), Token(secretValue))
 	conn := newHubConn(app, "hub:7000")
 	conn.token, conn.presentedJWT, conn.jwt = newSecret(secretValue), newSecret(secretValue), tok
 	id := &clientIdentity{cert: func() tls.Certificate { return tls.Certificate{} }, service: "orders-service"}
@@ -491,7 +491,7 @@ func TestATokenSourceThatNeverAnswersIsATokenFailure(t *testing.T) { // SG-7
 	tm := scaled()
 	tm.tokenFetchWait = 200 * ms
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), JWT(src), withTimings(tm))
+	app := startApp(t, HubAddress(hub.Addr()), JWT(src), withTimings(tm))
 	hub.NoStreamWithin(t, 400*ms)
 	rej, ok := app.Rejection()
 	if !ok || !strings.Contains(rej.Message, "access token") || !strings.Contains(rej.Message, "did not answer") {
@@ -505,7 +505,7 @@ func TestATokenSourceThatNeverAnswersIsATokenFailure(t *testing.T) { // SG-7
 func TestTheRenewalEndsAtShutdownWhenTheSourceHangs(t *testing.T) {
 	src := newBlockingSource(t, 1, 2*time.Second) // renewed after 1 s, then the source hangs
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), JWT(src))
+	app := startApp(t, HubAddress(hub.Addr()), JWT(src))
 	s := hub.Next(t)
 	is(t, s.RecvRegister(t).GetCredentials().GetJwt(), "jwt-1")
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -532,7 +532,7 @@ func (panicSource) Token(context.Context) (AccessToken, error) { panic("source d
 func TestAPanickingTokenSourceIsLoggedWithItsStack(t *testing.T) {
 	rec := &logRecorder{}
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()), JWT(panicSource{}), Logger(slog.New(rec)))
+	app := startApp(t, HubAddress(hub.Addr()), JWT(panicSource{}), Logger(slog.New(rec)))
 	hub.NoStreamWithin(t, 200*ms)
 	if rec.count(slog.LevelError, "the token source panicked") == 0 {
 		t.Fatal("the panic was not logged at error")

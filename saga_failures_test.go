@@ -331,8 +331,8 @@ func TestASagaFailureCallHonoursItsContext(t *testing.T) {
 func TestTwoInstancesRetryingOneFailureApplyItOnce(t *testing.T) {
 	store := NewMemoryMessageStore()
 	broken := &brokenOrders{ids: map[string]bool{}}
-	first, _, _ := sagaFailuresAppOn(t, store, broken, Instance("i-1"))
-	second, _, _ := sagaFailuresAppOn(t, store, broken, Instance("i-2"))
+	first, _, _ := sagaFailuresAppOn(t, store, broken, InstanceID("i-1"))
+	second, _, _ := sagaFailuresAppOn(t, store, broken, InstanceID("i-2"))
 	broken.set("o-1", true)
 	sagaOrderEvent(t, first, "e-1", "o-1")
 	broken.set("o-1", false)

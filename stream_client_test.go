@@ -41,7 +41,7 @@ func streamEnd(id string, parts uint32, e *hubpb.Error) *hubpb.ServerMessage {
 func TestStreamSendsTheCreditAndRefills(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{Count: 12}, InitialCredit(4), RoutingKey("ignored")))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{Count: 12}, InitialCredit(4), RoutingKey("ignored")))
 	})
 	r := s.RecvRequest(t)
 	is(t, r.GetMode(), hubpb.RequestMode_STREAMING)
@@ -77,7 +77,7 @@ func TestStreamSendsTheCreditAndRefills(t *testing.T) {
 
 	// Without InitialCredit: 64, refilled by 32.
 	read = async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}, Timeout(1500*ms), MaxResults(3)))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}, Timeout(1500*ms), MaxResults(3)))
 	})
 	r = s.RecvRequest(t)
 	is(t, r.GetInitialCredit(), uint32(64))
@@ -91,12 +91,12 @@ func TestStreamSendsTheCreditAndRefills(t *testing.T) {
 
 func TestBreakingTheLoopCancelsAndLeaksNothing(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	_ = Stream[OrderLine](context.Background(), app, ListOrders{}) // never ranged: nothing is sent
+	_ = Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}) // never ranged: nothing is sent
 	s.Nothing(t, 200*ms, "request")
 	before := runtime.NumGoroutine()
 	read := async(func() ([]OrderLine, error) {
 		var got []OrderLine
-		for v, err := range Stream[OrderLine](context.Background(), app, ListOrders{Count: 5}) {
+		for v, err := range Stream[OrderLine](context.Background(), app.Queries(), ListOrders{Count: 5}) {
 			if err != nil {
 				return got, err
 			}
@@ -127,7 +127,7 @@ func TestBreakingTheLoopCancelsAndLeaksNothing(t *testing.T) {
 	if n := runtime.NumGoroutine(); n > before {
 		t.Fatalf("%d goroutines left, %d before the stream", n, before)
 	}
-	sent := async(func() (Empty, error) { return Query[Empty](context.Background(), app, GetOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](context.Background(), app.Queries(), GetOrder{}) })
 	q := s.RecvRequest(t) // the stream is alive
 	s.Send(t, replyTo(q.GetId(), `{}`))
 	is(t, await(t, sent).err, nil)
@@ -136,7 +136,7 @@ func TestBreakingTheLoopCancelsAndLeaksNothing(t *testing.T) {
 func TestAGapOrAShortEndIsLostParts(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r := s.RecvRequest(t)
 	s.Send(t, line(r.GetId(), 1))
@@ -151,7 +151,7 @@ func TestAGapOrAShortEndIsLostParts(t *testing.T) {
 	is(t, c.GetReason(), "stream orders.ListOrders lost 1 part(s)")
 
 	read = async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r = s.RecvRequest(t)
 	s.Send(t, line(r.GetId(), 1))
@@ -167,7 +167,7 @@ func TestAGapOrAShortEndIsLostParts(t *testing.T) {
 func TestTheEndsErrorReachesTheCaller(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r := s.RecvRequest(t)
 	s.Send(t, streamEnd(r.GetId(), 0, &hubpb.Error{RequestId: r.GetId(), Code: hubpb.ErrorCode_TIMEOUT, Message: "idle timeout"}))
@@ -180,7 +180,7 @@ func TestTheEndsErrorReachesTheCaller(t *testing.T) {
 	is(t, e.Message, "Timed out waiting for reply to 'orders.ListOrders'")
 
 	read = async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r = s.RecvRequest(t)
 	s.Send(t, line(r.GetId(), 1))
@@ -196,7 +196,7 @@ func TestTheEndsErrorReachesTheCaller(t *testing.T) {
 	is(t, string(e.Details), `{"tray":2}`)
 
 	read = async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r = s.RecvRequest(t)
 	s.Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
@@ -207,7 +207,7 @@ func TestTheEndsErrorReachesTheCaller(t *testing.T) {
 	is(t, e.Code, CodeNoHandler)
 
 	read = async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r = s.RecvRequest(t)
 	s.Send(t, partOf(r.GetId(), 1, "B", "b1", `{"n":"one"}`, nil)) // does not decode
@@ -221,7 +221,7 @@ func TestTheEndsErrorReachesTheCaller(t *testing.T) {
 func TestAStreamOnALostHubStreamFails(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r := s.RecvRequest(t)
 	s.Send(t, line(r.GetId(), 1))
@@ -239,7 +239,7 @@ func TestAStreamCancelledByItsContext(t *testing.T) {
 	defer cancel()
 	read := async(func() ([]OrderLine, error) {
 		var got []OrderLine
-		for v, err := range Stream[OrderLine](ctx, app, ListOrders{}) {
+		for v, err := range Stream[OrderLine](ctx, app.Queries(), ListOrders{}) {
 			if err != nil {
 				return got, err
 			}
@@ -268,7 +268,7 @@ func TestTheStreamsLocalGuard(t *testing.T) { // SG-3
 		DefaultTimeoutMs: 200, MaxTimeoutMs: 200})
 	// The first part: twice the hub's bound (200 ms) plus 1 s.
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r := s.RecvRequest(t)
 	o := await(t, read)
@@ -285,7 +285,7 @@ func TestTheStreamsLocalGuard(t *testing.T) { // SG-3
 
 	// Between parts: the bound plus 1 s.
 	read = async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}))
 	})
 	r = s.RecvRequest(t)
 	s.Send(t, line(r.GetId(), 1))
@@ -307,7 +307,7 @@ func TestAStreamIsRetriedUntilItsFirstPart(t *testing.T) {
 	p := RetryNeverRan
 	p.InitialBackoff = 10 * ms
 	read := async(func() ([]OrderLine, error) {
-		return collect(Stream[OrderLine](context.Background(), app, ListOrders{}, Retry(p), Timeout(2*time.Second)))
+		return collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}, SendRetry(p), Timeout(2*time.Second)))
 	})
 	first := s.RecvRequest(t)
 	s.Send(t, fakehub.HubError(first.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
@@ -326,14 +326,14 @@ func TestAStreamIsRetriedUntilItsFirstPart(t *testing.T) {
 
 func TestStreamRefusesWhatItCannotSend(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	_, err := collect(Stream[OrderLine](context.Background(), app, nil))
+	_, err := collect(Stream[OrderLine](context.Background(), app.Queries(), nil))
 	is(t, err != nil, true)
-	_, err = collect(Stream[OrderLine](context.Background(), app, ListOrders{}, Header("traceparent", "x")))
+	_, err = collect(Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}, Header("traceparent", "x")))
 	is(t, errors.Is(err, ErrReservedHeader), true)
-	_, err = collect(Stream[OrderLine](context.Background(), nil, ListOrders{}))
+	_, err = collect(Stream[OrderLine](context.Background(), (*App)(nil).Queries(), ListOrders{}))
 	is(t, err != nil, true)
 	s.Nothing(t, 200*ms, "request")
-	sent := async(func() (Empty, error) { return Query[Empty](context.Background(), app, GetOrder{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](context.Background(), app.Queries(), GetOrder{}) })
 	r := s.RecvRequest(t) // the stream is alive
 	s.Send(t, replyTo(r.GetId(), `{}`))
 	is(t, await(t, sent).err, nil)
@@ -359,7 +359,7 @@ func TestACancelledContextWinsOverBufferedParts(t *testing.T) {
 	release := make(chan struct{})
 	read := async(func() ([]OrderLine, error) {
 		var got []OrderLine
-		for v, err := range Stream[OrderLine](ctx, app, ListOrders{}) {
+		for v, err := range Stream[OrderLine](ctx, app.Queries(), ListOrders{}) {
 			if err != nil {
 				return got, err
 			}
@@ -392,7 +392,7 @@ func TestAPanicInTheLoopBodyCancelsTheStream(t *testing.T) {
 	recovered := make(chan any, 1)
 	go func() {
 		defer func() { recovered <- recover() }()
-		for _, err := range Stream[OrderLine](context.Background(), app, ListOrders{}) {
+		for _, err := range Stream[OrderLine](context.Background(), app.Queries(), ListOrders{}) {
 			if err == nil {
 				panic("loop body defect")
 			}
@@ -409,7 +409,7 @@ func TestAPanicInTheLoopBodyCancelsTheStream(t *testing.T) {
 
 func TestEachRangeSendsTheStreamAnew(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	seq := Stream[OrderLine](context.Background(), app, ListOrders{Count: 1})
+	seq := Stream[OrderLine](context.Background(), app.Queries(), ListOrders{Count: 1})
 	var ids []string
 	for range 2 {
 		read := async(func() ([]OrderLine, error) { return collect(seq) })

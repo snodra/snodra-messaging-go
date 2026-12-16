@@ -117,7 +117,7 @@ func startHub(t *testing.T) (grpcAddr, httpBase string) {
 // same service, as in a rolling deploy.
 func service(t *testing.T, hub, name, instance string, register func(*snodra.App), opts ...snodra.Option) *snodra.App {
 	t.Helper()
-	app, err := snodra.New(append([]snodra.Option{snodra.Service(name), snodra.Instance(instance), snodra.Hubs(hub)}, opts...)...)
+	app, err := snodra.New(append([]snodra.Option{snodra.ServiceName(name), snodra.InstanceID(instance), snodra.HubAddress(hub)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,17 +155,17 @@ func TestCatalogueEndToEnd(t *testing.T) {
 	// Two instances of one service serve (1,1) and (2,2) of one type; another service consumes an event
 	// at version 3.
 	v1 := service(t, hub, "orders", "orders-v1", func(app *snodra.App) {
-		must(t, snodra.HandleCommand(app, func(context.Context, PlaceV1) (ReceiptV1, error) {
+		must(t, snodra.CommandHandler(app, func(context.Context, PlaceV1) (ReceiptV1, error) {
 			return ReceiptV1{Service: "orders-v1"}, nil
 		}))
 	})
 	v2 := service(t, hub, "orders", "orders-v2", func(app *snodra.App) {
-		must(t, snodra.HandleCommand(app, func(_ context.Context, p PlaceV2) (ReceiptV2, error) {
+		must(t, snodra.CommandHandler(app, func(_ context.Context, p PlaceV2) (ReceiptV2, error) {
 			return ReceiptV2{Service: "orders-v2", Total: p.Quantity * 2}, nil
 		}))
 	})
 	consumer := service(t, hub, "shipping", "shipping-1", func(app *snodra.App) {
-		must(t, snodra.HandleEvent(app, func(context.Context, Shipped) error { return nil }))
+		must(t, snodra.EventHandler(app, func(context.Context, Shipped) error { return nil }))
 	}, snodra.WithStore(snodra.NewMemoryMessageStore()), snodra.WithEventStore(snodra.NewMemoryEventStore()))
 	for _, app := range []*snodra.App{v1, v2, consumer} {
 		ready(t, app)
@@ -177,12 +177,12 @@ func TestCatalogueEndToEnd(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		for range 3 {
-			one, err := snodra.Send[ReceiptV1](ctx, client, PlaceV1{OrderID: "o-1"})
+			one, err := snodra.Send[ReceiptV1](ctx, client.Commands(), PlaceV1{OrderID: "o-1"})
 			must(t, err)
 			if one.Service != "orders-v1" {
 				t.Fatalf("version 1 reached %q", one.Service)
 			}
-			two, err := snodra.Send[ReceiptV2](ctx, client, PlaceV2{OrderID: "o-2", Quantity: 4})
+			two, err := snodra.Send[ReceiptV2](ctx, client.Commands(), PlaceV2{OrderID: "o-2", Quantity: 4})
 			must(t, err)
 			if two.Service != "orders-v2" || two.Total != 8 {
 				t.Fatalf("version 2 reached %+v", two)
@@ -190,7 +190,7 @@ func TestCatalogueEndToEnd(t *testing.T) {
 		}
 		// Payload 1 with the response of version 2 is a contract nobody serves: the hub answers
 		// NO_HANDLER naming the live contracts, which the error keeps as Detail.
-		_, err := snodra.Send[ReceiptV2](ctx, client, PlaceV1{OrderID: "o-3"})
+		_, err := snodra.Send[ReceiptV2](ctx, client.Commands(), PlaceV1{OrderID: "o-3"})
 		var protocol *snodra.Error
 		if !errors.As(err, &protocol) || protocol.Code != snodra.CodeNoHandler ||
 			!strings.Contains(protocol.Detail, "live: (payload 1, response 1), (payload 2, response 2)") ||
@@ -282,7 +282,7 @@ func TestCatalogueEndToEnd(t *testing.T) {
 
 	t.Run("a changed schema at the same version is refused with the hub's text", func(t *testing.T) {
 		conflicting := service(t, hub, "orders", "orders-conflict", func(app *snodra.App) {
-			must(t, snodra.HandleCommand(app, func(context.Context, PlaceV1Wider) (ReceiptV1, error) { return ReceiptV1{}, nil }))
+			must(t, snodra.CommandHandler(app, func(context.Context, PlaceV1Wider) (ReceiptV1, error) { return ReceiptV1{}, nil }))
 		})
 		deadline := time.Now().Add(30 * time.Second)
 		for {
@@ -302,7 +302,7 @@ func TestCatalogueEndToEnd(t *testing.T) {
 		// The refused instance never became a target of the contract, and the live one is unharmed.
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		got, err := snodra.Send[ReceiptV1](ctx, client, PlaceV1{OrderID: "o-4"})
+		got, err := snodra.Send[ReceiptV1](ctx, client.Commands(), PlaceV1{OrderID: "o-4"})
 		must(t, err)
 		if got.Service != "orders-v1" {
 			t.Fatalf("after the refusal the request reached %q", got.Service)

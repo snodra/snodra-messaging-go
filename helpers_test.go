@@ -49,7 +49,7 @@ func scaled() timings {
 // opts, and shuts it down when the test ends.
 func newApp(t testing.TB, opts ...Option) *App {
 	t.Helper()
-	all := append([]Option{Service("orders-service"), Instance("i-1"), withTimings(scaled())}, opts...)
+	all := append([]Option{ServiceName("orders-service"), InstanceID("i-1"), withTimings(scaled())}, opts...)
 	app, err := New(all...)
 	if err != nil {
 		t.Fatalf("New: %v", err)

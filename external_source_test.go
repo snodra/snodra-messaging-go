@@ -298,12 +298,12 @@ func (n namedTopic) Name() string { return n.name }
 func TestAProviderOfAnotherNameIsRefused(t *testing.T) {
 	topic := newPartnerTopic(t)
 	tr := &printerTranslator{}
-	_, err := New(Service("orders-service"), Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
+	_, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
 		ExternalSource("printer", namedTopic{topic, "printing"}, tr.translate))
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "'printer'") || !strings.Contains(err.Error(), "'printing'") {
 		t.Fatalf("got %v, want an ErrInvalid naming both names", err)
 	}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
 		ExternalSource("printer", namedTopic{topic, "printer"}, tr.translate))
 	_ = app
 }
@@ -433,7 +433,7 @@ func TestATranslationWithoutAnEventIsSkippedAtOnce(t *testing.T) {
 func TestAReservedSourceNameIsRefused(t *testing.T) {
 	topic := newPartnerTopic(t)
 	tr := &printerTranslator{}
-	base := []Option{Service("orders-service"), Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore())}
+	base := []Option{ServiceName("orders-service"), HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore())}
 	refused := func(why string, opts ...Option) error {
 		t.Helper()
 		app, err := New(append(slices.Clone(base), opts...)...)
@@ -464,7 +464,7 @@ func TestAReservedSourceNameIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without a message store there is nowhere to keep the markers.
-	_, err = New(Service("orders-service"), Hubs("127.0.0.1:1"), ExternalSource("printer", topic, tr.translate))
+	_, err = New(ServiceName("orders-service"), HubAddress("127.0.0.1:1"), ExternalSource("printer", topic, tr.translate))
 	if err == nil || !strings.Contains(err.Error(), "message store") {
 		t.Fatalf("got %v, want a refusal naming the message store", err)
 	}
@@ -494,7 +494,7 @@ func TestSourcesStopWithTheApp(t *testing.T) {
 func TestASourceNeedsNoEventStore(t *testing.T) {
 	topic := newPartnerTopic(t)
 	tr := &printerTranslator{}
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), withEventSettings(consumerSettings()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()), withEventSettings(consumerSettings()),
 		ExternalSource("printer", topic, tr.translate))
 	start(t, app)
 
@@ -546,7 +546,7 @@ func TestAnExternalRecordCannotActForAUserOrForwardAToken(t *testing.T) {
 	app, store, _ := sourceApp(t, topic, tr)
 	commandInfo := make(chan MessageInfo, 1)
 	commandCaller := make(chan bool, 1)
-	if err := HandleCommand(app, func(ctx context.Context, c ShipOrder) (Receipt, error) {
+	if err := CommandHandler(app, func(ctx context.Context, c ShipOrder) (Receipt, error) {
 		info, _ := MessageFrom(ctx)
 		_, caller := CallerFrom(ctx)
 		commandInfo <- info
@@ -556,13 +556,13 @@ func TestAnExternalRecordCannotActForAUserOrForwardAToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	outgoing := make(chan map[string]string, 1)
-	if err := HandleEvent(app, func(ctx context.Context, e whHook) error {
+	if err := EventHandler(app, func(ctx context.Context, e whHook) error {
 		outgoing <- outgoingHeaders(ctx, nil, true) // what a request through a hub would carry
-		if _, err := Send[Receipt](ctx, app, ShipOrder{OrderID: e.JobID}); err != nil {
+		if _, err := Send[Receipt](ctx, app.Commands(), ShipOrder{OrderID: e.JobID}); err != nil {
 			return err
 		}
-		return Publish(ctx, app, OrderShipped{OrderID: e.JobID})
-	}, InProcessor("shipping")); err != nil {
+		return Publish(ctx, app.Events(), OrderShipped{OrderID: e.JobID})
+	}, ProcessingGroup("shipping")); err != nil {
 		t.Fatal(err)
 	}
 	start(t, app)

@@ -39,10 +39,10 @@ const (
 //     keyed one to the live hub with the highest rendezvous score for (hub id, key). A hub that is
 //     leaving (shutting down, rolled over to a renewed client certificate) is used only when no
 //     other is live.
-//   - Permits. A stream offers ceil(MaxConcurrent / N), N the hubs live or on their first
+//   - Permits. A stream offers ceil(MaxConcurrentHandlers / N), N the hubs live or on their first
 //     connect attempt, itself included. When N shrinks every live stream is topped up to
-//     ceil(MaxConcurrent / N) with one Permits{count, grant}; nothing is ever revoked, and the
-//     local bound stays MaxConcurrent.
+//     ceil(MaxConcurrentHandlers / N) with one Permits{count, grant}; nothing is ever revoked, and the
+//     local bound stays MaxConcurrentHandlers.
 //   - Status. Every statusInterval, and whenever the live hubs change, each live hub gets an
 //     InstanceStatus.
 //   - DNS. A dns:///name:port target is resolved at start and every dnsRefresh: a new address
@@ -305,13 +305,13 @@ func (p *pool) hubCount(including *hubConn) int {
 	return n
 }
 
-// initialPermits is what a new stream of c offers: ceil(MaxConcurrent / N), c included.
+// initialPermits is what a new stream of c offers: ceil(MaxConcurrentHandlers / N), c included.
 func (p *pool) initialPermits(c *hubConn) uint32 {
 	return shareOf(p.app.cfg.maxConcurrent, p.hubCount(c))
 }
 
 // changed is called when the set of live hubs (or of hubs on their first attempt) may have
-// changed: every live stream is topped up to ceil(MaxConcurrent / N) (more hubs change nothing:
+// changed: every live stream is topped up to ceil(MaxConcurrentHandlers / N) (more hubs change nothing:
 // permits are never revoked), and every live hub gets an InstanceStatus at once.
 func (p *pool) changed() {
 	defer p.signal()

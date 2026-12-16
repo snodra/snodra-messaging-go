@@ -177,23 +177,23 @@ func ctTickSameHandler(context.Context, ctTickSame) error { return nil }
 // ctApp is an app with the two stores events and sagas need, on hub.
 func ctApp(t *testing.T, hub *fakehub.Hub, opts ...Option) *App {
 	t.Helper()
-	all := append([]Option{Hubs(hub.Addr()), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
+	all := append([]Option{HubAddress(hub.Addr()), WithStore(NewMemoryMessageStore()), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), OutboxEnabled(false)}, opts...)
 	return newApp(t, all...)
 }
 
 func ctHandlers(t *testing.T, app *App) {
 	t.Helper()
-	is(t, HandleCommand(app, ctPlaceHandler), nil)
-	is(t, HandleQuery(app, ctGetHandler), nil)
-	is(t, HandleStream(app, ctListHandler), nil)
-	is(t, HandleQuery(app, ctPricesHandler, Shared()), nil)
-	_, err := HandleSubscription[ctWatch, ctInitial, ctUpdate](app, ctWatchHandler)
+	is(t, CommandHandler(app, ctPlaceHandler), nil)
+	is(t, QueryHandler(app, ctGetHandler), nil)
+	is(t, StreamingQueryHandler(app, ctListHandler), nil)
+	is(t, QueryHandler(app, ctPricesHandler, Shared()), nil)
+	_, err := SubscriptionQueryHandler[ctWatch, ctInitial, ctUpdate](app, ctWatchHandler)
 	is(t, err, nil)
-	_, err = HandleSubscription[ctWatchAll, ctInitial, ctUpdate](app, ctWatchAllHandler, Shared())
+	_, err = SubscriptionQueryHandler[ctWatchAll, ctInitial, ctUpdate](app, ctWatchAllHandler, Shared())
 	is(t, err, nil)
-	is(t, HandleCommand(app, ctOverriddenHandler), nil)
-	is(t, HandleQuery(app, ctResponseOverriddenHandler), nil)
+	is(t, CommandHandler(app, ctOverriddenHandler), nil)
+	is(t, QueryHandler(app, ctResponseOverriddenHandler), nil)
 }
 
 func contractOf(t *testing.T, r *hubpb.Register, typ string) *hubpb.MessageContract {
@@ -319,7 +319,7 @@ func TestTheOverrideFlagIsEitherDocumentsOverride(t *testing.T) {
 func TestAnIdempotentCommandDeclaresItsContract(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleIdempotentCommand(app, ctPlaceHandler), nil)
+	is(t, IdempotentCommandHandler(app, ctPlaceHandler), nil)
 	is(t, app.Start(context.Background()), nil)
 	c := contractOf(t, hub.Next(t).RecvRegister(t), "ct.Place")
 	is(t, c.GetKind(), hubpb.ContractKind_CONTRACT_KIND_COMMAND)
@@ -340,9 +340,9 @@ func ctSaga(t *testing.T, app *App) {
 func TestConsumedEventsAndSagaEventsCarryEventContracts(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleEvent(app, ctPaidDefault), nil)
-	is(t, HandleEvent(app, ctPaidAudit, InProcessor("audit")), nil)
-	is(t, HandleEvent(app, ctShippedAudit, InProcessor("audit")), nil)
+	is(t, EventHandler(app, ctPaidDefault), nil)
+	is(t, EventHandler(app, ctPaidAudit, ProcessingGroup("audit")), nil)
+	is(t, EventHandler(app, ctShippedAudit, ProcessingGroup("audit")), nil)
 	ctSaga(t, app)
 	is(t, app.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
@@ -371,9 +371,9 @@ func TestConsumedEventsAndSagaEventsCarryEventContracts(t *testing.T) {
 func TestAProcessorHandlerOfTheSagaFailureNoticeDeclaresNothing(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleCommand(app, ctPlaceHandler), nil)
-	is(t, HandleEvent(app, func(context.Context, SagaCommandFailed) error { return nil }), nil)
-	is(t, HandleEvent(app, ctShippedAudit, InProcessor("audit")), nil)
+	is(t, CommandHandler(app, ctPlaceHandler), nil)
+	is(t, EventHandler(app, func(context.Context, SagaCommandFailed) error { return nil }), nil)
+	is(t, EventHandler(app, ctShippedAudit, ProcessingGroup("audit")), nil)
 	is(t, app.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, strings.Join(eventTypesOf(r), ","), "ct.Shipped")
@@ -382,7 +382,7 @@ func TestAProcessorHandlerOfTheSagaFailureNoticeDeclaresNothing(t *testing.T) {
 func TestAServiceThatOnlyPublishesDeclaresNoEventContract(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleCommand(app, ctPlaceHandler), nil)
+	is(t, CommandHandler(app, ctPlaceHandler), nil)
 	is(t, app.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, len(r.GetEventContracts()), 0)
@@ -392,8 +392,8 @@ func TestAServiceThatOnlyPublishesDeclaresNoEventContract(t *testing.T) {
 func TestTwoHandlersOfOneEventTypeThatAgreeDeclareItOnce(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleEvent(app, ctTickOneHandler), nil)
-	is(t, HandleEvent(app, ctTickSameHandler, InProcessor("audit")), nil)
+	is(t, EventHandler(app, ctTickOneHandler), nil)
+	is(t, EventHandler(app, ctTickSameHandler, ProcessingGroup("audit")), nil)
 	is(t, app.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, strings.Join(eventTypesOf(r), ","), "ct.Tick")
@@ -402,8 +402,8 @@ func TestTwoHandlersOfOneEventTypeThatAgreeDeclareItOnce(t *testing.T) {
 func TestTwoHandlersOfOneEventTypeWithDifferentVersionsFailStart(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleEvent(app, ctTickOneHandler), nil)
-	is(t, HandleEvent(app, ctTickTwoHandler, InProcessor("audit")), nil)
+	is(t, EventHandler(app, ctTickOneHandler), nil)
+	is(t, EventHandler(app, ctTickTwoHandler, ProcessingGroup("audit")), nil)
 	err := app.Start(context.Background())
 	if err == nil {
 		t.Fatal("Start accepted two versions of one event type")
@@ -419,8 +419,8 @@ func TestTwoHandlersOfOneEventTypeWithDifferentVersionsFailStart(t *testing.T) {
 func TestTwoHandlersOfOneEventTypeWithDifferentSchemasFailStart(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleEvent(app, ctTickOneHandler), nil)
-	is(t, HandleEvent(app, ctTickWideHandler, InProcessor("audit")), nil)
+	is(t, EventHandler(app, ctTickOneHandler), nil)
+	is(t, EventHandler(app, ctTickWideHandler, ProcessingGroup("audit")), nil)
 	err := app.Start(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "'ct.Tick'") || !strings.Contains(err.Error(), "different schemas") {
 		t.Fatalf("Start: %v", err)
@@ -431,7 +431,7 @@ func TestTwoHandlersOfOneEventTypeWithDifferentSchemasFailStart(t *testing.T) {
 func TestAnEventHandlerAndASagaOfOneEventTypeMustAgreeToo(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleEvent(app, func(context.Context, ctTickTwo) error { return nil }), nil)
+	is(t, EventHandler(app, func(context.Context, ctTickTwo) error { return nil }), nil)
 	is(t, HandleSaga[sagaState](app, "ct-saga", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("n", func(e ctTickOne) string { return "x" }),
 			func(context.Context, *SagaContext, *sagaState, ctTickOne) error { return nil }))
@@ -446,11 +446,11 @@ func TestAContractThatCannotBeBuiltFailsTheRegistrationAndStartBeforeConnecting(
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
 	bad := map[string]error{
-		"ct.Huge": HandleCommand(app, func(context.Context, ctHuge) (Empty, error) { return Empty{}, nil }),
-		"ct.VersionZero": HandleCommand(app, func(context.Context, ctVersionZero) (Empty, error) {
+		"ct.Huge": CommandHandler(app, func(context.Context, ctHuge) (Empty, error) { return Empty{}, nil }),
+		"ct.VersionZero": CommandHandler(app, func(context.Context, ctVersionZero) (Empty, error) {
 			return Empty{}, nil
 		}),
-		"ct.Unsupported": HandleQuery(app, func(context.Context, ctUnsupported) (Empty, error) { return Empty{}, nil }),
+		"ct.Unsupported": QueryHandler(app, func(context.Context, ctUnsupported) (Empty, error) { return Empty{}, nil }),
 	}
 	for typ, err := range bad {
 		if err == nil || !strings.Contains(err.Error(), typ) {
@@ -472,7 +472,7 @@ func TestAContractThatCannotBeBuiltFailsTheRegistrationAndStartBeforeConnecting(
 func TestAnEventTypeThatCannotBeBuiltFailsStart(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	err := HandleEvent(app, func(context.Context, ctUnsupported) error { return nil })
+	err := EventHandler(app, func(context.Context, ctUnsupported) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "ct.Unsupported") {
 		t.Fatalf("the registration: %v", err)
 	}
@@ -485,7 +485,7 @@ func TestEveryRegisterWithTypesCarriesTheContracts(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
 	ctHandlers(t, app)
-	is(t, HandleEvent(app, ctPaidDefault), nil)
+	is(t, EventHandler(app, ctPaidDefault), nil)
 	is(t, app.Start(context.Background()), nil)
 	s, first := registered(t, hub, "hub-1")
 	is(t, len(first.GetContracts()), 8)
@@ -504,7 +504,7 @@ func TestTheEmptyRegisterOfAShutdownCarriesNoContracts(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
 	ctHandlers(t, app)
-	is(t, HandleEvent(app, ctPaidDefault), nil)
+	is(t, EventHandler(app, ctPaidDefault), nil)
 	is(t, app.Start(context.Background()), nil)
 	s, first := registered(t, hub, "hub-1")
 	is(t, len(first.GetContracts()), 8)
@@ -525,9 +525,9 @@ func TestTheEmptyRegisterOfAShutdownCarriesNoContracts(t *testing.T) {
 func TestADrainingRegisterCarriesNoContractsAndTheRevivedOneCarriesThemAgain(t *testing.T) {
 	a := fakehub.Start(t)
 	failing := func(context.Context, string, string) ([]string, error) { return nil, context.DeadlineExceeded }
-	app := ctApp(t, a, Hubs("dns:///hubs.example:7000"), withResolver(failing), MaxConcurrent(1))
-	is(t, HandleCommand(app, ctPlaceHandler), nil)
-	is(t, HandleEvent(app, ctPaidDefault), nil)
+	app := ctApp(t, a, HubAddress("dns:///hubs.example:7000"), withResolver(failing), MaxConcurrentHandlers(1))
+	is(t, CommandHandler(app, ctPlaceHandler), nil)
+	is(t, EventHandler(app, ctPaidDefault), nil)
 	is(t, app.Start(context.Background()), nil)
 	app.pool.apply([]string{a.Addr()})
 	sa, first := registered(t, a, "hub-a")
@@ -535,7 +535,7 @@ func TestADrainingRegisterCarriesNoContractsAndTheRevivedOneCarriesThemAgain(t *
 	is(t, len(first.GetContracts()), 1)
 	is(t, len(first.GetEventContracts()), 1)
 
-	held := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app, PlaceOrder{}) })
+	held := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*s_), app.Commands(), PlaceOrder{}) })
 	r := sa.RecvRequest(t) // in flight: the drain waits for it
 	app.pool.apply([]string{"127.0.0.1:1"})
 	drain := sa.RecvRegister(t)
@@ -562,14 +562,14 @@ func TestADrainingRegisterCarriesNoContractsAndTheRevivedOneCarriesThemAgain(t *
 func TestFailedPreconditionIsARefusalWithAtMostOneRegisterInASecond(t *testing.T) {
 	hub := fakehub.Start(t)
 	first := ctApp(t, hub)
-	is(t, HandleCommand(first, ctPlaceHandler), nil)
+	is(t, CommandHandler(first, ctPlaceHandler), nil)
 	is(t, first.Start(context.Background()), nil)
 	registered(t, hub, "hub-1")
 	is(t, first.Ready(ctxWithin(t, time.Second)), nil)
 
 	// Another instance declares ct.Place with another schema at the same versions.
-	second := ctApp(t, hub, Instance("i-2"), ReconnectBackoff(500*ms, 1250*ms))
-	is(t, HandleCommand(second, func(context.Context, ctPlaceWider) (ctPlaced, error) { return ctPlaced{}, nil }), nil)
+	second := ctApp(t, hub, InstanceID("i-2"), ReconnectBackoff(500*ms, 1250*ms))
+	is(t, CommandHandler(second, func(context.Context, ctPlaceWider) (ctPlaced, error) { return ctPlaced{}, nil }), nil)
 	is(t, second.Start(context.Background()), nil)
 	s := hub.Next(t)
 	r := s.RecvRegister(t)
@@ -618,7 +618,7 @@ func (ctResponsivePlain) ResponseJSONSchema() []byte { return []byte(`{"type":"o
 func TestAResponseOverrideOnATypeThatIsNotARequestFailsStartNamingTheType(t *testing.T) {
 	for name, register := range map[string]func(*App) error{
 		"an event type": func(app *App) error {
-			return HandleEvent(app, func(context.Context, ctResponsive) error { return nil })
+			return EventHandler(app, func(context.Context, ctResponsive) error { return nil })
 		},
 		"a saga start event": func(app *App) error {
 			return HandleSaga[sagaState](app, "s", func(d *SagaDefinition[sagaState]) {
@@ -635,22 +635,22 @@ func TestAResponseOverrideOnATypeThatIsNotARequestFailsStartNamingTheType(t *tes
 			})
 		},
 		"a named reply type": func(app *App) error {
-			return HandleCommand(app, func(context.Context, ctPlace) (ctResponsive, error) { return ctResponsive{}, nil })
+			return CommandHandler(app, func(context.Context, ctPlace) (ctResponsive, error) { return ctResponsive{}, nil })
 		},
 		"an unnamed reply type": func(app *App) error {
-			return HandleQuery(app, func(context.Context, ctGet) (*ctResponsivePlain, error) { return nil, nil })
+			return QueryHandler(app, func(context.Context, ctGet) (*ctResponsivePlain, error) { return nil, nil })
 		},
 		"a stream item type": func(app *App) error {
-			return HandleStream(app, func(context.Context, ctList, *StreamWriter[ctResponsivePlain]) error { return nil })
+			return StreamingQueryHandler(app, func(context.Context, ctList, *StreamWriter[ctResponsivePlain]) error { return nil })
 		},
 		"a subscription initial type": func(app *App) error {
-			_, err := HandleSubscription[ctWatch, ctResponsive, ctUpdate](app, func(context.Context, ctWatch) (ctResponsive, error) {
+			_, err := SubscriptionQueryHandler[ctWatch, ctResponsive, ctUpdate](app, func(context.Context, ctWatch) (ctResponsive, error) {
 				return ctResponsive{}, nil
 			})
 			return err
 		},
 		"a subscription update type": func(app *App) error {
-			_, err := HandleSubscription[ctWatch, ctInitial, ctResponsivePlain](app, ctWatchHandler)
+			_, err := SubscriptionQueryHandler[ctWatch, ctInitial, ctResponsivePlain](app, ctWatchHandler)
 			return err
 		},
 	} {
@@ -672,7 +672,7 @@ func TestAResponseOverrideOnATypeThatIsNotARequestFailsStartNamingTheType(t *tes
 func TestAResponseOverrideOnARequestTypeIsAccepted(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleQuery(app, func(context.Context, ctResponsive) ([]string, error) { return nil, nil }), nil)
+	is(t, QueryHandler(app, func(context.Context, ctResponsive) ([]string, error) { return nil, nil }), nil)
 	is(t, app.Start(context.Background()), nil)
 	is(t, contractOf(t, hub.Next(t).RecvRegister(t), "ct.Responsive").GetSchemaOverride(), true)
 }
@@ -680,12 +680,12 @@ func TestAResponseOverrideOnARequestTypeIsAccepted(t *testing.T) {
 func TestContractsListEveryHandledTypeAndConsumedEvent(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := ctApp(t, hub)
-	is(t, HandleCommand(app, ctPlaceHandler), nil)
-	is(t, HandleQuery(app, ctGetHandler), nil)
-	is(t, HandleStream(app, ctListHandler), nil)
-	_, err := HandleSubscription[ctWatch, ctInitial, ctUpdate](app, ctWatchHandler)
+	is(t, CommandHandler(app, ctPlaceHandler), nil)
+	is(t, QueryHandler(app, ctGetHandler), nil)
+	is(t, StreamingQueryHandler(app, ctListHandler), nil)
+	_, err := SubscriptionQueryHandler[ctWatch, ctInitial, ctUpdate](app, ctWatchHandler)
 	is(t, err, nil)
-	is(t, HandleEvent(app, ctShippedAudit, InProcessor("audit")), nil)
+	is(t, EventHandler(app, ctShippedAudit, ProcessingGroup("audit")), nil)
 	ctSaga(t, app)
 
 	before, err := app.Contracts() // before Start: what Start will declare
@@ -732,8 +732,8 @@ func TestContractsListEveryHandledTypeAndConsumedEvent(t *testing.T) {
 
 	// A registration that fails is the error, with what could be built.
 	broken := ctApp(t, hub)
-	is(t, HandleEvent(broken, ctTickOneHandler), nil)
-	is(t, HandleEvent(broken, ctTickTwoHandler, InProcessor("audit")), nil)
+	is(t, EventHandler(broken, ctTickOneHandler), nil)
+	is(t, EventHandler(broken, ctTickTwoHandler, ProcessingGroup("audit")), nil)
 	_, err = broken.Contracts()
 	if err == nil || !strings.Contains(err.Error(), "ct.Tick") {
 		t.Fatalf("the conflicting contracts: %v", err)

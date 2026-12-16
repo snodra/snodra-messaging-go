@@ -29,14 +29,16 @@ streams, permits, retries and timeouts.
 - **Commands and queries** through Snodra Server, with deadlines, retries and routing keys. A command or a query that
   is not shared, of a type the service handles itself, is answered in-process by its own handler, without the hub;
   `snodra.AlwaysRouteThroughHub(true)` sends it through the hub like any other request.
-- **A service without a hub**: `snodra.HubDisabled()` (`SNODRA_SERVER_ENABLED=false`) opens no stream; the service's
+- **A service without a hub**: `snodra.HubEnabled(false)` (`SNODRA_SERVER_ENABLED=false`) opens no stream; the service's
   own commands and queries, shared ones too, are answered in-process, a command or point query of a type none of its
-  handlers takes fails at once with `NO_HANDLER` (never retried), a `Gather`, `Stream` or `Subscribe` fails at once as
+  handlers takes fails at once with `NO_HANDLER` (never retried), a `ScatterGather`, `ScatterGatherStream`, `Stream` or `Subscribe` fails at once as
   never sent (no hub can take it, never retried), its events, processors and sagas run on its stores, and the saga
   relay gives up at once a command that none of its handlers takes, with the reason `NO_HANDLER`.
   `snodra.New` refuses it together with `snodra.AlwaysRouteThroughHub(true)`
   (`SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB=true`).
 - **Every query mode**: point, scatter-gather, streaming and subscription; streams and updates are `iter.Seq2`.
+  Commands go on `app.Commands()` and queries on `app.Queries()` (`snodra.Send[R](ctx, app.Queries(), q)`),
+  events on `app.Events()`, with the names every official library uses.
 - **Message contracts**: an optional `MessageVersion()` (default 1) names the version of a message type, and the
   library generates the JSON Schema of every handled request, reply, stream item, subscription type and consumed event
   from the Go types with `reflect` alone (`JSONSchema()` and `ResponseJSONSchema()` replace a generated document).
@@ -48,13 +50,13 @@ streams, permits, retries and timeouts.
   another version of a type it handles.
 - **Events** through an outbox: `Publish` appends the event in the transaction the context carries, and a relay in
   every instance publishes it to the event store, at least once. `Key` is the order key.
-- **Event handlers** with processed-event markers: `HandleEvent` runs in the `default` processor or in a named one
-  (`InProcessor`), each with one subscription and `processor:<processor>:<eventId>` markers, so a redelivery is
+- **Event handlers** with processed-event markers: `EventHandler` runs in the `default` processor or in a named one
+  (`ProcessingGroup`), each with one subscription and `processor:<processor>:<eventId>` markers, so a redelivery is
   skipped and one processor's failure does not hold another's.
 - **Processors, status and control**: every started processor reports its state, segments, counters and dead-letter
   count to the hub. The dashboard pauses and resumes it persistently, and so can the service's own code
-  (`App.PauseProcessor`, `App.ResumeProcessor`); a leased reset stops its subscription, runs the
-  `HandleReset` handlers when anything replays, deletes the replayed range's markers, and replays from earliest, latest,
+  (`App.ProcessorControl().Pause`, `.Resume`); a leased reset stops its subscription, runs the
+  `ResetHandler` handlers when anything replays, deletes the replayed range's markers, and replays from earliest, latest,
   timestamp or explicit positions. `DisallowReplay()` keeps a handler out of a replay, and all control runs off the hub
   read loop.
 - **Sagas**: `HandleSaga` runs in the `default` processor after the event handlers (stage 2), with associations, an
@@ -64,7 +66,7 @@ streams, permits, retries and timeouts.
   lease. A command is sent by its wire type with `idempotency-key`/`saga-id`, the handled event's correlation and
   trace, and no caller identity; transient failures are retried by the relay, permanent ones come back as the notice.
   A deadline scheduler claims each due deadline with a lease, runs its handler and marks it fired in one transaction.
-- **Idempotent external calls**: `HandleIdempotentCommand` and `HandleIdempotentEvent` record each call in
+- **Idempotent external calls**: `IdempotentCommandHandler` and `IdempotentEventHandler` record each call in
   `external_calls` under its key, the `idempotency-key` header or a key derived from the message (`IdempotencyKey`
   for a command, the key function of an event handler): the first insert wins, a repeat after success returns the
   first reply without running the body, a permanent failure is replayed, a body cancelled with its context leaves
@@ -102,8 +104,8 @@ streams, permits, retries and timeouts.
   (a processor control request to one instance), so services are tested against each other without a container.
 - **Settings**: every setting is an option and a `SNODRA_*` variable that `FromEnv` reads, with the shared defaults:
   the hub connection, the events (`SubscriptionPrefix`, the outbox relay, the consumer, the dead letters), the sagas
-  (`SagasEnabled`, `SagaMaxAttempts`, `SagaRelay`), the deadlines (`Deadlines`) and the idempotent calls
-  (`ExternalCallLease`). Each add-on's `FromEnv` reads its connection and, for the message stores, the retentions;
+  (`SagasEnabled`, `SagasMaxAttempts`, `SagasRelay`), the deadlines (`Deadlines`) and the idempotent calls
+  (`ExternalCallsLease`). Each add-on's `FromEnv` reads its connection and, for the message stores, the retentions;
   the RabbitMQ Streams one also a password file, a load balancer and the CA files (TLS needs one).
 - **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown.
   `App.Ready` waits until every hub acknowledged the registration and fails at once with a
@@ -176,11 +178,11 @@ such as `Receipt`, needs no `MessageType` of its own.
 ## A handler
 
 ```go
-app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv())
+app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv())
 if err != nil {
 	return err
 }
-err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+err = snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
 	return Receipt{OrderID: cmd.OrderID, Total: cmd.Cents}, nil
 })
 if err != nil {
@@ -193,7 +195,7 @@ A guard may read the message: only the customer who owns an order may cancel it 
 against `snodra.JWKS` first):
 
 ```go
-err = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
+err = snodra.CommandHandler(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
 	return cmd.CustomerID == c.Subject
 }))
 ```
@@ -202,11 +204,11 @@ Settings are options, and `snodra.FromEnv()` reads the `SNODRA_*` variables; opt
 
 ```go
 app, err := snodra.New(
-	snodra.Service("orders-service"),
+	snodra.ServiceName("orders-service"),
 	snodra.FromEnv(),                       // the SNODRA_* variables
 	snodra.SubscriptionPrefix("orders-v2"), // options after FromEnv win
-	snodra.SagaRelay(snodra.SagaRelayConfig{SendTimeout: 30 * time.Second}),
-	snodra.ExternalCallLease(10*time.Minute),
+	snodra.SagasRelay(snodra.SagasRelayConfig{SendTimeout: 30 * time.Second}),
+	snodra.ExternalCallsLease(10*time.Minute),
 )
 ```
 
@@ -216,21 +218,21 @@ An event is a message type too. Build the service with one event store and one m
 transaction that holds the service's own writes, and handle it in the processor that owns the subscription:
 
 ```go
-app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv(),
 	snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
 	snodra.WithEventStore(events), // the event store: where the relay publishes and the processors read
 )
 if err != nil {
 	return err
 }
-err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+err = snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
 	// One transaction: the service's own writes and the outbox entry commit together.
 	txctx, tx, err := store.Begin(ctx)
 	if err != nil {
 		return Receipt{}, err
 	}
 	defer func() { _ = tx.Rollback(txctx) }() // a no-op after the commit
-	err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
+	err = snodra.Publish(txctx, app.Events(), OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -243,9 +245,9 @@ if err != nil {
 	return err
 }
 // In this service or any other: the handler's writes and its processed-event marker commit together.
-err = snodra.HandleEvent(app, func(ctx context.Context, e OrderPlaced) error {
+err = snodra.EventHandler(app, func(ctx context.Context, e OrderPlaced) error {
 	return projectOrder(ctx, e)
-}, snodra.InProcessor("orders"))
+}, snodra.ProcessingGroup("orders"))
 if err != nil {
 	return err
 }
@@ -254,11 +256,11 @@ return app.Run(ctx)
 
 The relay in every instance publishes what the outbox holds, at least once; a redelivered event finds its
 `processor:orders:<eventId>` marker and is skipped. `snodra.Key` is the order key: events with one key reach a
-processor in publish order. A handler without `InProcessor` runs in the `default` processor.
+processor in publish order. A handler without `ProcessingGroup` runs in the `default` processor.
 
 The service's own code works the dead letters and the pause as the hub's dashboard does: in mode `collection`,
 `app.DeadLetters().Retry(ctx, id)` returns a `RetryResult` whose outcome is `RetryRetried`, `RetryFailed`,
-`RetryBlocked` (behind its key's head) and so on, and `app.PauseProcessor(ctx, "orders")` pauses the processor on
+`RetryBlocked` (behind its key's head) and so on, and `app.ProcessorControl().Pause(ctx, "orders")` pauses the processor on
 every instance. It also works the parked saga events, which the dashboard does not: `app.SagaFailures().Retry(ctx, id)`
 applies a parked saga event once.
 

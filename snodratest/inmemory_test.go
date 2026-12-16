@@ -17,16 +17,16 @@ import (
 // shipping ships every order it is told of, in the processor "shipping", and publishes that it
 // did; a poison order fails.
 func shipping(app *snodra.App) error {
-	return snodra.HandleEvent(app, func(ctx context.Context, e orderPlaced) error {
+	return snodra.EventHandler(app, func(ctx context.Context, e orderPlaced) error {
 		if e.Cents < 0 {
 			return errors.New("cannot ship " + e.OrderID)
 		}
-		return snodra.Publish(ctx, app, orderShipped{OrderID: e.OrderID}, snodra.Key(e.OrderID))
-	}, snodra.InProcessor("shipping"))
+		return snodra.Publish(ctx, app.Events(), orderShipped{OrderID: e.OrderID}, snodra.Key(e.OrderID))
+	}, snodra.ProcessingGroup("shipping"))
 }
 
 func TestAPublishedEventReachesTheHandlerAndIsReadBack(t *testing.T) {
-	m := snodratest.NewInMemory(t, shipping, snodra.Service("orders-service"))
+	m := snodratest.NewInMemory(t, shipping, snodra.ServiceName("orders-service"))
 	if m.App() == nil {
 		t.Fatal("no app")
 	}
@@ -58,8 +58,8 @@ func TestAPublishedEventReachesTheHandlerAndIsReadBack(t *testing.T) {
 }
 
 func TestADeadLetterIsReadBack(t *testing.T) {
-	t.Setenv("SNODRA_CONSUMER_MAX_ATTEMPTS", "1")
-	m := snodratest.NewInMemory(t, shipping, snodra.FromEnv(), snodra.Service("orders-service"))
+	t.Setenv("SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS", "1")
+	m := snodratest.NewInMemory(t, shipping, snodra.FromEnv(), snodra.ServiceName("orders-service"))
 	id := m.Publish(orderPlaced{OrderID: "o-3", Cents: -1}, "o-3", nil)
 	letters := m.AwaitDeadLetters("shipping", 1, 10*time.Second)
 	if len(letters) != 1 {
@@ -114,10 +114,10 @@ func TestAnInMemoryWaitThatRunsOutSaysWhatItSaw(t *testing.T) {
 	}
 }
 
-// An empty processor is the default one, where a handler runs unless InProcessor names another.
+// An empty processor is the default one, where a handler runs unless ProcessingGroup names another.
 func TestAwaitProcessedReadsAnEmptyProcessorAsTheDefaultOne(t *testing.T) {
 	m := snodratest.NewInMemory(t, func(app *snodra.App) error {
-		return snodra.HandleEvent(app, func(context.Context, orderPlaced) error { return nil })
+		return snodra.EventHandler(app, func(context.Context, orderPlaced) error { return nil })
 	})
 	id := m.Publish(orderPlaced{OrderID: "o-1", Cents: 1}, "o-1", nil)
 	m.AwaitProcessed(id, "", 10*time.Second)

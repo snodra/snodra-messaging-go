@@ -66,10 +66,10 @@ func watching(t *testing.T, hub *fakehub.Hub, guard []HandlerOption, opts ...Opt
 	t.Helper()
 	var updates *Updates[WatchOrders, OrderUpdate]
 	app, s := serving(t, hub, func(app *App) {
-		u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders, guard...)
+		u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders, guard...)
 		is(t, err, nil)
 		updates = u
-		is(t, HandleCommand(app, place), nil)
+		is(t, CommandHandler(app, place), nil)
 	}, opts...)
 	return updates, app, s
 }
@@ -228,11 +228,11 @@ func TestFailEndsWithTheError(t *testing.T) {
 func TestAUnaryRequestThatIsNotTheInitialOneIsInvalidRequest(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		_, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+		_, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 		is(t, err, nil)
-		is(t, HandleQuery(app, get), nil)
-		is(t, HandleStream(app, listOrders), nil)
-		is(t, HandleCommand(app, place), nil)
+		is(t, QueryHandler(app, get), nil)
+		is(t, StreamingQueryHandler(app, listOrders), nil)
+		is(t, CommandHandler(app, place), nil)
 	})
 	s.Send(t, initialRequest("x", "t"))
 	r := nextReply(t, s)
@@ -276,7 +276,7 @@ func TestAUnaryRequestThatIsNotTheInitialOneIsInvalidRequest(t *testing.T) {
 }
 
 func TestASubscriptionTakesNoPermit(t *testing.T) {
-	updates, app, s := watching(t, fakehub.Start(t), nil, MaxConcurrent(1))
+	updates, app, s := watching(t, fakehub.Start(t), nil, MaxConcurrentHandlers(1))
 	open(t, updates, s, "w#1", "t")
 	s.Nothing(t, 200*ms, "permits") // nothing to give back: it took none
 	is(t, app.inflight.count(), 0)  // and no handler is counted for it
@@ -291,13 +291,13 @@ func TestNothingAfterCancelForAStreamOrAGatherTarget(t *testing.T) {
 	hub := fakehub.Start(t)
 	started := make(chan struct{}, 1)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleStream(app, listOrders), nil)
-		is(t, HandleQuery(app, func(ctx context.Context, _ GetOrder) (Receipt, error) {
+		is(t, StreamingQueryHandler(app, listOrders), nil)
+		is(t, QueryHandler(app, func(ctx context.Context, _ GetOrder) (Receipt, error) {
 			started <- struct{}{}
 			<-ctx.Done()
 			return Receipt{OrderID: "late"}, nil // answered after the Cancel: dropped
 		}), nil)
-		is(t, HandleCommand(app, place), nil)
+		is(t, CommandHandler(app, place), nil)
 	})
 	s.Send(t, streamRequest("s#1", 1, `{"count":5}`))
 	is(t, nextPart(t, s).GetSeq(), uint64(1))
@@ -341,10 +341,10 @@ func TestConcurrentEmitCancelAndComplete(t *testing.T) {
 	halt := sync.OnceFunc(func() { close(stop) })
 	var updates *Updates[WatchOrders, OrderUpdate]
 	app, s := serving(t, fakehub.Start(t), func(app *App) {
-		u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+		u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 		is(t, err, nil)
 		updates = u
-		is(t, HandleCommand(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
+		is(t, CommandHandler(app, func(ctx context.Context, p PlaceOrder) (Receipt, error) {
 			halt()
 			return place(ctx, p)
 		}), nil)
@@ -433,56 +433,56 @@ func TestConcurrentEmitCancelAndComplete(t *testing.T) {
 	alive(t, s, "r-1")
 }
 
-func TestHandleSubscriptionRegistersAQueryType(t *testing.T) {
+func TestSubscriptionQueryHandlerRegistersAQueryType(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+	app := newApp(t, HubAddress(hub.Addr()))
+	u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 	is(t, err, nil)
 	is(t, u != nil, true)
-	_, err = HandleSubscription[GetStock, Stock, Stock](app, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared())
+	_, err = SubscriptionQueryHandler[GetStock, Stock, Stock](app, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared())
 	is(t, err, nil)
-	if _, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders); err == nil {
+	if _, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders); err == nil {
 		t.Fatal("a subscription type registered twice was accepted")
 	}
-	if err := HandleQuery(app, func(context.Context, WatchOrders) (Empty, error) { return Empty{}, nil }); err == nil {
+	if err := QueryHandler(app, func(context.Context, WatchOrders) (Empty, error) { return Empty{}, nil }); err == nil {
 		t.Fatal("a type registered both as a subscription query and a query was accepted")
 	}
-	if _, err := HandleSubscription[GetOrder, Receipt, Receipt](app, nil); err == nil {
+	if _, err := SubscriptionQueryHandler[GetOrder, Receipt, Receipt](app, nil); err == nil {
 		t.Fatal("a nil initial handler was accepted")
 	}
-	if _, err := HandleSubscription[Message, Receipt, Receipt](app, func(context.Context, Message) (Receipt, error) { return Receipt{}, nil }); err == nil {
+	if _, err := SubscriptionQueryHandler[Message, Receipt, Receipt](app, func(context.Context, Message) (Receipt, error) { return Receipt{}, nil }); err == nil {
 		t.Fatal("an interface type parameter was accepted")
 	}
-	if _, err := HandleSubscription[GetOrder, Receipt, Receipt](nil, get); err == nil {
+	if _, err := SubscriptionQueryHandler[GetOrder, Receipt, Receipt](nil, get); err == nil {
 		t.Fatal("a registration on a nil App was accepted")
 	}
 	is(t, app.Start(context.Background()) != nil, true) // the registration errors are kept
 
-	app2 := newApp(t, Hubs(hub.Addr()))
-	_, err = HandleSubscription[WatchOrders, OrderView, OrderUpdate](app2, watchOrders)
+	app2 := newApp(t, HubAddress(hub.Addr()))
+	_, err = SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app2, watchOrders)
 	is(t, err, nil)
-	_, err = HandleSubscription[GetStock, Stock, Stock](app2, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared())
+	_, err = SubscriptionQueryHandler[GetStock, Stock, Stock](app2, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared())
 	is(t, err, nil)
 	is(t, app2.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, strings.Join(r.GetQueryTypes(), ","), "orders.WatchOrders")
 	is(t, strings.Join(r.GetSharedQueryTypes(), ","), "orders.GetStock")
-	if _, err := HandleSubscription[GetOrder, Receipt, Receipt](app2, func(context.Context, GetOrder) (Receipt, error) { return Receipt{}, nil }); !errors.Is(err, ErrRegistrationClosed) {
+	if _, err := SubscriptionQueryHandler[GetOrder, Receipt, Receipt](app2, func(context.Context, GetOrder) (Receipt, error) { return Receipt{}, nil }); !errors.Is(err, ErrRegistrationClosed) {
 		t.Fatalf("got %v, want ErrRegistrationClosed", err)
 	}
 }
 
 func TestMaxSubscriptionsMustBePositive(t *testing.T) {
 	for _, n := range []int{0, -1} {
-		_, err := New(Service("orders-service"), Hubs("localhost:7000"), MaxSubscriptions(n))
+		_, err := New(ServiceName("orders-service"), HubAddress("localhost:7000"), MaxSubscriptions(n))
 		if err == nil || !strings.Contains(err.Error(), "MaxSubscriptions") {
 			t.Fatalf("MaxSubscriptions(%d): got %v, want an error naming it", n, err)
 		}
 	}
-	app, err := New(Service("orders-service"), Hubs("localhost:7000"))
+	app, err := New(ServiceName("orders-service"), HubAddress("localhost:7000"))
 	is(t, err, nil)
 	is(t, app.cfg.maxSubscriptions, 1024)
-	app, err = New(Service("orders-service"), Hubs("localhost:7000"), MaxSubscriptions(3))
+	app, err = New(ServiceName("orders-service"), HubAddress("localhost:7000"), MaxSubscriptions(3))
 	is(t, err, nil)
 	is(t, app.cfg.maxSubscriptions, 3)
 }
@@ -556,12 +556,12 @@ func brittle(t *testing.T, opts ...Option) (*Updates[BrittleWatch, OrderUpdate],
 	t.Helper()
 	var updates *Updates[BrittleWatch, OrderUpdate]
 	app, s := serving(t, fakehub.Start(t), func(app *App) {
-		u, err := HandleSubscription[BrittleWatch, OrderView, OrderUpdate](app, func(_ context.Context, q BrittleWatch) (OrderView, error) {
+		u, err := SubscriptionQueryHandler[BrittleWatch, OrderView, OrderUpdate](app, func(_ context.Context, q BrittleWatch) (OrderView, error) {
 			return OrderView{Topic: q.Topic}, nil
 		})
 		is(t, err, nil)
 		updates = u
-		is(t, HandleCommand(app, place), nil)
+		is(t, CommandHandler(app, place), nil)
 	}, opts...)
 	return updates, app, s
 }
@@ -632,7 +632,7 @@ func topicOf(tp string) func(BrittleWatch) bool {
 func TestUpdatesAreTyped(t *testing.T) {
 	var updates *Updates[WatchOrders, OrderUpdate]
 	_, s := serving(t, fakehub.Start(t), func(app *App) {
-		u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+		u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 		is(t, err, nil)
 		updates = u
 	})
@@ -675,10 +675,10 @@ func TestShutdownEndsTheSubscriptionsBeforeTheHandlerDrain(t *testing.T) {
 	started := make(chan struct{})
 	var updates *Updates[WatchOrders, OrderUpdate]
 	app, s := serving(t, fakehub.Start(t), func(app *App) {
-		u, err := HandleSubscription[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
+		u, err := SubscriptionQueryHandler[WatchOrders, OrderView, OrderUpdate](app, watchOrders)
 		is(t, err, nil)
 		updates = u
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 			close(started)
 			<-release
 			return Empty{}, nil

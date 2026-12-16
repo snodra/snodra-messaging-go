@@ -81,9 +81,9 @@ func newProbe(s settings, family string, logger *slog.Logger) (*probe, error) {
 		noticeWatch: map[string]int{},
 	}
 	app, err := snodra.New(
-		snodra.Service(serviceName),
-		snodra.Instance(instanceName(s.language, family)),
-		snodra.Hubs(s.hub),
+		snodra.ServiceName(serviceName),
+		snodra.InstanceID(instanceName(s.language, family)),
+		snodra.HubAddress(s.hub),
 		snodra.WithStore(p.store),
 		snodra.WithEventStore(eventStore),
 		snodra.EventsSource(p.source),
@@ -173,40 +173,40 @@ func buildStores(s settings, family string) (snodra.MessageStore, snodra.EventSt
 // the event-store dead-letter mode, the handler a replay must not run again.
 func (p *probe) register() error {
 	for _, handler := range []func(*snodra.App) error{
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.who) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.publish) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.publishRaw) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.state) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.controlSet) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.poison) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.allow) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaPublish) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaState) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaDispatch) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaLease) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaRelease) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaNotice) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaSlow) },
-		func(app *snodra.App) error { return snodra.HandleCommand(app, p.sagaFail) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.who) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.publish) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.publishRaw) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.state) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.controlSet) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.poison) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.allow) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaPublish) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaState) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaDispatch) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaLease) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaRelease) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaNotice) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaSlow) },
+		func(app *snodra.App) error { return snodra.CommandHandler(app, p.sagaFail) },
 	} {
 		if err := handler(p.app); err != nil {
 			return err
 		}
 	}
-	if err := snodra.HandleEvent(p.app, p.onPlaced, snodra.InProcessor(processorName(p.family))); err != nil {
+	if err := snodra.EventHandler(p.app, p.onPlaced, snodra.ProcessingGroup(processorName(p.family))); err != nil {
 		return err
 	}
 	// The opt-out handler proves a replay skips what it may not run again.
-	if err := snodra.HandleEvent(p.app, p.onPlacedOptOut,
-		snodra.InProcessor(processorName(p.family)), snodra.DisallowReplay()); err != nil {
+	if err := snodra.EventHandler(p.app, p.onPlacedOptOut,
+		snodra.ProcessingGroup(processorName(p.family)), snodra.DisallowReplay()); err != nil {
 		return err
 	}
 	// The ordinary notice handler runs from the local SagaCommandFailed dispatch; it also makes
 	// the default processor report the notice type.
-	if err := snodra.HandleEvent(p.app, p.onNotice); err != nil {
+	if err := snodra.EventHandler(p.app, p.onNotice); err != nil {
 		return err
 	}
-	if err := snodra.HandleReset(p.app, processorName(p.family), p.onReset); err != nil {
+	if err := snodra.ResetHandler(p.app, processorName(p.family), p.onReset); err != nil {
 		return err
 	}
 	return snodra.HandleSaga(p.app, SagaType, func(definition *snodra.SagaDefinition[InteropSagaState]) {
@@ -545,13 +545,13 @@ func (p *probe) onSagaStarted(ctx context.Context, saga *snodra.SagaContext, sta
 	state.Mode = event.Mode
 	state.StartedBy = p.language
 	state.DeadlineScheduledBy = p.language
-	saga.Associate(SagaAssociationKey, event.OrderID)
+	saga.AssociateWith(SagaAssociationKey, event.OrderID)
 	if event.Mode == "deadline" {
 		delay := 2 * time.Second
 		if event.DeadlineDelayMs > 0 {
 			delay = time.Duration(event.DeadlineDelayMs) * time.Millisecond
 		}
-		if _, err := saga.Schedule(delay, SagaDeadlineName, SagaDeadlinePayload{
+		if _, err := saga.Deadlines().Schedule(delay, SagaDeadlineName, SagaDeadlinePayload{
 			OrderID: event.OrderID, Run: event.Run, Family: event.Family,
 		}); err != nil {
 			return fmt.Errorf("schedule the saga deadline: %w", err)
@@ -626,7 +626,7 @@ func (p *probe) sagaFail(ctx context.Context, command SagaFail) (SagaFailReply, 
 // sagaSlow holds the dispatch lease while it works: it tells the driver which language's
 // instance runs it, then waits long enough for the other language's lease probe.
 func (p *probe) sagaSlow(ctx context.Context, command SagaSlow) (SagaSlowReply, error) {
-	if _, err := snodra.Send[snodra.Empty](ctx, p.app, SagaSlowStarted{
+	if _, err := snodra.Send[snodra.Empty](ctx, p.app.Commands(), SagaSlowStarted{
 		SagaID: command.SagaID, OrderID: command.OrderID, Language: p.language,
 	}); err != nil {
 		return SagaSlowReply{}, fmt.Errorf("tell the driver the slow command started: %w", err)

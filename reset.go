@@ -32,25 +32,25 @@ type ResetContext struct {
 	Ranges      []ReplayRange
 }
 
-// HandleReset registers h as a reset handler of processor (the [DefaultProcessor] or a named
+// ResetHandler registers h as a reset handler of processor (the [DefaultProcessor] or a named
 // one): every reset of that processor runs its handlers, in registration order, when anything
 // replays, before any marker or position moves. Reset handlers are registered before [App.Start],
 // like event handlers, and a processor with a reset handler needs an event handler in it.
 //
 //	A reset handler clears the projections a replay will rebuild, so the replayed events apply
 //	to empty state; it sees the target and the replay ranges of the reset.
-func HandleReset(app *App, processor string, h func(context.Context, ResetContext) error) error {
+func ResetHandler(app *App, processor string, h func(context.Context, ResetContext) error) error {
 	if app == nil {
 		return errors.New("snodra: registration on a nil App")
 	}
 	name := strings.TrimSpace(processor)
 	switch {
 	case name == "":
-		return errors.New("snodra: HandleReset needs a processor name")
+		return errors.New("snodra: ResetHandler needs a processor name")
 	case name != DefaultProcessor && !processorName.MatchString(name):
-		return fmt.Errorf("snodra: HandleReset(%q): a processor name matches [a-z0-9][a-z0-9-]{0,47}", name)
+		return fmt.Errorf("snodra: ResetHandler(%q): a processor name matches [a-z0-9][a-z0-9-]{0,47}", name)
 	case h == nil:
-		return fmt.Errorf("snodra: HandleReset(%s): nil reset handler", name)
+		return fmt.Errorf("snodra: ResetHandler(%s): nil reset handler", name)
 	}
 	app.mu.Lock()
 	defer app.mu.Unlock()

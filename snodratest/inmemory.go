@@ -29,7 +29,7 @@ const inMemoryPoll = 20 * time.Millisecond
 //
 // The app runs without a hub ([snodra.HubDisabled]): a command or point query of a type the
 // service handles itself is answered in-process, any other fails at once as NO_HANDLER
-// ([snodra.Error], never retried), a [snodra.Gather], [snodra.Stream] or [snodra.Subscribe] fails
+// ([snodra.Error], never retried), a [snodra.ScatterGather], [snodra.Stream] or [snodra.Subscribe] fails
 // at once as never sent ([snodra.ErrNeverSent]: no hub can take it), and [snodra.App.Ready],
 // which waits for every hub, never reports ready (it returns when its context ends or the app
 // stops).
@@ -51,9 +51,9 @@ func NewInMemory(t testing.TB, register func(*snodra.App) error, opts ...snodra.
 	t.Helper()
 	m := &InMemory{tb: t, store: snodra.NewMemoryMessageStore(), events: snodra.NewMemoryEventStore()}
 	logs := &testLog{tb: t}
-	all := append([]snodra.Option{snodra.Service(InMemoryService), snodra.Logger(slog.New(slog.NewTextHandler(logs, nil))),
+	all := append([]snodra.Option{snodra.ServiceName(InMemoryService), snodra.Logger(slog.New(slog.NewTextHandler(logs, nil))),
 		snodra.WithStore(m.store), snodra.WithEventStore(m.events)}, opts...)
-	all = append(all, snodra.HubDisabled())
+	all = append(all, snodra.HubEnabled(false))
 	app, err := snodra.New(all...)
 	if err != nil {
 		t.Fatalf("snodratest: the in-memory app: %v", err)
@@ -184,7 +184,7 @@ func (m *InMemory) Processed() []string {
 }
 
 // AwaitProcessed waits until processor has handled the event eventID (its marker is committed), at
-// most within. A handler runs in [snodra.DefaultProcessor] unless [snodra.InProcessor] names
+// most within. A handler runs in [snodra.DefaultProcessor] unless [snodra.ProcessingGroup] names
 // another; "" is the default processor.
 func (m *InMemory) AwaitProcessed(eventID, processor string, within time.Duration) {
 	m.tb.Helper()

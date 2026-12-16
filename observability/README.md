@@ -35,8 +35,8 @@ It needs Go 1.26 or later and depends on the core module of the same version and
 
 ```go
 app, err := snodra.New(
-	snodra.Service("orders-service"),
-	snodra.Hubs("snodra-server:7000"),
+	snodra.ServiceName("orders-service"),
+	snodra.HubAddress("snodra-server:7000"),
 	snodra.Telemetry(observability.New()), // uses the global OpenTelemetry providers
 )
 ```

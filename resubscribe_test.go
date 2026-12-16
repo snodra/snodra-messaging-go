@@ -111,7 +111,7 @@ func runResubscribeScript(t *testing.T, script []scriptStep) []time.Duration {
 	app := eventsApp(t, WithStore(NewMemoryMessageStore()), WithEventStore(events),
 		withEventSettings(settings), OutboxEnabled(false))
 	app.now = func() time.Time { return time.Unix(0, clock.Load()) }
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {

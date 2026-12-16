@@ -10,10 +10,10 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
 
-// HandleStream registers h as the handler of the streaming query type Q, by Q's MessageType: a
+// StreamingQueryHandler registers h as the handler of the streaming query type Q, by Q's MessageType: a
 // request in mode STREAMING is answered by the items h sends with its [StreamWriter], one
 // ReplyPart each, numbered 1, 2, 3, ..., then one ReplyEnd when h returns (with h's error, as
-// [HandleQuery] maps it, when it returns one). Q is registered in Register.query_types (with
+// [QueryHandler] maps it, when it returns one). Q is registered in Register.query_types (with
 // [Shared], in Register.shared_query_types); a unary request of Q is answered INVALID_REQUEST.
 //
 // The items go out under the caller's credit: [StreamWriter.Send] waits for credit, at most
@@ -22,9 +22,9 @@ import (
 // hub stream is lost, h's context is cancelled, Send fails and nothing more is sent, whatever h
 // returns. The request holds its handler slot and its permit until h returns.
 //
-// Registration errors are those of [HandleCommand].
+// Registration errors are those of [CommandHandler].
 // See https://snodra.damoreira.com/docs/library-authors/protocol/ (Streaming).
-func HandleStream[Q Message, T any](app *App, h func(context.Context, Q, *StreamWriter[T]) error, opts ...HandlerOption) error {
+func StreamingQueryHandler[Q Message, T any](app *App, h func(context.Context, Q, *StreamWriter[T]) error, opts ...HandlerOption) error {
 	if app == nil {
 		return errors.New("snodra: registration on a nil App")
 	}
@@ -55,7 +55,7 @@ func streamInvokerOf[Q Message, T any](h func(context.Context, Q, *StreamWriter[
 	}
 }
 
-// StreamWriter sends the items of one streaming request ([HandleStream]). It is safe for
+// StreamWriter sends the items of one streaming request ([StreamingQueryHandler]). It is safe for
 // concurrent use; the items go out in the order Send is called.
 type StreamWriter[T any] struct {
 	out   *streamOut

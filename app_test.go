@@ -14,7 +14,7 @@ import (
 
 func TestRunReturnsNilOnCancel(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
+	app := newApp(t, HubAddress(hub.Addr()))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -47,33 +47,33 @@ func TestNewRefusesBadSettings(t *testing.T) {
 			t.Fatalf("error %q does not mention %q", err, want)
 		}
 	}
-	refused("SNODRA_SERVICE_NAME", Hubs(hub))
-	refused("MaxConcurrent", Service("orders-service"), Hubs(hub), MaxConcurrent(0))
-	refused("ReconnectBackoff", Service("orders-service"), Hubs(hub), ReconnectBackoff(0, time.Second))
-	refused("ReconnectBackoff", Service("orders-service"), Hubs(hub), ReconnectBackoff(2*s, time.Second))
-	refused("SNODRA_SERVER_ADDRESS", Service("orders-service"))
-	refused("SNODRA_SERVER_ADDRESS", Service("orders-service"), Hubs(""))
-	refused("SNODRA_SERVER_ADDRESS", Service("orders-service"), Hubs("no-port"))
-	refused("Instance", Service("orders-service"), Hubs(hub), Instance(""))
+	refused("SNODRA_SERVICE_NAME", HubAddress(hub))
+	refused("MaxConcurrentHandlers", ServiceName("orders-service"), HubAddress(hub), MaxConcurrentHandlers(0))
+	refused("ReconnectBackoff", ServiceName("orders-service"), HubAddress(hub), ReconnectBackoff(0, time.Second))
+	refused("ReconnectBackoff", ServiceName("orders-service"), HubAddress(hub), ReconnectBackoff(2*s, time.Second))
+	refused("SNODRA_SERVER_ADDRESS", ServiceName("orders-service"))
+	refused("SNODRA_SERVER_ADDRESS", ServiceName("orders-service"), HubAddress(""))
+	refused("SNODRA_SERVER_ADDRESS", ServiceName("orders-service"), HubAddress("no-port"))
+	refused("Instance", ServiceName("orders-service"), HubAddress(hub), InstanceID(""))
 }
 
 // Any reconnect backoff with 0 < min <= max is accepted: a maximum above the specification's 5 s
 // is not refused, and a refusal's wait is not floored at 1 s (SG-16).
 func TestABackoffOutsideTheSpecificationIsAccepted(t *testing.T) {
-	app, err := New(Service("orders-service"), Hubs("127.0.0.1:7000"), ReconnectBackoff(1*s, 60*s))
+	app, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:7000"), ReconnectBackoff(1*s, 60*s))
 	is(t, err, nil)
 	is(t, app.cfg.timings.backoffMax, 60*s)
 	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
 	t.Setenv("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "50")
 	t.Setenv("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS", "100")
-	app, err = New(FromEnv(), Hubs("127.0.0.1:7000"))
+	app, err = New(FromEnv(), HubAddress("127.0.0.1:7000"))
 	is(t, err, nil)
 	is(t, app.cfg.timings.backoffMax, 100*ms)
 }
 
 func TestASecondShutdownReturnsTheFirstResult(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -86,7 +86,7 @@ func TestASecondShutdownReturnsTheFirstResult(t *testing.T) {
 
 func TestRunReportsAFailedShutdown(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
+	app := newApp(t, HubAddress(hub.Addr()))
 	done := make(chan error, 1)
 	go func() { done <- app.Run(context.Background()) }()
 	s := hub.Next(t)
@@ -103,20 +103,20 @@ func TestRunReportsAFailedShutdown(t *testing.T) {
 }
 
 func TestNewDefaults(t *testing.T) {
-	app, err := New(Service("orders-service"), Hubs("static://hub-1:7000", "hub-2:7000", "hub-1:7000"))
+	app, err := New(ServiceName("orders-service"), HubAddress("static://hub-1:7000", "hub-2:7000", "hub-1:7000"))
 	is(t, err, nil)
 	is(t, len(app.cfg.instance), 36) // a fresh UUID
 	is(t, strings.Join(app.cfg.hubs, ","), "hub-1:7000,hub-2:7000")
 	is(t, app.cfg.maxConcurrent, 256)
 	is(t, app.cfg.loadFactor, uint32(100))
-	other, err := New(Service("orders-service"), Hubs("hub-1:7000"))
+	other, err := New(ServiceName("orders-service"), HubAddress("hub-1:7000"))
 	is(t, err, nil)
 	is(t, other.cfg.instance != app.cfg.instance, true)
 }
 
 func TestStartTwiceAndAfterShutdownIsRefused(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	is(t, app.Start(context.Background()) != nil, true)
 	is(t, app.Shutdown(ctxWithin(t, 5*time.Second)), nil)
 	is(t, app.Shutdown(ctxWithin(t, 5*time.Second)), nil) // a second Shutdown is a no-op
@@ -126,7 +126,7 @@ func TestStartTwiceAndAfterShutdownIsRefused(t *testing.T) {
 
 func TestReadyWaitsForEveryHub(t *testing.T) {
 	fast, slow := fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(fast.Addr(), slow.Addr()))
+	app := startApp(t, HubAddress(fast.Addr(), slow.Addr()))
 	fs := fast.Next(t)
 	fs.RecvRegister(t)
 	fs.Ack(t, fakehub.Ack("hub-1"))
@@ -145,7 +145,7 @@ func TestReadyWaitsForEveryHub(t *testing.T) {
 
 	// A context that ends first is its error.
 	alone := fakehub.Start(t)
-	waiting := startApp(t, Hubs(alone.Addr()))
+	waiting := startApp(t, HubAddress(alone.Addr()))
 	alone.Next(t).RecvRegister(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*ms)
 	defer cancel()
@@ -154,7 +154,7 @@ func TestReadyWaitsForEveryHub(t *testing.T) {
 
 func TestARefusalEndsTheWait(t *testing.T) {
 	accepting, refusing := fakehub.Start(t), fakehub.Start(t)
-	app := startApp(t, Hubs(accepting.Addr(), refusing.Addr()))
+	app := startApp(t, HubAddress(accepting.Addr(), refusing.Addr()))
 	as := accepting.Next(t)
 	as.RecvRegister(t)
 	as.Ack(t, fakehub.Ack("hub-1"))
@@ -189,7 +189,7 @@ func TestARefusalEndsTheWait(t *testing.T) {
 // The error names the hub by its address, also once its id is known (Rejection.Hub is the id).
 func TestTheWaitErrorNamesTheHubByItsAddress(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-7"))
@@ -214,7 +214,7 @@ func TestTheWaitErrorNamesTheHubByItsAddress(t *testing.T) {
 // A Ready after Shutdown is the shutdown's error, also when every hub had acknowledged.
 func TestReadyAfterShutdownIsTheShutdownError(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := startApp(t, Hubs(hub.Addr()))
+	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)
 	s.RecvRegister(t)
 	s.Ack(t, fakehub.Ack("hub-1"))
@@ -233,7 +233,7 @@ func TestHandlersInFlightAndTheIdleWait(t *testing.T) {
 	release := make(chan struct{})
 	running := make(chan struct{}, 1)
 	app, s := serving(t, hub, func(app *App) {
-		is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+		is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 			running <- struct{}{}
 			<-release
 			return Empty{}, nil

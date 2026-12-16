@@ -60,7 +60,7 @@ func TestTheLedgerSurvivesItsCountersWrapping(t *testing.T) {
 
 func TestOnePermitComesBackAtOnce(t *testing.T) {
 	hub := fakehub.Start(t)
-	_, s := serving(t, hub, func(app *App) { is(t, HandleCommand(app, place), nil) }, MaxConcurrent(1))
+	_, s := serving(t, hub, func(app *App) { is(t, CommandHandler(app, place), nil) }, MaxConcurrentHandlers(1))
 	var gaps []time.Duration
 	for i := 0; i < 10; i++ {
 		s.Send(t, command("r-"+string(rune('a'+i)), "orders.PlaceOrder", `{}`))
@@ -77,7 +77,7 @@ func TestOnePermitComesBackAtOnce(t *testing.T) {
 
 func TestPermitsAreBatchedFor50ms(t *testing.T) {
 	hub := fakehub.Start(t)
-	_, s := serving(t, hub, func(app *App) { is(t, HandleCommand(app, place), nil) }, MaxConcurrent(64))
+	_, s := serving(t, hub, func(app *App) { is(t, CommandHandler(app, place), nil) }, MaxConcurrentHandlers(64))
 	s.Send(t, command("r-1", "orders.PlaceOrder", `{}`))
 	s.RecvReply(t)
 	replied := time.Now()
@@ -87,7 +87,7 @@ func TestPermitsAreBatchedFor50ms(t *testing.T) {
 
 func TestSixteenPendingGrantsGoAtOnce(t *testing.T) {
 	hub := fakehub.Start(t)
-	_, s := serving(t, hub, func(app *App) { is(t, HandleCommand(app, place), nil) }, MaxConcurrent(64))
+	_, s := serving(t, hub, func(app *App) { is(t, CommandHandler(app, place), nil) }, MaxConcurrentHandlers(64))
 	for i := 0; i < 16; i++ {
 		s.Send(t, command("r-"+string(rune('a'+i)), "orders.PlaceOrder", `{}`))
 	}
@@ -100,8 +100,8 @@ func TestSixteenPendingGrantsGoAtOnce(t *testing.T) {
 
 func TestPermitsGoBackOnTheArrivalStream(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)
-	app := newApp(t, Hubs(a.Addr(), b.Addr()), MaxConcurrent(1))
-	is(t, HandleCommand(app, place), nil)
+	app := newApp(t, HubAddress(a.Addr(), b.Addr()), MaxConcurrentHandlers(1))
+	is(t, CommandHandler(app, place), nil)
 	is(t, app.Start(context.Background()), nil)
 	sa, sb := a.Next(t), b.Next(t)
 	sa.RecvRegister(t)

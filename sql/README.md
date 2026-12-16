@@ -40,7 +40,7 @@ if err != nil {
 	return err
 }
 defer func() { _ = store.Close() }() // after the app shut down
-app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv(),
 	snodra.WithStore(store),       // the outbox, the markers and every other message-store port
 	snodra.WithEventStore(events), // where the relay publishes and the processors read
 )
@@ -71,7 +71,7 @@ recorded with that context joins it, so the service's rows and the library's com
 `store.Tx` returns the `*sql.Tx` a handler received, for the service's own writes:
 
 ```go
-err := snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (snodra.Empty, error) {
+err := snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (snodra.Empty, error) {
 	txctx, tx, err := store.Begin(ctx)
 	if err != nil {
 		return snodra.Empty{}, err
@@ -85,7 +85,7 @@ err := snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (snod
 	if _, err := sqlTx.ExecContext(txctx, "INSERT INTO orders (id) VALUES ($1)", cmd.OrderID); err != nil { // ? on MySQL
 		return snodra.Empty{}, err
 	}
-	err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
+	err = snodra.Publish(txctx, app.Events(), OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
 	if err != nil {
 		return snodra.Empty{}, err
 	}

@@ -109,16 +109,16 @@ func readEnv(getenv func(string) string) (env, error) {
 // options are the library's settings for e.
 func (e env) options() []snodra.Option {
 	opts := []snodra.Option{
-		snodra.Service(e.service),
-		snodra.Instance(e.instance),
-		snodra.Hubs(e.hubs...),
-		snodra.MaxConcurrent(e.capacity),
+		snodra.ServiceName(e.service),
+		snodra.InstanceID(e.instance),
+		snodra.HubAddress(e.hubs...),
+		snodra.MaxConcurrentHandlers(e.capacity),
 		// The runner checks what reaches the hub: a send to one of the service's own types must
 		// go through it, not be answered in-process.
 		snodra.AlwaysRouteThroughHub(true),
 	}
 	if e.retry != nil {
-		opts = append(opts, snodra.DefaultRetry(*e.retry))
+		opts = append(opts, snodra.Retry(*e.retry))
 	}
 	if e.jwksURL != "" {
 		opts = append(opts, snodra.JWKS(e.jwksURL, e.issuer))

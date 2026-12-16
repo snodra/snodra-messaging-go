@@ -17,7 +17,7 @@ const (
 	// idempotencyKeyHeader is the header a saga's command carries and an idempotent adapter uses
 	// by default: the caller's key for one external call.
 	idempotencyKeyHeader = "idempotency-key"
-	// externalCallLease is the default of an adapter call's lease ([ExternalCallLease],
+	// externalCallLease is the default of an adapter call's lease ([ExternalCallsLease],
 	// SNODRA_EXTERNAL_CALLS_LEASE_MS): a record still IN_PROGRESS past it belongs to a call that
 	// crashed, and its outcome is unknown. The lease also bounds the record's writes: the writes
 	// before the body together (boundedBegin), and the settlement after it (runIdempotentCall).
@@ -102,20 +102,20 @@ func hasExternalMarker(err error, marker string) bool {
 
 // ExternalIdempotent says the external partner de-duplicates by the idempotency key. A lapsed
 // IN_PROGRESS call (its lease ran out) is then taken over and its body retried; without it, the
-// outcome is unknown and the body is not run again. It applies to [HandleIdempotentCommand]; an
+// outcome is unknown and the body is not run again. It applies to [IdempotentCommandHandler]; an
 // idempotent event handler takes [ExternalIdempotentEvent].
 func ExternalIdempotent() HandlerOption {
 	return func(c *handlerConfig) { c.externalIdempotent = true }
 }
 
 // ExternalIdempotentEvent is [ExternalIdempotent] for an idempotent event handler
-// ([HandleIdempotentEvent]): the partner de-duplicates by the key, so a lapsed call is taken over
-// and its body run again. [HandleEvent] refuses it.
+// ([IdempotentEventHandler]): the partner de-duplicates by the key, so a lapsed call is taken over
+// and its body run again. [EventHandler] refuses it.
 func ExternalIdempotentEvent() EventOption {
 	return func(c *eventConfig) { c.externalIdempotent = true }
 }
 
-// IdempotencyKey derives the idempotency key of an idempotent command ([HandleIdempotentCommand])
+// IdempotencyKey derives the idempotency key of an idempotent command ([IdempotentCommandHandler])
 // from the decoded message and its [MessageInfo] (its id, type, correlation id and headers),
 // instead of the `idempotency-key` header. M must be the command's type. The key names one
 // external call: an adapter that polls puts the attempt in it ("poll:" + jobID + ":" + attempt),
@@ -137,14 +137,14 @@ func IdempotencyKey[M Message](key func(M, MessageInfo) string) HandlerOption {
 func idempotentOnly(cfg handlerConfig, name string) error {
 	switch {
 	case cfg.externalIdempotent:
-		return fmt.Errorf("snodra: ExternalIdempotent applies to HandleIdempotentCommand (%s)", name)
+		return fmt.Errorf("snodra: ExternalIdempotent applies to IdempotentCommandHandler (%s)", name)
 	case cfg.keyType != nil:
-		return fmt.Errorf("snodra: IdempotencyKey applies to HandleIdempotentCommand (%s)", name)
+		return fmt.Errorf("snodra: IdempotencyKey applies to IdempotentCommandHandler (%s)", name)
 	}
 	return nil
 }
 
-// HandleIdempotentCommand registers h as the idempotent handler of the command type C, by C's
+// IdempotentCommandHandler registers h as the idempotent handler of the command type C, by C's
 // MessageType. Each call is recorded in the message store's external calls under its key: the
 // `idempotency-key` header (which a saga's relay sets to `<sagaId>:<seq>`), or what
 // [IdempotencyKey] derives from the message. The first insert wins, a repeat after success
@@ -170,8 +170,8 @@ func idempotentOnly(cfg handlerConfig, name string) error {
 // settlement cannot, the call is an unrecorded success.
 //
 // The handler needs a message store (Start refuses one without) and is registered like
-// [HandleCommand] (guards apply, Shared is refused).
-func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
+// [CommandHandler] (guards apply, Shared is refused).
+func IdempotentCommandHandler[C Message, R any](app *App, h func(context.Context, C) (R, error), opts ...HandlerOption) error {
 	if app == nil {
 		return errors.New("snodra: registration on a nil App")
 	}
@@ -188,15 +188,15 @@ func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context,
 	return app.addHandler(handler, err)
 }
 
-// HandleIdempotentEvent registers h as an idempotent handler of the event type E, an adapter to an
-// external system: it is registered as [HandleEvent] registers a handler (its processor, replay
+// IdempotentEventHandler registers h as an idempotent handler of the event type E, an adapter to an
+// external system: it is registered as [EventHandler] registers a handler (its processor, replay
 // and contract), and its body runs under an external-call record, so a redelivery of the event, or
 // another event with the same key, never reaches the external system twice. key derives the key
 // from the decoded event and its [MessageInfo], for example "ship:" + e.OrderID; a nil key reads
 // the event's `idempotency-key` header, which an event seldom carries. Give two handlers different
 // keys: one key is one external call, whichever handler makes it.
 //
-// The record follows the rules of [HandleIdempotentCommand]. An event whose call succeeded runs
+// The record follows the rules of [IdempotentCommandHandler]. An event whose call succeeded runs
 // nothing again and is handled; a stored permanent failure, an unknown outcome, a call in flight
 // and a blank key fail the attempt like any handler error, so the record is tried again and parked
 // as a dead letter after its attempts. [ExternalIdempotentEvent] says the partner de-duplicates by
@@ -206,7 +206,7 @@ func HandleIdempotentCommand[C Message, R any](app *App, h func(context.Context,
 // [AcceptExternal] calls). A record write that cannot be made within the lease fails the attempt,
 // which is tried again. The handler needs the message
 // store's external calls port: [App.Start] refuses a store without it.
-func HandleIdempotentEvent[E Message](app *App, key func(E, MessageInfo) string, h func(context.Context, E) error, opts ...EventOption) error {
+func IdempotentEventHandler[E Message](app *App, key func(E, MessageInfo) string, h func(context.Context, E) error, opts ...EventOption) error {
 	return registerEvent[E](app, h == nil, true, opts, func(name string, cfg eventConfig) eventInvoker {
 		return idempotentEventInvoker(app, name, key, h, cfg.externalIdempotent)
 	}, funcName(h))

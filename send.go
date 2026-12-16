@@ -27,7 +27,7 @@ type sendConfig struct {
 	initialCredit uint32
 }
 
-// A SendOption configures one [Send], [Query], [Gather], [Stream] or [Subscribe].
+// A SendOption configures one [Send], [ScatterGather], [Stream] or [Subscribe].
 type SendOption func(*sendConfig)
 
 // RoutingKey sends the request with key (Request.routing_key): commands of one type with the
@@ -35,7 +35,7 @@ type SendOption func(*sendConfig)
 // ignore it at the hub.
 func RoutingKey(key string) SendOption { return func(c *sendConfig) { c.routingKey = key } }
 
-// Timeout is this call's timeout, sent as Request.timeout_ms; it wins over [DefaultTimeout]. A
+// Timeout is this call's timeout, sent as Request.timeout_ms; it wins over [RequestTimeout]. A
 // deadline of the call's context that comes sooner is the timeout instead. Without one the hub
 // applies its per-type override or its default request timeout. A negative d fails the call.
 func Timeout(d time.Duration) SendOption {
@@ -48,20 +48,20 @@ func Priority(p int32) SendOption {
 	return func(c *sendConfig) { c.priority, c.hasPriority = p, true }
 }
 
-// Retry is this call's retry policy; it wins over [DefaultRetry]. An invalid policy fails the
+// SendRetry is this call's retry policy; it wins over [Retry]. An invalid policy fails the
 // call before anything is sent.
-func Retry(p RetryPolicy) SendOption { return func(c *sendConfig) { c.retry = &p } }
+func SendRetry(p RetryPolicy) SendOption { return func(c *sendConfig) { c.retry = &p } }
 
-// NoRetry sends this call once, whatever [DefaultRetry] says.
-func NoRetry() SendOption { return Retry(noRetry) }
+// NoRetry sends this call once, whatever [Retry] says.
+func NoRetry() SendOption { return SendRetry(noRetry) }
 
-// MaxResults ends a [Gather] after n successful parts, a [Stream] after n items, or a
+// MaxResults ends a [ScatterGather] after n successful parts, a [Stream] after n items, or a
 // [Subscribe] after n updates, the initial result not counted (Request.max_results): the hub
 // sends the end then and cancels the targets or the handler still working. 0, the default, is
-// no limit. [Send] and [Query] ignore it.
+// no limit. [Send] ignore it.
 func MaxResults(n uint32) SendOption { return func(c *sendConfig) { c.maxResults = n } }
 
-// Send sends the command cmd through a hub to the instance that handles its type and returns the
+// Send sends the message m on bus: on [App.Commands], the command m through a hub to the instance that handles its type and returns the
 // handler's answer decoded as R ([Empty] for a command without a result).
 //
 // A failed call is one of:
@@ -69,7 +69,7 @@ func MaxResults(n uint32) SendOption { return func(c *sendConfig) { c.maxResults
 //     library's own TIMEOUT when no answer came within the hub's bound for the request plus 1 s
 //     (a request still waiting in the library's buffer then is withdrawn and reported as TIMEOUT);
 //   - an [*Error] with [CodeNoHandler] for a command or query of a type the service does not
-//     handle when it runs without a hub ([HubDisabled]): no hub will bring an owner, so the call
+//     handle when it runs without a hub (HubEnabled(false)): no hub will bring an owner, so the call
 //     fails at once, never retried, with "no handler for type <type>";
 //   - [ErrNeverSent] (test with errors.Is): no hub took the request within the call's timeout
 //     (5 s without one: a call made while no hub is acknowledged, or whose stream broke while the
@@ -91,7 +91,7 @@ func MaxResults(n uint32) SendOption { return func(c *sendConfig) { c.maxResults
 //
 // A command of a type this instance handles itself is answered in-process, unless
 // [AlwaysRouteThroughHub] is on: its handler runs on the caller's goroutine under ctx, with no
-// hub, no permit and no handler slot ([MaxConcurrent] does not count it), also before
+// hub, no permit and no handler slot ([MaxConcurrentHandlers] does not count it), also before
 // [App.Start] and after [App.Shutdown]. The handler sees a request with a fresh id, the call's
 // [Header]s and the correlation id (that of the request ctx is handling, else a new one); it acts
 // for the caller the hub path would carry (that of the request ctx is handling when [ForwardJWT]
@@ -99,17 +99,18 @@ func MaxResults(n uint32) SendOption { return func(c *sendConfig) { c.maxResults
 // [Timeout], [Priority] and retries do not apply, and the telemetry records nothing. Its error is
 // the [*Error] the hub would have relayed (a panic is HANDLER_ERROR "handler panicked"); when ctx
 // ended while the handler failed, ctx's error with [ErrOutcomeUnknown], as for a written request.
-func Send[R any](ctx context.Context, app *App, cmd Message, opts ...SendOption) (R, error) {
-	return request[R](ctx, app, hubpb.RequestKind_COMMAND, cmd, opts)
-}
-
-// Query sends the query q through a hub to an instance that handles its type and returns the
-// answer decoded as R. It fails as [Send] does; a query is also retried after an unknown outcome.
-// A query of a type this instance handles itself, not [Shared], is answered in-process as [Send]
-// says; a shared one goes through a hub, which spreads it over every owner, this instance
-// included.
-func Query[R any](ctx context.Context, app *App, q Message, opts ...SendOption) (R, error) {
-	return request[R](ctx, app, hubpb.RequestKind_QUERY, q, opts)
+//
+// Sent on [App.Queries], m is a point query: it fails as a command does, and is also retried
+// after an unknown outcome. A query of a type this instance handles itself, not [Shared], is
+// answered in-process as a command is; a shared one goes through a hub, which spreads it over
+// every owner, this instance included.
+func Send[R any](ctx context.Context, bus Bus, m Message, opts ...SendOption) (R, error) {
+	if bus == nil {
+		var zero R
+		return zero, errors.New("snodra: send on a nil bus")
+	}
+	app, kind := bus.target()
+	return request[R](ctx, app, kind, m, opts)
 }
 
 // request is a call: answered in-process when this instance handles it (see local), else, in a
@@ -120,7 +121,7 @@ func Query[R any](ctx context.Context, app *App, q Message, opts ...SendOption) 
 func request[R any](ctx context.Context, app *App, kind hubpb.RequestKind, m Message, opts []SendOption) (R, error) {
 	var zero R
 	if h := handlingFrom(ctx); h != nil && h.saga {
-		return zero, errors.New("snodra: a saga handler records messages with SagaContext.Send; app-level Send and Query are refused while it handles")
+		return zero, errors.New("snodra: a saga handler records messages with SagaContext.Send; app-level Send is refused while it handles")
 	}
 	if h, typ := app.localHandler(kind, m); h != nil {
 		return local[R](ctx, app, h, kind, typ, m, opts)
@@ -149,7 +150,7 @@ func doRequest[R any](ctx context.Context, app *App, kind hubpb.RequestKind, m M
 	}
 	if app.cfg.withoutHubs {
 		// No hub will bring an owner: answer at once instead of retrying a request nobody can
-		// take. Not in write, which Gather, Stream and Subscribe share, and where NO_HANDLER
+		// take. Not in write, which ScatterGather, Stream and Subscribe share, and where NO_HANDLER
 		// stays retryable because another hub may own the type.
 		return zero, out.typ, noHandlerError(out.typ)
 	}
@@ -434,6 +435,9 @@ type call struct {
 	// parts collects a gather's parts until its end (under pendingCalls.mu); the local guard
 	// bounds how long.
 	parts []*hubpb.ReplyPart
+	// onPart, when set, takes each part of a gather as it arrives instead of parts
+	// (ScatterGatherStream); called under pendingCalls.mu, so it must not block.
+	onPart func(*hubpb.ReplyPart)
 	// written is set (under the stream's mu) when the stream's writer took the request.
 	written bool
 	// on is the stream the request was written to; nil until it was.
@@ -518,6 +522,8 @@ func (p *pendingCalls) part(rp *hubpb.ReplyPart) {
 	defer p.mu.Unlock()
 	switch c := p.byID[rp.GetRequestId()]; {
 	case c == nil:
+	case c.gather && c.onPart != nil:
+		c.onPart(rp)
 	case c.gather:
 		c.parts = append(c.parts, rp)
 	case c.inbox != nil:
@@ -556,6 +562,11 @@ func (p *pendingCalls) end(e *hubpb.ReplyEnd) {
 // the wait for a hub ends, so the attempt lasts at most that plus one hop's guard. A live hub
 // still untried then fails the attempt as never sent, also after a NO_HANDLER.
 func (a *App) attempt(ctx context.Context, tmpl *hubpb.Request, chosen time.Duration) (answer, error) {
+	return a.attemptGather(ctx, tmpl, chosen, nil)
+}
+
+// attemptGather is attempt, a gather's parts handed to onPart as they arrive when it is set.
+func (a *App) attemptGather(ctx context.Context, tmpl *hubpb.Request, chosen time.Duration, onPart func(*hubpb.ReplyPart)) (answer, error) {
 	typ := tmpl.GetType()
 	id := uuid.New()
 	defer a.calls.remove(id)
@@ -571,7 +582,7 @@ func (a *App) attempt(ctx context.Context, tmpl *hubpb.Request, chosen time.Dura
 			}
 			return answer{}, fmt.Errorf("%w: no hub took '%s' within %v", ErrNeverSent, typ, hubWait(chosen))
 		}
-		c := &call{id: id, answer: make(chan answer, 1), gather: tmpl.GetMode() == hubpb.RequestMode_SCATTER_GATHER}
+		c := &call{id: id, answer: make(chan answer, 1), gather: tmpl.GetMode() == hubpb.RequestMode_SCATTER_GATHER, onPart: onPart}
 		ref, guard, conn, err := a.write(ctx, tmpl, chosen, deadline, c, &tried)
 		if err != nil {
 			if noHandler != nil && ctx.Err() == nil {

@@ -40,10 +40,10 @@ func endOf(id string, parts, failed, timedOut uint32) *hubpb.ServerMessage {
 	}}}
 }
 
-func TestGatherCollectsThePartsUntilTheEnd(t *testing.T) {
+func TestScatterGatherCollectsThePartsUntilTheEnd(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	gathered := async(func() (*Gathered[Stock], error) {
-		return Gather[Stock](context.Background(), app, GetStock{SKU: "sku-1"}, RoutingKey("ignored"))
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{SKU: "sku-1"}, RoutingKey("ignored"))
 	})
 	r := s.RecvRequest(t)
 	is(t, r.GetMode(), hubpb.RequestMode_SCATTER_GATHER)
@@ -85,10 +85,10 @@ func TestGatherCollectsThePartsUntilTheEnd(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestGatherSendsMaxResults(t *testing.T) {
+func TestScatterGatherSendsMaxResults(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	gathered := async(func() (*Gathered[Stock], error) {
-		return Gather[Stock](context.Background(), app, GetStock{}, MaxResults(2))
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{}, MaxResults(2))
 	})
 	r := s.RecvRequest(t)
 	is(t, r.GetMaxResults(), uint32(2))
@@ -104,10 +104,10 @@ func TestGatherSendsMaxResults(t *testing.T) {
 	is(t, o.value.Targets, 2)
 }
 
-func TestGatherCountsTheTimedOutTargets(t *testing.T) {
+func TestScatterGatherCountsTheTimedOutTargets(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	gathered := async(func() (*Gathered[Stock], error) {
-		return Gather[Stock](context.Background(), app, GetStock{}, Timeout(1500*ms))
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{}, Timeout(1500*ms))
 	})
 	r := s.RecvRequest(t)
 	is(t, r.GetMaxResults(), uint32(0))
@@ -126,7 +126,9 @@ func TestFramesAfterTheGatherEndedAreIgnored(t *testing.T) {
 	app, _, s := sending(t, &hubpb.RegisterAck{HubId: "hub-1", HeartbeatIntervalMs: 3000, HeartbeatTimeoutMs: 10000,
 		DefaultTimeoutMs: 200, MaxTimeoutMs: 200})
 	// After the end: a part and a second end of the same gather change nothing.
-	gathered := async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered := async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	r := s.RecvRequest(t)
 	s.Send(t, partOf(r.GetId(), 0, "B", "b1", `{"count":1}`, nil))
 	s.Send(t, endOf(r.GetId(), 1, 0, 0))
@@ -137,7 +139,9 @@ func TestFramesAfterTheGatherEndedAreIgnored(t *testing.T) {
 	s.Send(t, endOf(r.GetId(), 2, 0, 0)) // harmless: the clean gather at the end proves it
 
 	// After the local guard fired (the hub's bound, 200 ms, plus 1 s).
-	gathered = async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered = async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	guarded := s.RecvRequest(t)
 	o = await(t, gathered)
 	var e *Error
@@ -148,7 +152,7 @@ func TestFramesAfterTheGatherEndedAreIgnored(t *testing.T) {
 
 	// After the caller cancelled.
 	ctx, cancel := context.WithCancel(context.Background())
-	gathered = async(func() (*Gathered[Stock], error) { return Gather[Stock](ctx, app, GetStock{}) })
+	gathered = async(func() (*Gathered[Stock], error) { return ScatterGather[Stock](ctx, app.Queries(), GetStock{}) })
 	cancelled := s.RecvRequest(t)
 	cancel()
 	o = await(t, gathered)
@@ -157,7 +161,9 @@ func TestFramesAfterTheGatherEndedAreIgnored(t *testing.T) {
 	s.Send(t, endOf(cancelled.GetId(), 1, 0, 0))
 
 	// None of them reached a later gather, and nothing is left waiting.
-	gathered = async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered = async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	later := s.RecvRequest(t)
 	s.Send(t, endOf(later.GetId(), 0, 0, 0))
 	o = await(t, gathered)
@@ -168,7 +174,9 @@ func TestFramesAfterTheGatherEndedAreIgnored(t *testing.T) {
 
 func TestAPartThatDoesNotDecodeIsAFailedPart(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	gathered := async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered := async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	r := s.RecvRequest(t)
 	s.Send(t, partOf(r.GetId(), 0, "B", "b1", `{"count":"many"}`, nil))
 	s.Send(t, partOf(r.GetId(), 1, "B", "b2", ``, nil)) // an empty payload reads as {}
@@ -185,9 +193,11 @@ func TestAPartThatDoesNotDecodeIsAFailedPart(t *testing.T) {
 	is(t, o.value.Failed, 1) // counted from the parts
 }
 
-func TestGatherWithoutTargetsIsNoHandler(t *testing.T) {
+func TestScatterGatherWithoutTargetsIsNoHandler(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	gathered := async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered := async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	r := s.RecvRequest(t)
 	s.Send(t, fakehub.HubError(r.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
 	o := await(t, gathered)
@@ -200,9 +210,11 @@ func TestGatherWithoutTargetsIsNoHandler(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestGatherOnALostStreamIsOutcomeUnknown(t *testing.T) {
+func TestScatterGatherOnALostStreamIsOutcomeUnknown(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	gathered := async(func() (*Gathered[Stock], error) { return Gather[Stock](ctxWithin(t, 5*time.Second), app, GetStock{}) })
+	gathered := async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](ctxWithin(t, 5*time.Second), app.Queries(), GetStock{})
+	})
 	r := s.RecvRequest(t)
 	s.Send(t, partOf(r.GetId(), 0, "B", "b1", `{"count":1}`, nil)) // dropped with the gather
 	s.Close(codes.Unavailable, "restart")
@@ -213,10 +225,12 @@ func TestGatherOnALostStreamIsOutcomeUnknown(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestGatherIsBoundedByTheLocalGuard(t *testing.T) {
+func TestScatterGatherIsBoundedByTheLocalGuard(t *testing.T) {
 	app, _, s := sending(t, &hubpb.RegisterAck{HubId: "hub-1", HeartbeatIntervalMs: 3000, HeartbeatTimeoutMs: 10000,
 		DefaultTimeoutMs: 200, MaxTimeoutMs: 200})
-	gathered := async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered := async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	r := s.RecvRequest(t)
 	s.Send(t, partOf(r.GetId(), 0, "B", "b1", `{"count":1}`, nil))
 	o := await(t, gathered) // the hub never ends it: its bound (200 ms) plus 1 s
@@ -230,12 +244,12 @@ func TestGatherIsBoundedByTheLocalGuard(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestGatherIsRetriedLikeAQuery(t *testing.T) {
+func TestScatterGatherIsRetriedLikeAQuery(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	p := RetryNeverRan
 	p.InitialBackoff = 10 * ms
 	gathered := async(func() (*Gathered[Stock], error) {
-		return Gather[Stock](context.Background(), app, GetStock{}, Retry(p), Timeout(3*time.Second))
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{}, SendRetry(p), Timeout(3*time.Second))
 	})
 	first := s.RecvRequest(t)
 	s.Send(t, fakehub.HubError(first.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
@@ -249,16 +263,16 @@ func TestGatherIsRetriedLikeAQuery(t *testing.T) {
 	is(t, len(o.value.Parts), 1)
 }
 
-func TestGatherRefusesWhatItCannotSend(t *testing.T) {
+func TestScatterGatherRefusesWhatItCannotSend(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	_, err := Gather[Stock](context.Background(), app, nil)
+	_, err := ScatterGather[Stock](context.Background(), app.Queries(), nil)
 	is(t, err != nil, true)
-	_, err = Gather[Stock](context.Background(), app, GetStock{}, Header("traceparent", "x"))
+	_, err = ScatterGather[Stock](context.Background(), app.Queries(), GetStock{}, Header("traceparent", "x"))
 	is(t, errors.Is(err, ErrReservedHeader), true)
-	_, err = Gather[Stock](context.Background(), nil, GetStock{})
+	_, err = ScatterGather[Stock](context.Background(), (*App)(nil).Queries(), GetStock{})
 	is(t, err != nil, true)
 	s.Nothing(t, 200*ms, "request")
-	sent := async(func() (Empty, error) { return Query[Empty](context.Background(), app, GetStock{}) })
+	sent := async(func() (Empty, error) { return Send[Empty](context.Background(), app.Queries(), GetStock{}) })
 	r := s.RecvRequest(t) // the stream is alive: a later request is written
 	s.Send(t, replyTo(r.GetId(), `{}`))
 	is(t, await(t, sent).err, nil)
@@ -266,9 +280,9 @@ func TestGatherRefusesWhatItCannotSend(t *testing.T) {
 
 func TestASharedQueryIsRegisteredAsShared(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	is(t, HandleQuery(app, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared()), nil)
-	is(t, HandleQuery(app, get), nil)
+	app := newApp(t, HubAddress(hub.Addr()))
+	is(t, QueryHandler(app, func(context.Context, GetStock) (Stock, error) { return Stock{}, nil }, Shared()), nil)
+	is(t, QueryHandler(app, get), nil)
 	is(t, app.Start(context.Background()), nil)
 	r := hub.Next(t).RecvRegister(t)
 	is(t, len(r.GetSharedQueryTypes()), 1)
@@ -280,8 +294,8 @@ func TestASharedQueryIsRegisteredAsShared(t *testing.T) {
 
 func TestACommandCannotBeShared(t *testing.T) {
 	hub := fakehub.Start(t)
-	app := newApp(t, Hubs(hub.Addr()))
-	err := HandleCommand(app, place, Shared())
+	app := newApp(t, HubAddress(hub.Addr()))
+	err := CommandHandler(app, place, Shared())
 	if err == nil {
 		t.Fatal("a shared command was accepted")
 	}
@@ -293,7 +307,7 @@ func TestACommandCannotBeShared(t *testing.T) {
 func TestASharedQueryAnswersPointQueries(t *testing.T) {
 	hub := fakehub.Start(t)
 	_, s := serving(t, hub, func(app *App) {
-		is(t, HandleQuery(app, func(_ context.Context, q GetStock) (Stock, error) { return Stock{Count: len(q.SKU)}, nil }, Shared()), nil)
+		is(t, QueryHandler(app, func(_ context.Context, q GetStock) (Stock, error) { return Stock{Count: len(q.SKU)}, nil }, Shared()), nil)
 	})
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "q-1", Kind: hubpb.RequestKind_QUERY, Type: "orders.GetStock", Payload: []byte(`{"sku":"abc"}`)}))
 	r := nextReply(t, s)
@@ -305,7 +319,9 @@ func TestASharedQueryAnswersPointQueries(t *testing.T) {
 // after parts.
 func TestAGatherEndWithAnErrorFailsTheGather(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
-	gathered := async(func() (*Gathered[Stock], error) { return Gather[Stock](context.Background(), app, GetStock{}) })
+	gathered := async(func() (*Gathered[Stock], error) {
+		return ScatterGather[Stock](context.Background(), app.Queries(), GetStock{})
+	})
 	r := s.RecvRequest(t)
 	s.Send(t, partOf(r.GetId(), 1, "stock-service", "s-1", `{"count":3}`, nil))
 	s.Send(t, streamEnd(r.GetId(), 1, &hubpb.Error{RequestId: r.GetId(), Code: hubpb.ErrorCode_CANCELLED, Message: "the gather outlived its limit"}))
@@ -317,4 +333,74 @@ func TestAGatherEndWithAnErrorFailsTheGather(t *testing.T) {
 	}
 	is(t, e.Code, CodeCancelled)
 	is(t, waiting(app), 0)
+}
+
+// ScatterGatherStream yields each part as it arrives and ends at the hub's end.
+func TestScatterGatherStreamYieldsEachPartAsItArrives(t *testing.T) {
+	app, _, s := sending(t, fakehub.Ack("hub-1"))
+	type got struct {
+		part Part[Stock]
+		err  error
+	}
+	parts := make(chan got, 4)
+	go func() {
+		for p, err := range ScatterGatherStream[Stock](context.Background(), app.Queries(), GetStock{SKU: "sku-1"}, MaxResults(5)) {
+			parts <- got{p, err}
+		}
+		close(parts)
+	}()
+	r := s.RecvRequest(t)
+	is(t, r.GetMode(), hubpb.RequestMode_SCATTER_GATHER)
+	is(t, r.GetMaxResults(), uint32(5))
+	is(t, r.GetRoutingKey(), "")
+	s.Send(t, partOf(r.GetId(), 0, "B", "b1", `{"count":1}`, nil))
+	first := <-parts // before the end: the part is yielded as it comes
+	is(t, first.err, nil)
+	is(t, first.part.Instance, "b1")
+	is(t, first.part.Value.Count, 1)
+	s.Send(t, partOf(r.GetId(), 1, "A", "a1", "", &hubpb.Error{RequestId: r.GetId(), Code: hubpb.ErrorCode_HANDLER_ERROR, Message: "out"}))
+	second := <-parts
+	is(t, second.err, nil)
+	var e *Error
+	is(t, errors.As(second.part.Err, &e), true)
+	is(t, e.Message, "out")
+	s.Send(t, endOf(r.GetId(), 2, 1, 0))
+	if _, open := <-parts; open {
+		t.Fatal("the sequence went on after the end")
+	}
+	is(t, waiting(app), 0)
+}
+
+// Breaking out of the loop abandons the gather: its later parts are dropped (the hub takes no
+// Cancel for a gather). A retry starts a new gather until the first part; an error is the last
+// thing yielded.
+func TestScatterGatherStreamCancelsWhenTheCallerStops(t *testing.T) {
+	app, _, s := sending(t, fakehub.Ack("hub-1"))
+	p := RetryNeverRan
+	p.InitialBackoff = 10 * ms
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, err := range ScatterGatherStream[Stock](context.Background(), app.Queries(), GetStock{}, SendRetry(p), Timeout(3*time.Second)) {
+			if err != nil {
+				t.Errorf("the first part: %v", err)
+			}
+			break
+		}
+	}()
+	first := s.RecvRequest(t)
+	s.Send(t, fakehub.HubError(first.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
+	second := s.RecvRequest(t)
+	is(t, second.GetId() != first.GetId(), true)
+	s.Send(t, partOf(second.GetId(), 0, "B", "b1", `{"count":1}`, nil))
+	<-done
+	is(t, waiting(app), 0)
+	s.Send(t, partOf(second.GetId(), 1, "B", "b2", `{"count":2}`, nil)) // dropped
+	s.Nothing(t, 200*ms, "cancel")
+
+	var last error
+	for _, err := range ScatterGatherStream[Stock](context.Background(), (*App)(nil).Queries(), GetStock{}) {
+		last = err
+	}
+	is(t, last != nil, true)
 }

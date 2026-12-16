@@ -3,7 +3,7 @@
 // the OpenTelemetry API only; the application installs the SDK and its exporters.
 //
 //	app, err := snodra.New(
-//		snodra.Service("orders-service"),
+//		snodra.ServiceName("orders-service"),
 //		snodra.Telemetry(observability.New()),
 //	)
 //

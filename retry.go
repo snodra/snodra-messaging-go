@@ -12,7 +12,7 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
 
-// RetryPolicy is how a failed call is sent again ([Send], [Query], [Gather]; a [Stream] only
+// RetryPolicy is how a failed call is sent again ([Send], [ScatterGather]; a [Stream] only
 // before its first part, a [Subscribe] only before its initial result): at most MaxAttempts
 // attempts in all (1: no retry), the first wait InitialBackoff, each next one Multiplier times
 // longer, at most MaxBackoff; every wait is jittered by ±20 % (never above MaxBackoff).
@@ -32,7 +32,7 @@ type RetryPolicy struct {
 }
 
 // RetryNeverRan is the default policy: 3 attempts, 100 ms doubling up to 2 s. Retries are
-// opt-in: pass it to [DefaultRetry] or [Retry] (or set SNODRA_SERVER_RETRY_ENABLED).
+// opt-in: pass it to [Retry] or [SendRetry] (or set SNODRA_SERVER_RETRY_ENABLED).
 var RetryNeverRan = RetryPolicy{MaxAttempts: 3, InitialBackoff: 100 * time.Millisecond, Multiplier: 2, MaxBackoff: 2 * time.Second}
 
 // noRetry is one attempt.

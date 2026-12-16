@@ -35,7 +35,7 @@ func sagaTestApp(t *testing.T) (*App, *MemoryMessageStore, *MemoryEventStore) {
 	t.Helper()
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
 	return app, store, events
 }
@@ -171,7 +171,7 @@ func TestTheSagaRelaySendsACommandLocallyUnderItsLease(t *testing.T) {
 	app, store, _ := sagaTestApp(t)
 	var calls atomic.Int64
 	var idempotency, sagaID, correlation string
-	if err := HandleCommand(app, func(ctx context.Context, command resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(ctx context.Context, command resolveOrder) (Empty, error) {
 		calls.Add(1)
 		info, _ := MessageFrom(ctx)
 		idempotency, sagaID, correlation = info.Headers["idempotency-key"], info.Headers["saga-id"], info.CorrelationID
@@ -215,7 +215,7 @@ func TestTheSagaRelaySendsACommandLocallyUnderItsLease(t *testing.T) {
 
 func TestASagaCommandFailureComesBackLocally(t *testing.T) {
 	app, store, _ := sagaTestApp(t)
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		return Empty{}, PermissionDenied("no caller")
 	}); err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestASagaDeadlineFiresOnce(t *testing.T) {
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
-				_, err := saga.Schedule(0, "timeout", nil)
+				_, err := saga.Deadlines().Schedule(0, "timeout", nil)
 				return err
 			}))
 		d.OnDeadline(Deadline("timeout", func(_ context.Context, _ *SagaContext, state *sagaState, _ any) error {
@@ -294,7 +294,7 @@ func TestTheSagaStageRunsAfterAFailedStageOne(t *testing.T) {
 	settings := consumerSettings()
 	settings.consumerTries = 1
 	app, _ := l3ServingAt(t, hub, time.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			return errors.New("stage 1 fails")
 		}); err != nil {
 			t.Fatal(err)
@@ -386,7 +386,7 @@ func TestASagasEntriesAreSentInSeqOrder(t *testing.T) {
 	app, store, _ := sagaTestApp(t)
 	var mu sync.Mutex
 	var order []string
-	if err := HandleCommand(app, func(ctx context.Context, command resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(ctx context.Context, command resolveOrder) (Empty, error) {
 		mu.Lock()
 		order = append(order, command.OrderID)
 		mu.Unlock()
@@ -465,7 +465,7 @@ func TestTheSagaCommandFailureTaxonomy(t *testing.T) {
 func TestASagaCommandFailureLetsLaterEntriesGoOn(t *testing.T) {
 	app, store, _ := sagaTestApp(t)
 	var calls atomic.Int64
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		if calls.Add(1) == 1 {
 			return Empty{}, PermissionDenied("no caller")
 		}
@@ -516,11 +516,11 @@ func TestACancelledSagaDeadlineNeverFires(t *testing.T) {
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
-				id, err := saga.Schedule(0, "timeout", nil)
+				id, err := saga.Deadlines().Schedule(0, "timeout", nil)
 				if err != nil {
 					return err
 				}
-				saga.CancelDeadline(id)
+				saga.Deadlines().Cancel(id)
 				return nil
 			}))
 		d.OnDeadline(Deadline("timeout", func(_ context.Context, _ *SagaContext, state *sagaState, _ any) error {
@@ -550,7 +550,7 @@ func TestTwoSchedulersFireOneDeadlineOnce(t *testing.T) {
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
-				_, err := saga.Schedule(0, "timeout", nil)
+				_, err := saga.Deadlines().Schedule(0, "timeout", nil)
 				return err
 			}))
 		d.OnDeadline(Deadline("timeout", func(_ context.Context, _ *SagaContext, _ *sagaState, _ any) error {
@@ -583,9 +583,9 @@ func TestTwoSchedulersFireOneDeadlineOnce(t *testing.T) {
 func TestASecondInstanceContinuesASaga(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
-	app1 := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	app1 := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
-	app2 := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	app2 := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
 	define := func(app *App) {
 		if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
@@ -632,13 +632,13 @@ func TestASagaCommandFailureNoticeIsRetried(t *testing.T) {
 	settings.sagaDispatchWait = time.Millisecond
 	settings.sagaDispatchMax = 5 * time.Millisecond
 	app.cfg.events = settings
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		return Empty{}, errors.New("the command fails")
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var noticeAttempts atomic.Int64
-	if err := HandleEvent(app, func(context.Context, SagaCommandFailed) error {
+	if err := EventHandler(app, func(context.Context, SagaCommandFailed) error {
 		if noticeAttempts.Add(1) == 1 {
 			return errors.New("the notice delivery fails once")
 		}
@@ -688,13 +688,13 @@ func TestAFailingNoticeHandlerDoesNotHoldTheNoticeFromTheSaga(t *testing.T) {
 	settings.sagaDispatchWait = time.Millisecond
 	settings.sagaDispatchMax = 5 * time.Millisecond
 	app.cfg.events = settings
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		return Empty{}, errors.New("the command fails")
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var noticeAttempts, inSaga atomic.Int64
-	if err := HandleEvent(app, func(context.Context, SagaCommandFailed) error {
+	if err := EventHandler(app, func(context.Context, SagaCommandFailed) error {
 		if noticeAttempts.Add(1) == 1 {
 			return errors.New("the ordinary handler fails once")
 		}
@@ -747,7 +747,7 @@ func TestASagaCommandThroughTheHub(t *testing.T) {
 	settings.sagaPoll = time.Hour // the test polls by hand
 	var localCalls atomic.Int64
 	app, s := l3ServingAt(t, hub, time.Now, func(app *App) {
-		if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+		if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 			localCalls.Add(1)
 			return Empty{}, nil
 		}); err != nil {
@@ -850,7 +850,7 @@ func TestASagaConflictRetriesTheEvent(t *testing.T) {
 	store.sagas = base.Sagas()
 	store.sagas.Sagas = &conflictOnceRepo{SagaRepository: store.sagas.Sagas, once: &store.once}
 	events := NewMemoryEventStore()
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(events),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(events),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
@@ -900,7 +900,7 @@ func TestASagaDeadlineFiresAfterItsClaimLapses(t *testing.T) {
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
-				_, err := saga.Schedule(0, "timeout", nil)
+				_, err := saga.Deadlines().Schedule(0, "timeout", nil)
 				return err
 			}))
 		d.OnDeadline(Deadline("timeout", func(_ context.Context, _ *SagaContext, state *sagaState, _ any) error {
@@ -945,7 +945,7 @@ func TestASagaSeesASequencedRecord(t *testing.T) {
 	settings.consumerTries = 1
 	events := NewMemoryEventStore()
 	_, _ = l3ServingAt(t, hub, time.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			return errors.New("stage 1 always fails")
 		}); err != nil {
 			t.Fatal(err)
@@ -996,7 +996,7 @@ func TestASagaSeesASequencedRecord(t *testing.T) {
 // Registration refuses an invalid saga before Start, and Start reports it like any other.
 func TestSagaRegistrationRefusesBadDefinitions(t *testing.T) {
 	newTestApp := func() *App {
-		return newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
+		return newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
 			WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
 	}
 	if err := HandleSaga[sagaState](newTestApp(), "", nil); err == nil || !strings.Contains(err.Error(), "needs a name") {
@@ -1055,7 +1055,7 @@ func TestSagaRegistrationRefusesBadDefinitions(t *testing.T) {
 
 // A saga-only service needs the message and event stores, and Start names the saga.
 func TestASagaOnlyServiceNeedsBothStores(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), OutboxEnabled(false))
+	app := newApp(t, HubAddress("127.0.0.1:1"), OutboxEnabled(false))
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(context.Context, *SagaContext, *sagaState, OrderPlaced) error { return nil }))
@@ -1101,13 +1101,13 @@ func TestASagaThatFailsRecordsNoDispatch(t *testing.T) {
 func TestASagaCommandFailureNoticeIsLocalOnly(t *testing.T) {
 	app, store, events := sagaTestApp(t)
 	var ordinary, inSaga atomic.Bool
-	if err := HandleEvent(app, func(context.Context, SagaCommandFailed) error {
+	if err := EventHandler(app, func(context.Context, SagaCommandFailed) error {
 		ordinary.Store(true)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		return Empty{}, PermissionDenied("no caller")
 	}); err != nil {
 		t.Fatal(err)
@@ -1187,7 +1187,7 @@ func TestASagaDeadlineWorkKeepsTheSchedulingCorrelationAndNoTrace(t *testing.T) 
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
-				_, err := saga.ScheduleAt(time.Now(), "timeout", timeoutPayload{Reason: "slow"})
+				_, err := saga.Deadlines().ScheduleAt(time.Now(), "timeout", timeoutPayload{Reason: "slow"})
 				return err
 			}))
 		d.OnDeadline(Deadline("timeout", func(ctx context.Context, saga *SagaContext, _ *sagaState, payload timeoutPayload) error {
@@ -1245,7 +1245,7 @@ func TestASagaCommandIsNotRetriedByTheSender(t *testing.T) {
 			t.Fatal(err)
 		}
 	}, WithStore(store), WithEventStore(NewMemoryEventStore()), withEventSettings(settings),
-		DefaultRetry(RetryPolicy{MaxAttempts: 5, InitialBackoff: time.Millisecond,
+		Retry(RetryPolicy{MaxAttempts: 5, InitialBackoff: time.Millisecond,
 			Multiplier: 1, MaxBackoff: time.Millisecond}))
 	if _, err := app.sagaRuntime.process(context.Background(), sagaMessage{id: "e-1", typeName: "orders.OrderPlaced"},
 		[]byte(`{"orderId":"o-1"}`)); err != nil {
@@ -1279,7 +1279,7 @@ func TestASagaRetryDoesNotHoldAnotherSaga(t *testing.T) {
 	app.cfg.events = settings
 	var mu sync.Mutex
 	calls := map[string]int{}
-	if err := HandleCommand(app, func(_ context.Context, command resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(_ context.Context, command resolveOrder) (Empty, error) {
 		mu.Lock()
 		calls[command.OrderID]++
 		first := calls[command.OrderID] == 1
@@ -1371,7 +1371,7 @@ func TestDifferentSagasAreDispatchedAtTheSameTime(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
-	if err := HandleCommand(app, func(_ context.Context, command resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(_ context.Context, command resolveOrder) (Empty, error) {
 		started <- command.OrderID
 		<-release
 		return Empty{}, nil
@@ -1452,7 +1452,7 @@ func TestASagaAssociationPanicIsParked(t *testing.T) {
 func TestTwoSagaRelaysSendOneSagaOnce(t *testing.T) {
 	app, _, _ := sagaTestApp(t)
 	var calls atomic.Int64
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		calls.Add(1)
 		return Empty{}, nil
 	}); err != nil {
@@ -1489,7 +1489,7 @@ func TestTwoSagaRelaysSendOneSagaOnce(t *testing.T) {
 
 // A saga name with ':' would make the marker id ambiguous.
 func TestASagaNameCannotContainAColon(t *testing.T) {
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(NewMemoryMessageStore()),
 		WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
 	err := HandleSaga[sagaState](app, "orders:eu", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
@@ -1543,7 +1543,7 @@ func TestASagaSkipsAReplay(t *testing.T) {
 // permanent handler failure: the relay retries it with the same idempotency key.
 func TestALocalSagaCommandAbandonedAtTheBoundIsTransient(t *testing.T) {
 	app, _, _ := sagaTestApp(t)
-	if err := HandleCommand(app, func(ctx context.Context, _ resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(ctx context.Context, _ resolveOrder) (Empty, error) {
 		<-ctx.Done()
 		return Empty{}, ctx.Err()
 	}); err != nil {
@@ -1599,7 +1599,7 @@ func TestAnEventIsAcknowledgedAfterBothStages(t *testing.T) {
 	events := &ackCheckEvents{EventStore: NewMemoryEventStore()}
 	var stage1 atomic.Bool
 	_, _ = l3ServingAt(t, hub, time.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			stage1.Store(true)
 			return nil
 		}); err != nil {
@@ -1639,7 +1639,7 @@ func TestADuplicateStageOneMarkerStillRunsStageTwo(t *testing.T) {
 	var stage1 atomic.Int64
 	events := NewMemoryEventStore()
 	_, _ = l3ServingAt(t, hub, time.Now, func(app *App) {
-		if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 			stage1.Add(1)
 			return nil
 		}); err != nil {
@@ -1755,7 +1755,7 @@ type extraConfirmed struct {
 
 func (extraConfirmed) MessageType() string { return "conformance.ExtraConfirmed" }
 
-// Associations, ScheduleAt, CancelDeadlines, End, and the cancel-on-end rule.
+// Associations, Deadlines().ScheduleAt, Deadlines().CancelAll, End, and the cancel-on-end rule.
 func TestASagaContextAssociationsDeadlinesAndEnd(t *testing.T) {
 	app, store, _ := sagaTestApp(t)
 	var sagaID, cleanupA, cleanupB, laterID string
@@ -1764,14 +1764,14 @@ func TestASagaContextAssociationsDeadlinesAndEnd(t *testing.T) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, event OrderPlaced) error {
 				sagaID = saga.SagaID()
-				saga.Associate("extra", "x")
-				saga.Associate("temp", "y")
-				saga.RemoveAssociation("temp", "y")
-				saga.RemoveAssociation("orderId", event.OrderID)
-				cleanupA, _ = saga.Schedule(0, "cleanup", nil)
-				cleanupB, _ = saga.Schedule(0, "cleanup", nil)
-				laterID, _ = saga.ScheduleAt(time.Now().Add(time.Hour), "later", resolveOrder{OrderID: "later"})
-				saga.CancelDeadlines("cleanup")
+				saga.AssociateWith("extra", "x")
+				saga.AssociateWith("temp", "y")
+				saga.RemoveAssociationWith("temp", "y")
+				saga.RemoveAssociationWith("orderId", event.OrderID)
+				cleanupA, _ = saga.Deadlines().Schedule(0, "cleanup", nil)
+				cleanupB, _ = saga.Deadlines().Schedule(0, "cleanup", nil)
+				laterID, _ = saga.Deadlines().ScheduleAt(time.Now().Add(time.Hour), "later", resolveOrder{OrderID: "later"})
+				saga.Deadlines().CancelAll("cleanup")
 				return nil
 			}))
 		d.On(HandledOn(Associate("extra", func(e extraConfirmed) string { return e.Extra }),
@@ -1834,7 +1834,7 @@ func TestASagaCommandExhaustsItsTenAttempts(t *testing.T) {
 	settings.sagaDispatchMax = time.Millisecond
 	app.cfg.events = settings
 	var calls atomic.Int64
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		calls.Add(1)
 		return Empty{}, WithDetails(errors.New("still busy"), map[string]string{"snodra": "retryable"})
 	}); err != nil {
@@ -1909,7 +1909,7 @@ func TestASagaDeadlineDoesNotFireEarlyAndIsCancelledAtTheEnd(t *testing.T) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
 				sagaID = saga.SagaID()
-				earlyID, _ = saga.Schedule(time.Hour, "early", nil)
+				earlyID, _ = saga.Deadlines().Schedule(time.Hour, "early", nil)
 				return nil
 			}))
 		d.On(HandledOn(Associate("orderId", func(e confirmed) string { return e.OrderID }),
@@ -1959,7 +1959,7 @@ func TestASagaDeadlineForAnEndedSagaIsCancelled(t *testing.T) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
 				sagaID = saga.SagaID()
-				goneID, _ = saga.Schedule(0, "gone", nil)
+				goneID, _ = saga.Deadlines().Schedule(0, "gone", nil)
 				return nil
 			}))
 		d.OnDeadline(Deadline("gone", func(context.Context, *SagaContext, *sagaState, any) error {
@@ -2003,7 +2003,7 @@ func TestASagaDeadlineWithoutAHandlerIsCancelled(t *testing.T) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(_ context.Context, saga *SagaContext, _ *sagaState, _ OrderPlaced) error {
 				sagaID = saga.SagaID()
-				ghostID, _ = saga.Schedule(0, "ghost", nil)
+				ghostID, _ = saga.Deadlines().Schedule(0, "ghost", nil)
 				return nil
 			}))
 	}); err != nil {
@@ -2137,7 +2137,7 @@ func (s *unsupportedSagaStore) Sagas() SagaStores { return s.sagas }
 
 func TestASagaStartupProbesTheStorePorts(t *testing.T) {
 	newSagaApp := func(store MessageStore) *App {
-		app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store),
+		app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store),
 			WithEventStore(NewMemoryEventStore()), OutboxEnabled(false))
 		if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 			d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
@@ -2164,15 +2164,15 @@ func TestASagaStartupProbesTheStorePorts(t *testing.T) {
 // The app-level Send and Publish are refused inside a saga handler; SagaContext is the path.
 func TestASagaHandlerCannotUseTheAppLevelSendOrPublish(t *testing.T) {
 	app, _, _ := sagaTestApp(t)
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) { return Empty{}, nil }); err != nil {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) { return Empty{}, nil }); err != nil {
 		t.Fatal(err)
 	}
 	var sendErr, publishErr error
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
 		d.StartOn(StartedOn(Associate("orderId", func(e OrderPlaced) string { return e.OrderID }),
 			func(ctx context.Context, _ *SagaContext, _ *sagaState, _ OrderPlaced) error {
-				_, sendErr = Send[Empty](ctx, app, resolveOrder{OrderID: "x"})
-				publishErr = Publish(ctx, app, OrderShipped{OrderID: "x"})
+				_, sendErr = Send[Empty](ctx, app.Commands(), resolveOrder{OrderID: "x"})
+				publishErr = Publish(ctx, app.Events(), OrderShipped{OrderID: "x"})
 				return nil
 			}))
 	}); err != nil {
@@ -2202,10 +2202,10 @@ func TestAHubNoHandlerIsTransient(t *testing.T) {
 // once with the permanent reason NO_HANDLER; one it handles is sent in-process.
 func TestANoHandlerWithoutAHubIsAPermanentSagaFailure(t *testing.T) {
 	store := NewMemoryMessageStore()
-	app := newApp(t, HubDisabled(), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubEnabled(false), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(consumerSettings()), OutboxEnabled(false))
 	var placed atomic.Int64
-	is(t, HandleCommand(app, func(context.Context, PlaceOrder) (Empty, error) {
+	is(t, CommandHandler(app, func(context.Context, PlaceOrder) (Empty, error) {
 		placed.Add(1)
 		return Empty{}, nil
 	}), nil)
@@ -2451,14 +2451,14 @@ func TestTheLeaseIsRenewedWhileASendRuns(t *testing.T) {
 	settings := consumerSettings()
 	settings.sagaLease = 400 * time.Millisecond
 	settings.sagaSendTimeout = 10 * time.Second
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(settings), OutboxEnabled(false))
 	var calls atomic.Int64
 	started, release := make(chan struct{}, 1), make(chan struct{})
 	var releaseOnce sync.Once
 	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseAll)
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		calls.Add(1)
 		select {
 		case started <- struct{}{}:
@@ -2597,14 +2597,14 @@ func TestTheLeaseIsRenewedWhileASendOutlivesTheStop(t *testing.T) {
 	settings := consumerSettings()
 	settings.sagaLease = 400 * time.Millisecond
 	settings.sagaSendTimeout = 10 * time.Second
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(settings), OutboxEnabled(false))
 	var calls atomic.Int64
 	started, release := make(chan struct{}, 1), make(chan struct{})
 	var releaseOnce sync.Once
 	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseAll)
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		calls.Add(1)
 		select {
 		case started <- struct{}{}:
@@ -2679,13 +2679,13 @@ func TestTheLeaseRenewalsEndAfterTheRelaysStopWait(t *testing.T) {
 	settings := consumerSettings()
 	settings.sagaLease = 300 * time.Millisecond
 	settings.sagaSendTimeout = 10 * time.Second
-	app := newApp(t, Hubs("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
+	app := newApp(t, HubAddress("127.0.0.1:1"), WithStore(store), WithEventStore(NewMemoryEventStore()),
 		withEventSettings(settings), OutboxEnabled(false))
 	started, release := make(chan struct{}, 1), make(chan struct{})
 	var releaseOnce sync.Once
 	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseAll)
-	if err := HandleCommand(app, func(context.Context, resolveOrder) (Empty, error) {
+	if err := CommandHandler(app, func(context.Context, resolveOrder) (Empty, error) {
 		select {
 		case started <- struct{}{}:
 		default:

@@ -74,9 +74,9 @@ type SagaFixture[S any] struct {
 func NewSagaFixture[S any](t testing.TB, name string, define func(*snodra.SagaDefinition[S])) *SagaFixture[S] {
 	t.Helper()
 	f := &SagaFixture[S]{tb: t, name: name, now: DefaultTime(), store: snodra.NewMemoryMessageStore()}
-	app, err := snodra.New(snodra.Service("saga-fixture"), snodra.HubDisabled(),
+	app, err := snodra.New(snodra.ServiceName("saga-fixture"), snodra.HubEnabled(false),
 		snodra.WithStore(f.store), snodra.WithEventStore(snodra.NewMemoryEventStore()),
-		snodra.SagaMaxAttempts(1), snodra.Logger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+		snodra.SagasMaxAttempts(1), snodra.Logger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		f.fatalf("the fixture's app: %v", err)
 		return f

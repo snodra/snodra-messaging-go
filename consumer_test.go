@@ -186,15 +186,15 @@ func TestConsumerRecordsTheMarkerAndHandlersInOneTransaction(t *testing.T) {
 	observer := &ackObserver{EventStore: events}
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()), OutboxEnabled(false))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		if calls.Add(1) == 1 {
 			// The failed attempt's writes, the marker included, roll back.
-			if err := Publish(ctx, app, OrderShipped{OrderID: event.OrderID}); err != nil {
+			if err := Publish(ctx, app.Events(), OrderShipped{OrderID: event.OrderID}); err != nil {
 				return err
 			}
 			return errors.New("the first attempt fails")
 		}
-		return Publish(ctx, app, OrderShipped{OrderID: event.OrderID})
+		return Publish(ctx, app.Events(), OrderShipped{OrderID: event.OrderID})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestConsumerSkipsADuplicate(t *testing.T) {
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), OutboxEnabled(true), withEventSettings(consumerSettings()))
 	var calls atomic.Int64
 	handled := make(chan struct{}, 2)
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		handled <- struct{}{}
 		return nil
@@ -267,7 +267,7 @@ func TestConsumerAcknowledgesAnUnknownTypeWithoutAMarker(t *testing.T) {
 	observer := &ackObserver{EventStore: events}
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), OutboxEnabled(true), withEventSettings(consumerSettings()))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
@@ -296,7 +296,7 @@ func TestConsumerParksARecordThatFailsEveryAttemptAndMovesOn(t *testing.T) {
 	settings.consumerTries = 2
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings), Logger(slog.New(recorder)))
 	var badCalls, goodCalls atomic.Int64
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		info, _ := MessageFrom(ctx)
 		if info.ID == "bad-1" {
 			badCalls.Add(1)
@@ -339,7 +339,7 @@ func TestConsumerSurvivesAPanickingHandler(t *testing.T) {
 	settings.consumerTries = 1
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings))
 	var goodCalls atomic.Int64
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		info, _ := MessageFrom(ctx)
 		if info.ID == "panic-1" {
 			panic("boom")
@@ -370,7 +370,7 @@ func TestConsumerAcknowledgesOnlyAfterTheCommit(t *testing.T) {
 	settings.consumerTries = 3
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
@@ -399,14 +399,14 @@ func TestACrashBetweenPublishAndMarkIsSkippedByTheConsumer(t *testing.T) {
 	settings := consumerSettings()
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// The event is appended, then a relay publishes it and crashes before marking it sent.
-	if err := Publish(context.Background(), app, OrderPlaced{OrderID: "o-1"}); err != nil {
+	if err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "o-1"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	claimed, err := store.Outbox().Claim(context.Background(), "crashed-relay", 0, 10)
@@ -504,7 +504,7 @@ func TestTheRelayWakesOnACommittedAppend(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay did not take its first poll")
 	}
-	if err := Publish(context.Background(), app, OrderPlaced{OrderID: "wake-1"}); err != nil {
+	if err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "wake-1"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	waitForRelayedEvent(t, events, 1)
@@ -525,7 +525,7 @@ func TestTheRelayPollsWhenTheStoreCannotWake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay did not take its first poll")
 	}
-	if err := Publish(context.Background(), app, OrderPlaced{OrderID: "poll-1"}); err != nil {
+	if err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "poll-1"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	waitForRelayedEvent(t, events, 1)
@@ -540,16 +540,16 @@ func TestTwoProcessorsHandleOneEventIndependently(t *testing.T) {
 	settings.consumerTries = 2
 	app := eventsApp(t, WithStore(store), WithEventStore(events), withEventSettings(settings))
 	var defaultCalls, mailCalls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		defaultCalls.Add(1)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		mailCalls.Add(1)
 		return errors.New("the mail processor fails")
-	}, InProcessor("mail")); err != nil {
+	}, ProcessingGroup("mail")); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -576,7 +576,7 @@ func TestShutdownStopsTheEventBackground(t *testing.T) {
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(events), withEventSettings(consumerSettings()))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -601,9 +601,9 @@ func TestAnEventHandlersPublishedEventCarriesTheEventIdentity(t *testing.T) {
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(events), withEventSettings(consumerSettings()), OutboxEnabled(false))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(ctx context.Context, event OrderPlaced) error {
+	if err := EventHandler(app, func(ctx context.Context, event OrderPlaced) error {
 		calls.Add(1)
-		return Publish(ctx, app, OrderShipped{OrderID: event.OrderID})
+		return Publish(ctx, app.Events(), OrderShipped{OrderID: event.OrderID})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +634,7 @@ func TestAConsumerFallsBackToTheRecordPlaceForAnEventWithoutID(t *testing.T) {
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(events), withEventSettings(consumerSettings()), OutboxEnabled(false))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
@@ -670,7 +670,7 @@ func TestConsumerParksMalformedRecords(t *testing.T) {
 	recorder := &logRecorder{}
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()), Logger(slog.New(recorder)))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
@@ -720,7 +720,7 @@ func TestConsumerParksAPayloadItsHandlerCannotReadWithoutRetrying(t *testing.T) 
 	recorder := &logRecorder{}
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()), Logger(slog.New(recorder)))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
@@ -763,7 +763,7 @@ func TestConsumerEnabledFalseReadsNothing(t *testing.T) {
 	events := NewMemoryEventStore()
 	app := eventsApp(t, WithStore(store), WithEventStore(events), withEventSettings(consumerSettings()), ConsumerEnabled(false))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		calls.Add(1)
 		return nil
 	}); err != nil {
@@ -781,7 +781,7 @@ func TestConsumerEnabledFalseReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	is(t, len(members), 0)
-	if err := Publish(context.Background(), app, OrderPlaced{OrderID: "unread"}); err != nil {
+	if err := Publish(context.Background(), app.Events(), OrderPlaced{OrderID: "unread"}); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	waitForRelayedEvent(t, events, 1)
@@ -863,7 +863,7 @@ func TestAFailingSagaStageIsGivenUpAfterTheConsumersAttempts(t *testing.T) {
 				withTimings(controlTimings()), Logger(slog.New(logs)), Telemetry(rec), OutboxEnabled(false))
 			var stageOne atomic.Int64
 			if c.withHandler {
-				if err := HandleEvent(app, func(ctx context.Context, _ OrderPlaced) error {
+				if err := EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
 					if info, _ := MessageFrom(ctx); info.ID == "bad-1" {
 						stageOne.Add(1)
 					}
@@ -1023,7 +1023,7 @@ func TestARecordWhoseLetterExistsSkipsTheSagaStage(t *testing.T) {
 	}
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(consumerSettings()),
 		withTimings(controlTimings()), Telemetry(rec), OutboxEnabled(false))
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := HandleSaga[sagaState](app, "orders", func(d *SagaDefinition[sagaState]) {
@@ -1071,7 +1071,7 @@ func TestTheSagaStageRunsWithinTheRecordsAttempts(t *testing.T) {
 	app := eventsApp(t, WithStore(store), WithEventStore(observer), withEventSettings(settings),
 		OutboxEnabled(false))
 	var calls atomic.Int64
-	if err := HandleEvent(app, func(context.Context, OrderPlaced) error {
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
 		if calls.Add(1) < 3 {
 			step("handler-failed")
 			return errors.New("not yet")

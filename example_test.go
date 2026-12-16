@@ -63,11 +63,11 @@ func (ArchiveOrder) MessageType() string { return "orders.ArchiveOrder" }
 func Example_handler() {
 	serve := func(ctx context.Context) error {
 		// snippet:begin handler
-		app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv())
+		app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv())
 		if err != nil {
 			return err
 		}
-		err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+		err = snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
 			return Receipt{OrderID: cmd.OrderID, Total: cmd.Cents}, nil
 		})
 		if err != nil {
@@ -92,21 +92,21 @@ func projectOrder(context.Context, OrderPlaced) error { return nil }
 func Example_event() {
 	serve := func(ctx context.Context, store snodra.MessageStore, events snodra.EventStore) error {
 		// snippet:begin event
-		app, err := snodra.New(snodra.Service("orders-service"), snodra.FromEnv(),
+		app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.FromEnv(),
 			snodra.WithStore(store),       // the message store: the outbox and the processed-event markers
 			snodra.WithEventStore(events), // the event store: where the relay publishes and the processors read
 		)
 		if err != nil {
 			return err
 		}
-		err = snodra.HandleCommand(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
+		err = snodra.CommandHandler(app, func(ctx context.Context, cmd PlaceOrder) (Receipt, error) {
 			// One transaction: the service's own writes and the outbox entry commit together.
 			txctx, tx, err := store.Begin(ctx)
 			if err != nil {
 				return Receipt{}, err
 			}
 			defer func() { _ = tx.Rollback(txctx) }() // a no-op after the commit
-			err = snodra.Publish(txctx, app, OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
+			err = snodra.Publish(txctx, app.Events(), OrderPlaced{OrderID: cmd.OrderID, Total: cmd.Cents}, snodra.Key(cmd.OrderID))
 			if err != nil {
 				return Receipt{}, err
 			}
@@ -119,9 +119,9 @@ func Example_event() {
 			return err
 		}
 		// In this service or any other: the handler's writes and its processed-event marker commit together.
-		err = snodra.HandleEvent(app, func(ctx context.Context, e OrderPlaced) error {
+		err = snodra.EventHandler(app, func(ctx context.Context, e OrderPlaced) error {
 			return projectOrder(ctx, e)
-		}, snodra.InProcessor("orders"))
+		}, snodra.ProcessingGroup("orders"))
 		if err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func Example_send() {
 		app *snodra.App
 	)
 	// snippet:begin send
-	receipt, err := snodra.Send[Receipt](ctx, app, PlaceOrder{OrderID: "o-1", Cents: 1250},
+	receipt, err := snodra.Send[Receipt](ctx, app.Commands(), PlaceOrder{OrderID: "o-1", Cents: 1250},
 		snodra.RoutingKey("o-1"), snodra.Timeout(3*time.Second))
 	if err != nil {
 		var e *snodra.Error
@@ -151,7 +151,7 @@ func Example_send() {
 		}
 		return
 	}
-	order, err := snodra.Query[Receipt](ctx, app, GetOrder{OrderID: receipt.OrderID})
+	order, err := snodra.Send[Receipt](ctx, app.Queries(), GetOrder{OrderID: receipt.OrderID})
 	// snippet:end
 	_, _ = order, err
 }
@@ -163,7 +163,7 @@ func Example_streams() {
 	)
 	// snippet:begin streams
 	// Serving a stream: the items go out under the caller's credit.
-	_ = snodra.HandleStream(app, func(ctx context.Context, _ ListOrders, w *snodra.StreamWriter[Receipt]) error {
+	_ = snodra.StreamingQueryHandler(app, func(ctx context.Context, _ ListOrders, w *snodra.StreamWriter[Receipt]) error {
 		for _, r := range []Receipt{{OrderID: "o-1", Total: 1250}, {OrderID: "o-2", Total: 80}} {
 			if err := w.Send(ctx, r); err != nil {
 				return err // the caller stopped reading, or the hub stream is gone
@@ -173,7 +173,7 @@ func Example_streams() {
 	})
 
 	// Reading one: breaking out of the loop cancels the stream at the hub.
-	for r, err := range snodra.Stream[Receipt](ctx, app, ListOrders{}) {
+	for r, err := range snodra.Stream[Receipt](ctx, app.Queries(), ListOrders{}) {
 		if err != nil {
 			return // the last thing the sequence yields
 		}
@@ -181,9 +181,17 @@ func Example_streams() {
 	}
 
 	// Asking every instance of every owner of a shared query type.
-	gathered, err := snodra.Gather[Receipt](ctx, app, GetOrder{OrderID: "o-1"}, snodra.Timeout(2*time.Second))
+	gathered, err := snodra.ScatterGather[Receipt](ctx, app.Queries(), GetOrder{OrderID: "o-1"}, snodra.Timeout(2*time.Second))
 	if err == nil {
 		fmt.Println(len(gathered.Parts), "answers from", gathered.Targets, "targets")
+	}
+
+	// The same gather, each part as it arrives.
+	for part, err := range snodra.ScatterGatherStream[Receipt](ctx, app.Queries(), GetOrder{OrderID: "o-1"}) {
+		if err != nil {
+			return // the gather failed as a whole: the last thing the sequence yields
+		}
+		fmt.Println(part.Service, part.Instance, part.Value, part.Err)
 	}
 	// snippet:end
 }
@@ -196,13 +204,13 @@ func Example_subscriptions() {
 	// snippet:begin subscriptions
 	// Serving a subscription: the initial result now, updates whenever you emit them. The type
 	// arguments are the query, its initial result and its updates, as Subscribe[I, U] reads them.
-	updates, _ := snodra.HandleSubscription[WatchOrder, OrderStatus, OrderStatus](app, func(_ context.Context, q WatchOrder) (OrderStatus, error) {
+	updates, _ := snodra.SubscriptionQueryHandler[WatchOrder, OrderStatus, OrderStatus](app, func(_ context.Context, q WatchOrder) (OrderStatus, error) {
 		return OrderStatus{Status: "placed"}, nil
 	})
 	updates.Emit(func(q WatchOrder) bool { return q.OrderID == "o-1" }, OrderStatus{Status: "shipped"})
 
 	// Following one.
-	sub, err := snodra.Subscribe[OrderStatus, OrderStatus](ctx, app, WatchOrder{OrderID: "o-1"})
+	sub, err := snodra.Subscribe[OrderStatus, OrderStatus](ctx, app.Queries(), WatchOrder{OrderID: "o-1"})
 	if err != nil {
 		return
 	}
@@ -221,7 +229,7 @@ func Example_guards() {
 	var app *snodra.App
 	// snippet:begin guards
 	// An anonymous caller is refused before the payload is decoded; a guard needs snodra.JWKS.
-	_ = snodra.HandleCommand(app, func(ctx context.Context, cmd ArchiveOrder) (snodra.Empty, error) {
+	_ = snodra.CommandHandler(app, func(ctx context.Context, cmd ArchiveOrder) (snodra.Empty, error) {
 		caller, _ := snodra.CallerFrom(ctx)
 		fmt.Println("archived by", caller.Subject)
 		return snodra.Empty{}, nil
@@ -241,13 +249,13 @@ func cancelOrder(context.Context, CancelOrder) (snodra.Empty, error) { return sn
 
 func Example_messageGuard() {
 	// A guard needs the issuer's keys, to verify the caller's token.
-	app, err := snodra.New(snodra.Service("orders-service"), snodra.Hubs("hub.example.test:7000"),
+	app, err := snodra.New(snodra.ServiceName("orders-service"), snodra.HubAddress("hub.example.test:7000"),
 		snodra.JWKS("https://idp.example.test/jwks", "https://idp.example.test"))
 	if err != nil {
 		return
 	}
 	// snippet:begin message-guard-readme
-	err = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
+	err = snodra.CommandHandler(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
 		return cmd.CustomerID == c.Subject
 	}))
 	// snippet:end
@@ -256,7 +264,7 @@ func Example_messageGuard() {
 	}
 	// snippet:begin message-guard
 	// Only the customer who owns the order may cancel it.
-	_ = snodra.HandleCommand(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
+	_ = snodra.CommandHandler(app, cancelOrder, snodra.RequireMessage(func(c snodra.Caller, cmd CancelOrder) bool {
 		return cmd.CustomerID == c.Subject
 	}))
 	// snippet:end
@@ -265,8 +273,8 @@ func Example_messageGuard() {
 func Example_credentials() {
 	// snippet:begin credentials
 	app, err := snodra.New(
-		snodra.Service("orders-service"),
-		snodra.Hubs("https://hub.example.test:7000"), // https:// implies TLS
+		snodra.ServiceName("orders-service"),
+		snodra.HubAddress("https://hub.example.test:7000"), // https:// implies TLS
 		snodra.JWT(snodra.NewClientCredentials(snodra.ClientCredentials{
 			TokenURL:         "https://idp.example.test/oauth2/token",
 			ClientSecretFile: "/run/secrets/orders-service-secret",
@@ -279,11 +287,11 @@ func Example_credentials() {
 func Example_settings() {
 	// snippet:begin settings
 	app, err := snodra.New(
-		snodra.Service("orders-service"),
+		snodra.ServiceName("orders-service"),
 		snodra.FromEnv(),                       // the SNODRA_* variables
 		snodra.SubscriptionPrefix("orders-v2"), // options after FromEnv win
-		snodra.SagaRelay(snodra.SagaRelayConfig{SendTimeout: 30 * time.Second}),
-		snodra.ExternalCallLease(10*time.Minute),
+		snodra.SagasRelay(snodra.SagasRelayConfig{SendTimeout: 30 * time.Second}),
+		snodra.ExternalCallsLease(10*time.Minute),
 	)
 	// snippet:end
 	_, _ = app, err

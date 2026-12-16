@@ -94,7 +94,7 @@ type StoreLifecycle interface {
 // what it needs and never changes it. Fields are added as settings a store uses appear (the
 // retentions, for example); a store must not depend on the struct's size.
 type Config struct {
-	// Service is the logical service name ([Service], SNODRA_SERVICE_NAME).
+	// Service is the logical service name ([ServiceName], SNODRA_SERVICE_NAME).
 	Service string
 	// EventsSource is the event store's source the service publishes to and its processors read
 	// ([EventsSource], SNODRA_EVENTS_SOURCE).

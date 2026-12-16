@@ -93,7 +93,7 @@ func TestParseTargetsRefusesMalformedAddresses(t *testing.T) {
 }
 
 func TestHubsAndTheEnvironmentTakeADNSName(t *testing.T) {
-	app, err := New(Service("orders-service"), Hubs("dns:///hubs.example:7000"))
+	app, err := New(ServiceName("orders-service"), HubAddress("dns:///hubs.example:7000"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,10 +113,10 @@ func TestHubsAndTheEnvironmentTakeADNSName(t *testing.T) {
 			t.Errorf("SNODRA_SERVER_STATUS_INTERVAL_MS=%s accepted", bad)
 		}
 	}
-	if _, err := New(Service("orders-service"), Hubs("h:7000"), StatusInterval(0)); err == nil {
+	if _, err := New(ServiceName("orders-service"), HubAddress("h:7000"), StatusInterval(0)); err == nil {
 		t.Error("StatusInterval(0) accepted")
 	}
-	app, err = New(Service("orders-service"), Hubs("h:7000"), StatusInterval(time.Second))
+	app, err = New(ServiceName("orders-service"), HubAddress("h:7000"), StatusInterval(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

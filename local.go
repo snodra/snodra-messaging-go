@@ -11,12 +11,12 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/uuid"
 )
 
-// localHandler is the handler of this instance that answers a call of kind (a [Send] or a [Query])
+// localHandler is the handler of this instance that answers a call of kind (a [Send])
 // of m in-process, and m's type; nil when the call goes through a hub: with
 // [AlwaysRouteThroughHub] (which [New] refuses in a service without a hub), for a type this
 // instance does not handle in that kind (a service without a hub answers it as NO_HANDLER at
 // once), and for a [Shared] query type (the hub spreads it over every owner, this instance
-// included) unless the service has no hub ([HubDisabled]). The handler of a query type may be a
+// included) unless the service has no hub (HubEnabled(false)). The handler of a query type may be a
 // streaming or a subscription query's: it answers INVALID_REQUEST, as through the hub.
 func (a *App) localHandler(kind hubpb.RequestKind, m Message) (*handler, string) {
 	if a == nil || a.cfg.alwaysRouteThroughHub || m == nil {

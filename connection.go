@@ -187,7 +187,7 @@ func (c *hubConn) idle() bool {
 	return !perms.busy() && c.app.calls.writtenTo(ref, true) == 0
 }
 
-// initialPermits is what the connection's next stream offers: its share of MaxConcurrent.
+// initialPermits is what the connection's next stream offers: its share of MaxConcurrentHandlers.
 func (c *hubConn) initialPermits() uint32 {
 	if c.pool == nil {
 		return uint32(c.app.cfg.maxConcurrent)

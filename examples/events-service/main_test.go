@@ -35,7 +35,7 @@ func TestEventsServicePublishesAndConsumes(t *testing.T) {
 	hub := fakehub.Start(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, snodra.Hubs(hub.Addr())) }()
+	go func() { done <- run(ctx, snodra.HubAddress(hub.Addr())) }()
 	stopped := false
 	stop := func() {
 		if stopped {
