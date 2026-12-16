@@ -17,7 +17,7 @@ import (
 func Example_usage() {
 	serve := func(ctx context.Context, store snodra.MessageStore) error {
 		// snippet:begin kafka-usage
-		events, err := kafka.New(kafka.FromEnv()) // SNODRA_KAFKA_BOOTSTRAP; nothing connects before the first call
+		events, err := kafka.New(kafka.FromEnv()) // SNODRA_KAFKA_*; nothing connects before the first call
 		if err != nil {
 			return err
 		}
@@ -53,7 +53,7 @@ func Example_partnerTopic() {
 	// snippet:begin partner-topic
 	const service = "orders-service" // the app's own name: the source's group is built from it
 	printer, err := kafka.NewExternalSource("printer", service, kafka.ExternalSourceConfig{
-		Topic: "printer.events", // group "orders-service.external.printer", SNODRA_KAFKA_BOOTSTRAP's cluster
+		Topic: "printer.events", // group "orders-service.external.printer", SNODRA_KAFKA_BOOTSTRAP_SERVERS's cluster
 		// StartAt: kafka.StartLatest, // a new group skips what the topic already holds
 	})
 	if err != nil {

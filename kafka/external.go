@@ -49,8 +49,8 @@ type ExternalSourceConfig struct {
 	// GroupID is the consumer group the source reads in; empty is "<service>.external.<name>".
 	GroupID string
 	// BootstrapServers is the partner's cluster, `host:port` entries separated by commas; empty
-	// is the service's own Kafka, SNODRA_KAFKA_BOOTSTRAP (default `kafka:19092`), as FromEnv
-	// reads it.
+	// is the service's own Kafka, SNODRA_KAFKA_BOOTSTRAP_SERVERS (default `broker:19092`), as
+	// FromEnv reads it. Only the broker list is taken over: the partner's security is Options.
 	BootstrapServers string
 	// StartAt is where a new group starts reading: StartEarliest (the default) or StartLatest.
 	StartAt StartPosition
@@ -115,7 +115,11 @@ func NewExternalSource(name, service string, cfg ExternalSourceConfig) (*Externa
 	}
 	bootstrap := strings.TrimSpace(cfg.BootstrapServers)
 	if bootstrap == "" {
-		bootstrap = FromEnv().BootstrapServers
+		own := FromEnv()
+		if own.envErr != nil {
+			return nil, fmt.Errorf("external Kafka source '%s': %w", name, own.envErr)
+		}
+		bootstrap = own.BootstrapServers
 	}
 	store, err := New(Config{BootstrapServers: bootstrap, Options: cfg.Options, MaxPollRecords: cfg.MaxPollRecords})
 	if err != nil {

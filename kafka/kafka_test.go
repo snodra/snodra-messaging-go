@@ -177,17 +177,6 @@ func TestAProducerCompressionOptionReplacesTheDefault(t *testing.T) {
 	}
 }
 
-func TestFromEnvReadsTheBootstrapServers(t *testing.T) {
-	t.Setenv("SNODRA_KAFKA_BOOTSTRAP", "k1:9092,k2:9092")
-	if got := FromEnv().BootstrapServers; got != "k1:9092,k2:9092" {
-		t.Fatalf("bootstrap %q", got)
-	}
-	t.Setenv("SNODRA_KAFKA_BOOTSTRAP", "")
-	if got := FromEnv().BootstrapServers; got != "kafka:19092" {
-		t.Fatalf("default bootstrap %q", got)
-	}
-}
-
 func TestARecordHeaderIsLookedUpByName(t *testing.T) {
 	headers := map[string]string{
 		"source":        "orders-service",

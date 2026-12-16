@@ -35,7 +35,7 @@ Kafka client; this module is where it lives.
 ## Usage
 
 ```go
-events, err := kafka.New(kafka.FromEnv()) // SNODRA_KAFKA_BOOTSTRAP; nothing connects before the first call
+events, err := kafka.New(kafka.FromEnv()) // SNODRA_KAFKA_*; nothing connects before the first call
 if err != nil {
 	return err
 }
@@ -52,11 +52,28 @@ return app.Run(ctx)
 
 ### Settings
 
-`kafka.FromEnv()` reads `SNODRA_KAFKA_BOOTSTRAP` (a `host:port` list, `kafka:19092` by default) and nothing else. The
-other settings are fields of `kafka.Config`, set on the returned value: `MaxPollRecords` (100), `StatusRefresh` (1 s),
-`AdminTimeout` (10 s) and `Options`, extra franz-go options for every client (TLS, SASL, a logger). The store sets the
-group, the topic, the reset offset, the group protocol, the partitioner and the commit behavior itself. `New` does not
-connect: the producer, the admin client and every subscription connect on their first call. An empty bootstrap list, a
+`kafka.FromEnv()` reads the shared Kafka variables, the same in every Snodra library
+([configuration](https://snodra.damoreira.com/docs/library-authors/configuration/#kafka-add-on)):
+
+| Variable | `kafka.Config` field | Default |
+|---|---|---|
+| `SNODRA_KAFKA_BOOTSTRAP_SERVERS` | `BootstrapServers` | `broker:19092` |
+| `SNODRA_KAFKA_SECURITY_PROTOCOL` | `SecurityProtocol` | none (franz-go's: plaintext) |
+| `SNODRA_KAFKA_SASL_MECHANISM`, `_USERNAME`, `_PASSWORD`, `_PASSWORD_FILE` | `SASLMechanism`, `SASLUsername`, `SASLPassword`, `SASLPasswordFile` | none |
+| `SNODRA_KAFKA_TLS_CA_FILE`, `_CLIENT_CERT_FILE`, `_CLIENT_KEY_FILE` | `TLSCAFile`, `TLSClientCertFile`, `TLSClientKeyFile` | none |
+| `SNODRA_KAFKA_ADMIN_TIMEOUT_MS` (or `SNODRA_KAFKA_ADMIN_TIMEOUT=10s`) | `AdminTimeout` | 10 s |
+| `SNODRA_KAFKA_STATUS_REFRESH_MS` (or `SNODRA_KAFKA_STATUS_REFRESH=1s`) | `StatusRefresh` | 1 s |
+| `SNODRA_KAFKA_MAX_POLL_RECORDS` | `MaxPollRecords` | 100 |
+
+The security fields map onto franz-go: the protocol and the TLS files onto `kgo.DialTLSConfig`, the SASL fields onto
+`kgo.SASL` with franz-go's `PLAIN` or SCRAM mechanism; the password file wins over the password. A user needs its
+password and the mechanism, a client certificate its key, and a protocol the other fields contradict is refused.
+`Options` is the pass-through, extra franz-go options for every client (a logger, a client id, timeouts). A subset
+field and the option for the same client setting (`kgo.DialTLSConfig`, `kgo.DialTLS` or `kgo.Dialer` for the protocol
+and the TLS files, `kgo.SASL` for the SASL fields), both set, fail `New` naming both. The old
+`SNODRA_KAFKA_BOOTSTRAP` is refused naming its replacement. The store sets the group, the topic, the reset offset, the
+group protocol, the partitioner and the commit behavior itself. `New` does not connect: the producer, the admin client
+and every subscription connect on their first call. What `FromEnv` could not read, an empty bootstrap list, a
 `MaxPollRecords` below 1, a `StatusRefresh` or `AdminTimeout` that is not positive, or an option franz-go refuses
 fails `New` with `snodra.ErrInvalid`.
 
@@ -93,7 +110,7 @@ service's own event store is:
 ```go
 const service = "orders-service" // the app's own name: the source's group is built from it
 printer, err := kafka.NewExternalSource("printer", service, kafka.ExternalSourceConfig{
-	Topic: "printer.events", // group "orders-service.external.printer", SNODRA_KAFKA_BOOTSTRAP's cluster
+	Topic: "printer.events", // group "orders-service.external.printer", SNODRA_KAFKA_BOOTSTRAP_SERVERS's cluster
 	// StartAt: kafka.StartLatest, // a new group skips what the topic already holds
 })
 if err != nil {

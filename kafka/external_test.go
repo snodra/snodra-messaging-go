@@ -48,7 +48,7 @@ func TestAnExternalSourceNamesItsGroupAfterTheServiceAndTheSource(t *testing.T) 
 }
 
 func TestAnExternalSourceReadsTheServicesKafkaByDefault(t *testing.T) {
-	t.Setenv("SNODRA_KAFKA_BOOTSTRAP", "k1:9092,k2:9092")
+	t.Setenv("SNODRA_KAFKA_BOOTSTRAP_SERVERS", "k1:9092,k2:9092")
 	source, err := NewExternalSource("printer", "orders-service", ExternalSourceConfig{Topic: "partner.printer"})
 	if err != nil {
 		t.Fatal(err)

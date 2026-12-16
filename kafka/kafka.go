@@ -36,6 +36,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -44,6 +46,7 @@ import (
 	"time"
 
 	snodra "github.com/snodra/snodra-messaging-go"
+	"github.com/snodra/snodra-messaging-go/env"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -81,35 +84,139 @@ const (
 	fetchMaxPartitionBytes = 1 << 20
 )
 
+// DefaultBootstrapServers is the broker list when SNODRA_KAFKA_BOOTSTRAP_SERVERS is not set.
+const DefaultBootstrapServers = "broker:19092"
+
+// The values of Config.SecurityProtocol (SNODRA_KAFKA_SECURITY_PROTOCOL) and Config.SASLMechanism
+// (SNODRA_KAFKA_SASL_MECHANISM).
+var (
+	SecurityProtocols = []string{"PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"}
+	SASLMechanisms    = []string{"PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"}
+)
+
 // Config is how the store reaches Kafka.
+//
+// The security fields are the shared subset every Snodra library reads
+// (https://snodra.damoreira.com/docs/library-authors/configuration/#kafka-add-on), mapped onto
+// franz-go: the protocol and the TLS files onto kgo.DialTLSConfig (the CA verifies the brokers,
+// the pair is the client's certificate), the SASL fields onto kgo.SASL with franz-go's plain or
+// scram mechanism. A field left empty sets nothing: franz-go's default applies (plaintext, no
+// SASL), or what Options set. Without a protocol, the TLS files ask for TLS and a SASL user for
+// SASL; a protocol decides both, and one the other fields contradict (a CA with PLAINTEXT, a user
+// with SSL, SASL_SSL without a user) fails New.
+//
+// Options is the pass-through. A subset field and an option for the same client setting, both
+// set, fail New naming both, even when they agree: the TLS dial (the protocol, the CA or the
+// client pair, with kgo.DialTLSConfig, kgo.DialTLS or kgo.Dialer) and SASL (the mechanism, the
+// user or a password, with kgo.SASL; a protocol without SASL with kgo.SASL too).
 type Config struct {
 	// BootstrapServers is the broker list as `host:port` entries, comma separated. It is
 	// required.
 	BootstrapServers string
-	// Options are extra franz-go options for every client the store creates (TLS, SASL, a
-	// logger, ...). Use them for the connection: the store sets the group, the consume topic,
-	// the reset offset, the group protocol, the partitioner and the commit behavior itself.
-	// The producer compresses nothing by default, readable without an optional codec; a
-	// kgo.ProducerBatchCompression option here replaces that codec.
+	// SecurityProtocol is PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL, in any case.
+	SecurityProtocol string
+	// SASLMechanism is PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512, in any case.
+	SASLMechanism string
+	// SASLUsername needs a password and the mechanism.
+	SASLUsername string
+	// SASLPassword needs the user; never printed.
+	SASLPassword string
+	// SASLPasswordFile is a file holding the password, read once by New and trimmed; it wins over
+	// SASLPassword.
+	SASLPasswordFile string
+	// TLSCAFile is a PEM file of the CA certificates the brokers are verified against.
+	TLSCAFile string
+	// TLSClientCertFile and TLSClientKeyFile are the client certificate and its key, PEM; each
+	// needs the other.
+	TLSClientCertFile, TLSClientKeyFile string
+	// Options are extra franz-go options for every client the store creates (a logger, a client
+	// id, timeouts, ...). The store sets the group, the consume topic, the reset offset, the group
+	// protocol, the partitioner and the commit behavior itself. The producer compresses nothing
+	// by default, readable without an optional codec; a kgo.ProducerBatchCompression option here
+	// replaces that codec.
 	Options []kgo.Opt
-	// MaxPollRecords is the most records one poll hands a subscription (default 100, at
-	// least 1).
+	// MaxPollRecords is the most records one poll hands a subscription
+	// (SNODRA_KAFKA_MAX_POLL_RECORDS, default 100, at least 1).
 	MaxPollRecords int
 	// StatusRefresh is how often a subscription refreshes the end offsets and the group's
-	// committed offsets that SegmentStatus reports (default 1 s).
+	// committed offsets that SegmentStatus reports (SNODRA_KAFKA_STATUS_REFRESH_MS, default 1 s).
 	StatusRefresh time.Duration
-	// AdminTimeout is the most one admin call, commit or offset read waits (default 10 s).
+	// AdminTimeout is the most one admin call, commit or offset read waits
+	// (SNODRA_KAFKA_ADMIN_TIMEOUT_MS, default 10 s).
 	AdminTimeout time.Duration
+
+	// envErr is what FromEnv could not read; New fails with it.
+	envErr error
 }
 
-// FromEnv returns a Config from the environment: SNODRA_KAFKA_BOOTSTRAP (a `host:port` list,
-// default `kafka:19092`). The other fields keep their defaults; set them on the returned value.
+// Format prints the configuration for every verb that reaches a Formatter, never the password.
+func (c Config) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "kafka.Config{BootstrapServers: %s, SecurityProtocol: %s, SASLMechanism: %s, SASLUsername: %s, "+
+		"SASLPassword: <hidden>, SASLPasswordFile: %s, TLSCAFile: %s, TLSClientCertFile: %s, TLSClientKeyFile: %s, "+
+		"Options: %d, MaxPollRecords: %d, StatusRefresh: %v, AdminTimeout: %v}",
+		c.BootstrapServers, c.SecurityProtocol, c.SASLMechanism, c.SASLUsername, c.SASLPasswordFile, c.TLSCAFile,
+		c.TLSClientCertFile, c.TLSClientKeyFile, len(c.Options), c.MaxPollRecords, c.StatusRefresh, c.AdminTimeout)
+}
+
+// LogValue is what log/slog writes for the configuration: its Format text, never the password.
+func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
+
+// oldVariables are the add-on's old names, refused naming their replacement.
+var oldVariables = []env.Rename{{Old: "SNODRA_KAFKA_BOOTSTRAP", New: "SNODRA_KAFKA_BOOTSTRAP_SERVERS"}}
+
+// FromEnv returns a Config from the shared Kafka variables
+// (https://snodra.damoreira.com/docs/library-authors/configuration/#kafka-add-on):
+// SNODRA_KAFKA_BOOTSTRAP_SERVERS (default `broker:19092`), the security subset
+// (SNODRA_KAFKA_SECURITY_PROTOCOL, SNODRA_KAFKA_SASL_MECHANISM, SNODRA_KAFKA_SASL_USERNAME,
+// SNODRA_KAFKA_SASL_PASSWORD, SNODRA_KAFKA_SASL_PASSWORD_FILE, SNODRA_KAFKA_TLS_CA_FILE,
+// SNODRA_KAFKA_TLS_CLIENT_CERT_FILE, SNODRA_KAFKA_TLS_CLIENT_KEY_FILE),
+// SNODRA_KAFKA_ADMIN_TIMEOUT_MS, SNODRA_KAFKA_STATUS_REFRESH_MS (each also in its unit form,
+// SNODRA_KAFKA_ADMIN_TIMEOUT=10s, never both) and SNODRA_KAFKA_MAX_POLL_RECORDS. A blank variable
+// is unset. The old SNODRA_KAFKA_BOOTSTRAP, a duration in both forms or a value that does not
+// parse makes New fail with snodra.ErrInvalid, naming the variables. Options is the code's own;
+// set it on the returned value.
 func FromEnv() Config {
-	bootstrap := strings.TrimSpace(os.Getenv("SNODRA_KAFKA_BOOTSTRAP"))
-	if bootstrap == "" {
-		bootstrap = "kafka:19092"
+	get := env.Lookup(os.Getenv)
+	config := Config{BootstrapServers: DefaultBootstrapServers}
+	fail := func(err error) {
+		if err != nil && config.envErr == nil {
+			config.envErr = fmt.Errorf("%w: %w", snodra.ErrInvalid, err)
+		}
 	}
-	return Config{BootstrapServers: bootstrap}
+	fail(env.RefuseOldNames(get, oldVariables))
+	value := func(name string) string { v, _ := env.Value(get, name); return v }
+	if v := value("SNODRA_KAFKA_BOOTSTRAP_SERVERS"); v != "" {
+		config.BootstrapServers = v
+	}
+	config.SecurityProtocol = strings.ToUpper(value(protocolVar))
+	config.SASLMechanism = strings.ToUpper(value(mechanismVar))
+	config.SASLUsername = value(usernameVar)
+	config.SASLPassword = value(passwordVar)
+	config.SASLPasswordFile = value(passwordFileVar)
+	config.TLSCAFile = value(caVar)
+	config.TLSClientCertFile = value(certVar)
+	config.TLSClientKeyFile = value(keyVar)
+	for _, d := range []struct {
+		name   string
+		target *time.Duration
+	}{
+		{"SNODRA_KAFKA_ADMIN_TIMEOUT_MS", &config.AdminTimeout},
+		{"SNODRA_KAFKA_STATUS_REFRESH_MS", &config.StatusRefresh},
+	} {
+		v, ok, err := env.Duration(get, d.name)
+		fail(err)
+		if ok && v <= 0 {
+			fail(fmt.Errorf("%s must be positive, got %v", d.name, v))
+		}
+		*d.target = v
+	}
+	n, ok, err := env.Integer(get, "SNODRA_KAFKA_MAX_POLL_RECORDS", math.MaxInt32)
+	fail(err)
+	if ok && n < 1 {
+		fail(errors.New("SNODRA_KAFKA_MAX_POLL_RECORDS must be at least 1, got 0"))
+	}
+	config.MaxPollRecords = int(n)
+	return config
 }
 
 // EventStore is the Kafka event store. Construct it with New.
@@ -129,9 +236,14 @@ type EventStore struct {
 // New creates the store. It does not connect: the producer, the admin client and every
 // subscription connect on their first call.
 //
-// An empty BootstrapServers, a MaxPollRecords below 1, a StatusRefresh or AdminTimeout that is
-// not positive, or options kgo refuses fail with snodra.ErrInvalid.
+// What FromEnv could not read, an empty BootstrapServers, a MaxPollRecords below 1, a
+// StatusRefresh or AdminTimeout that is not positive, a security field outside its values, an
+// incomplete pair, a file that cannot be read, a subset field together with the option for the
+// same client setting (see Config), or options kgo refuses fail with snodra.ErrInvalid.
 func New(config Config) (*EventStore, error) {
+	if config.envErr != nil {
+		return nil, config.envErr
+	}
 	bootstrap := strings.TrimSpace(config.BootstrapServers)
 	if bootstrap == "" {
 		return nil, fmt.Errorf("%w: the Kafka bootstrap servers are empty", snodra.ErrInvalid)
@@ -161,7 +273,11 @@ func New(config Config) (*EventStore, error) {
 			snodra.ErrInvalid, adminTimeout)
 	}
 
-	options := append([]kgo.Opt(nil), config.Options...)
+	security, err := securityOptions(config)
+	if err != nil {
+		return nil, err
+	}
+	options := append(security, config.Options...)
 	// The producer's default codec comes before the caller's options, so a
 	// kgo.ProducerBatchCompression option replaces it; the store's own options, appended after
 	// the caller's, do not set compression.
