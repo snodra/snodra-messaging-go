@@ -142,3 +142,60 @@ func TestAnIntegerFieldWithAFractionIsInvalidRequest(t *testing.T) {
 }
 
 func asError(err error, target any) bool { return errors.As(err, target) }
+
+// An optional field (omitempty, omitzero) given null reads as absent, as a missing one does.
+func TestAnOptionalFieldGivenNullIsAbsent(t *testing.T) {
+	for _, payload := range []string{
+		`{"id":1,"small":null}`, `{"id":1,"at":null}`, `{"id":1,"name":null}`, `{"id":1,"ratio":null}`,
+		`{"id":1,"color":null,"bytes":null,"inner":null,"items":null,"byName":null}`,
+	} {
+		var m codecMessage
+		if err := JSON.Unmarshal([]byte(payload), &m); err != nil {
+			t.Errorf("%s: %v", payload, err)
+		}
+		if m.ID != 1 || m.Small != 0 || !m.At.IsZero() || m.Name != "" || m.Ratio != 0 {
+			t.Errorf("%s: %+v", payload, m)
+		}
+	}
+	var m codecMessage
+	if err := JSON.Unmarshal([]byte(`{"id":null}`), &m); err == nil {
+		t.Error("a required field given null was accepted")
+	}
+}
+
+type codecNoted struct {
+	At    time.Time            `json:"at"`
+	Note  string               `json:"note"`
+	Notes map[string]time.Time `json:"notes"`
+	Keyed map[string]string    `json:"keyed"`
+}
+
+func (codecNoted) MessageType() string { return "codec.Noted" }
+
+// Writing rewrites the timestamps by their place in the document: a string, or a map key, whose
+// text equals a timestamp's is left as written.
+func TestWritingRewritesOnlyTheTimestamps(t *testing.T) {
+	zone := time.FixedZone("x", 2*3600)
+	at := time.Date(2026, 10, 28, 16, 3, 22, 0, zone)
+	text := "2026-10-28T16:03:22+02:00"
+	out, err := JSON.Marshal(codecNoted{At: at, Note: text,
+		Notes: map[string]time.Time{text: at}, Keyed: map[string]string{text: text}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"at":"2026-10-28T14:03:22Z","note":"` + text + `","notes":{"` + text + `":"2026-10-28T14:03:22Z"},"keyed":{"` + text + `":"` + text + `"}}`
+	is(t, string(out), want)
+}
+
+// A fraction is written with a dot: a comma, which time.Parse takes, is refused, whatever its
+// length.
+func TestATimestampWithACommaIsRefused(t *testing.T) {
+	for _, payload := range []string{
+		`{"id":1,"at":"2026-10-28T14:03:22,123Z"}`, `{"id":1,"at":"2026-10-28T14:03:22,1234567891Z"}`,
+	} {
+		var m codecMessage
+		if err := JSON.Unmarshal([]byte(payload), &m); err == nil {
+			t.Errorf("%s accepted: %v", payload, m.At)
+		}
+	}
+}

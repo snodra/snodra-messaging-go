@@ -20,11 +20,12 @@ import (
 //     the field's range (1.0 and 1e2 are whole, read exactly, never through a float), a string
 //     field only a string, a boolean only true or false;
 //   - a required field (not a pointer, not omitempty or omitzero) that is missing or null, and a
-//     whole payload that is null, are decoding failures;
+//     whole payload that is null, are decoding failures; an optional field (a pointer,
+//     omitempty, omitzero) given null reads as absent, as a missing one does;
 //   - a field the type does not declare is ignored, also one that differs from a declared name in
 //     letter case only (encoding/json alone would take it);
-//   - a timestamp (time.Time) is RFC 3339 with a zone or an offset and at most 9 fraction digits,
-//     written in UTC with Z and 0, 3, 6 or 9 fraction digits;
+//   - a timestamp (time.Time) is RFC 3339 with a zone or an offset and at most 9 fraction digits
+//     after a dot (a comma is refused), written in UTC with Z and 0, 3, 6 or 9 fraction digits;
 //   - bytes are standard base64 with padding, a string; an enum (a string type with
 //     [EnumValuer]) only one of its values;
 //   - a NaN or an infinity is an encoding failure (encoding/json refuses it).
@@ -66,25 +67,22 @@ func strictEncode(v any) ([]byte, error) {
 	if t == nil || !hasTime(t, map[reflect.Type]bool{}) {
 		return out, nil
 	}
-	tree, err := parseNumbers(out)
+	// Only the timestamps change, by their place in the document: the document is read with its
+	// keys in order, each timestamp the type reaches is rewritten, and the document is written
+	// again as encoding/json wrote it otherwise.
+	tree, err := parseOrdered(out)
 	if err != nil {
 		return nil, err
 	}
-	// Only the timestamps change: collect them by their place in the document, then rewrite
-	// them in the bytes encoding/json wrote, so the field order stays its own.
-	w := &tableWalker{write: true}
-	if _, err := w.read(tree, t, ""); err != nil {
+	rewritten, err := rewriteTimes(tree, t)
+	if err != nil {
 		return nil, err
 	}
-	if len(w.rewrites) == 0 {
-		return out, nil
+	var buf bytes.Buffer
+	if err := writeOrdered(&buf, rewritten); err != nil {
+		return nil, err
 	}
-	for from, to := range w.rewrites {
-		quotedFrom, _ := json.Marshal(from)
-		quotedTo, _ := json.Marshal(to)
-		out = bytes.ReplaceAll(out, quotedFrom, quotedTo)
-	}
-	return out, nil
+	return buf.Bytes(), nil
 }
 
 // parseNumbers reads one JSON value with its numbers as written.
@@ -140,12 +138,9 @@ func ownsJSON(t reflect.Type) bool {
 		t.Implements(textMarshalerType) || p.Implements(textMarshalerType)
 }
 
-// tableWalker checks (or, writing, rewrites) a JSON tree against a Go type.
+// tableWalker checks a JSON tree being decoded against a Go type.
 type tableWalker struct {
-	write bool
 	depth int
-	// rewrites are the timestamps written in another form than the table's, by their text.
-	rewrites map[string]string
 }
 
 func (w *tableWalker) fail(path, format string, args ...any) error {
@@ -157,7 +152,7 @@ func (w *tableWalker) fail(path, format string, args ...any) error {
 }
 
 // read is value checked against t: a normalized copy (whole numbers as integer text, undeclared
-// keys dropped) when decoding, the written form when writing.
+// keys dropped).
 func (w *tableWalker) read(value any, t reflect.Type, path string) (any, error) {
 	if w.depth++; w.depth > 10_000 {
 		return nil, w.fail(path, "is nested too deeply")
@@ -168,7 +163,7 @@ func (w *tableWalker) read(value any, t reflect.Type, path string) (any, error) 
 		t, nullable = t.Elem(), true
 	}
 	if value == nil {
-		if nullable || w.write || nilable(t) {
+		if nullable || nilable(t) {
 			return nil, nil
 		}
 		return nil, w.fail(path, "is null")
@@ -192,7 +187,7 @@ func (w *tableWalker) read(value any, t reflect.Type, path string) (any, error) 
 		if !ok {
 			return nil, w.fail(path, "is %s, not a string", kindOf(value))
 		}
-		if values, isEnum := enumValues(t); isEnum && !w.write {
+		if values, isEnum := enumValues(t); isEnum {
 			for _, allowed := range values {
 				if s == allowed {
 					return value, nil
@@ -255,10 +250,13 @@ func (w *tableWalker) object(value any, t reflect.Type, path string) (any, error
 	for _, f := range structFields(t) {
 		v, present := object[f.name]
 		if !present {
-			if !w.write && !f.optional && !f.viaPointer && f.typ.Kind() != reflect.Pointer && !nilable(f.typ) {
+			if !f.optional && !f.viaPointer && f.typ.Kind() != reflect.Pointer && !nilable(f.typ) {
 				return nil, w.fail(joinPath(path, f.name), "is missing")
 			}
 			continue
+		}
+		if v == nil && (f.optional || f.viaPointer) {
+			continue // an optional field given null is absent
 		}
 		if f.quoted {
 			out[f.name] = v // the ",string" option: encoding/json reads the text itself
@@ -358,13 +356,16 @@ func integerRange(t reflect.Type) (lo, hi *big.Int) {
 }
 
 // timestamp is a JSON string read as RFC 3339 with a zone or an offset and at most 9 fraction
-// digits; written, the instant in UTC with Z and 0, 3, 6 or 9 fraction digits.
+// digits after a dot.
 func (w *tableWalker) timestamp(value any, path string) (any, error) {
 	s, ok := value.(string)
 	if !ok {
 		return nil, w.fail(path, "is %s, not a timestamp string", kindOf(value))
 	}
-	at, err := time.Parse(time.RFC3339Nano, s)
+	_, err := time.Parse(time.RFC3339Nano, s)
+	if err == nil && strings.ContainsRune(s, ',') {
+		err = errors.New("a comma before the fraction")
+	}
 	if err != nil {
 		return nil, w.fail(path, "is %q, not an RFC 3339 timestamp with a zone or an offset", s)
 	}
@@ -376,15 +377,6 @@ func (w *tableWalker) timestamp(value any, path string) (any, error) {
 		if digits > 9 {
 			return nil, w.fail(path, "is %q, with more than 9 fraction digits", s)
 		}
-	}
-	if !w.write {
-		return value, nil
-	}
-	if written := timestampText(at); written != s {
-		if w.rewrites == nil {
-			w.rewrites = map[string]string{}
-		}
-		w.rewrites[s] = written
 	}
 	return value, nil
 }
@@ -459,4 +451,174 @@ func kindOf(value any) string {
 		return "an object"
 	}
 	return fmt.Sprintf("%T", value)
+}
+
+// orderedObject is a JSON object with its keys in the order they were written.
+type orderedObject struct {
+	keys   []string
+	values []any
+}
+
+// parseOrdered reads one JSON value with its numbers as written and its objects' keys in order.
+func parseOrdered(data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return readOrdered(dec)
+}
+
+func readOrdered(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		object := &orderedObject{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			value, err := readOrdered(dec)
+			if err != nil {
+				return nil, err
+			}
+			object.keys = append(object.keys, key.(string))
+			object.values = append(object.values, value)
+		}
+		_, err := dec.Token()
+		return object, err
+	default:
+		list := []any{}
+		for dec.More() {
+			value, err := readOrdered(dec)
+			if err != nil {
+				return nil, err
+			}
+			list = append(list, value)
+		}
+		_, err := dec.Token()
+		return list, err
+	}
+}
+
+// rewriteTimes is value with every timestamp of type t rewritten by the table (UTC, Z, 0, 3, 6 or
+// 9 fraction digits); nothing else changes, map keys included.
+func rewriteTimes(value any, t reflect.Type) (any, error) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if value == nil {
+		return nil, nil
+	}
+	if t == timeType {
+		text, ok := value.(string)
+		if !ok {
+			return value, nil
+		}
+		at, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			return value, nil
+		}
+		return timestampText(at), nil
+	}
+	if ownsJSON(t) {
+		return value, nil
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		list, ok := value.([]any)
+		if !ok {
+			return value, nil
+		}
+		for i, item := range list {
+			rewritten, err := rewriteTimes(item, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			list[i] = rewritten
+		}
+		return list, nil
+	case reflect.Map:
+		object, ok := value.(*orderedObject)
+		if !ok {
+			return value, nil
+		}
+		for i, item := range object.values {
+			rewritten, err := rewriteTimes(item, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			object.values[i] = rewritten
+		}
+		return object, nil
+	case reflect.Struct:
+		object, ok := value.(*orderedObject)
+		if !ok {
+			return value, nil
+		}
+		fields := map[string]reflect.Type{}
+		for _, f := range structFields(t) {
+			if !f.quoted {
+				fields[f.name] = f.typ
+			}
+		}
+		for i, key := range object.keys {
+			if ft, ok := fields[key]; ok {
+				rewritten, err := rewriteTimes(object.values[i], ft)
+				if err != nil {
+					return nil, err
+				}
+				object.values[i] = rewritten
+			}
+		}
+		return object, nil
+	}
+	return value, nil
+}
+
+// writeOrdered writes a tree of parseOrdered as compact JSON, strings escaped as encoding/json
+// escapes them.
+func writeOrdered(out *bytes.Buffer, value any) error {
+	switch v := value.(type) {
+	case *orderedObject:
+		out.WriteByte('{')
+		for i, key := range v.keys {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			if err := writeOrdered(out, key); err != nil {
+				return err
+			}
+			out.WriteByte(':')
+			if err := writeOrdered(out, v.values[i]); err != nil {
+				return err
+			}
+		}
+		out.WriteByte('}')
+	case []any:
+		out.WriteByte('[')
+		for i, item := range v {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			if err := writeOrdered(out, item); err != nil {
+				return err
+			}
+		}
+		out.WriteByte(']')
+	case json.Number:
+		out.WriteString(string(v))
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		out.Write(encoded)
+	}
+	return nil
 }
