@@ -438,3 +438,19 @@ func TestNotifyIsOnByDefault(t *testing.T) {
 	}
 	_ = store.Close()
 }
+
+// B3: the store reports the retentions that guard the core's leases, and the application refuses
+// one that is not longer than its lease.
+func TestARetentionNotLongerThanItsLeaseFailsTheApplication(t *testing.T) {
+	store, err := New(Config{URL: "postgres://user@127.0.0.1:5432/db", ExternalCallsRetention: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Retentions(); got.ExternalCalls != time.Minute || got.SagasDispatch != DefaultSagasDispatchRetention {
+		t.Fatalf("retentions: %+v", got)
+	}
+	_, err = snodra.New(snodra.ServiceName("orders-service"), snodra.HubAddress("h:7000"), snodra.WithStore(store))
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_EXTERNAL_CALLS_RETENTION_MS must be longer than SNODRA_EXTERNAL_CALLS_LEASE_MS") {
+		t.Fatalf("%v", err)
+	}
+}

@@ -104,7 +104,8 @@ var oldVariables = []env.Rename{
 //   - SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS, SNODRA_SAGAS_RELAY_LEASE_MS,
 //     SNODRA_SAGAS_RELAY_MAX_ATTEMPTS, SNODRA_SAGAS_RELAY_INITIAL_BACKOFF_MS,
 //     SNODRA_SAGAS_RELAY_MAX_BACKOFF_MS, SNODRA_SAGAS_RELAY_SEND_TIMEOUT_MS: [SagasRelay] (500 ms,
-//     30 s, 10, 1 s, 5 min and 1 min); the backoffs may be 0, the rest must be at least 1
+//     30 s, 10, 1 s, 5 min and 1 min); the backoffs may be 0, the lease must be longer than
+//     10 ms (the heartbeat floor), the rest must be at least 1
 //   - SNODRA_DEADLINES_POLL_INTERVAL_MS, SNODRA_DEADLINES_LEASE_MS: [Deadlines], at least
 //     1 ms (default 1 s and 30 s)
 //   - SNODRA_EXTERNAL_CALLS_LEASE_MS: [ExternalCallsLease], at least 1 ms (default 5 minutes)

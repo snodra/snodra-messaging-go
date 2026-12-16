@@ -675,6 +675,26 @@ func (c *config) validateSagaSettings() error {
 			return fmt.Errorf("snodra: %s must be positive, got %s", d.name, DurationText(d.value))
 		}
 	}
+	if e.sagaLease <= minLeaseRenewal {
+		return fmt.Errorf("snodra: the saga relay's lease (SagasRelay, SNODRA_SAGAS_RELAY_LEASE_MS) must be longer than the heartbeat floor (%s), was %s: "+
+			"the heartbeat renews it every max(lease / 3, %s), so a shorter lease would lapse before its first renewal",
+			DurationText(minLeaseRenewal), DurationText(e.sagaLease), DurationText(minLeaseRenewal))
+	}
+	if reporter, ok := c.store.(RetentionReporter); ok {
+		retentions := reporter.Retentions()
+		for _, pair := range []struct {
+			retention, lease         time.Duration
+			retentionName, leaseName string
+		}{
+			{retentions.ExternalCalls, e.externalLease, "SNODRA_EXTERNAL_CALLS_RETENTION_MS", "SNODRA_EXTERNAL_CALLS_LEASE_MS"},
+			{retentions.SagasDispatch, e.sagaLease, "SNODRA_SAGAS_DISPATCH_RETENTION_MS", "SNODRA_SAGAS_RELAY_LEASE_MS"},
+		} {
+			if pair.retention > 0 && pair.retention <= pair.lease {
+				return fmt.Errorf("snodra: %s must be longer than %s: %s is not longer than %s", pair.retentionName,
+					pair.leaseName, DurationText(pair.retention), DurationText(pair.lease))
+			}
+		}
+	}
 	if e.sagaDispatchWait < 0 || e.sagaDispatchMax < 0 {
 		return fmt.Errorf("snodra: the saga relay's backoffs must not be negative, got %s and %s",
 			DurationText(e.sagaDispatchWait), DurationText(e.sagaDispatchMax))

@@ -313,8 +313,9 @@ type Store struct {
 
 // Compile-time checks: the store implements the message store and its lifecycle.
 var (
-	_ snodra.MessageStore   = (*Store)(nil)
-	_ snodra.StoreLifecycle = (*Store)(nil)
+	_ snodra.MessageStore      = (*Store)(nil)
+	_ snodra.StoreLifecycle    = (*Store)(nil)
+	_ snodra.RetentionReporter = (*Store)(nil)
 )
 
 // New creates the store over config.URL. It does not connect: [Store.InitSchema] or the first
@@ -479,6 +480,12 @@ func (s *Store) DB() *stdSQL.DB { return s.db }
 
 // Settings returns the store's normalized settings.
 func (s *Store) Settings() Config { return s.settings }
+
+// Retentions are the retentions that guard a lease of the core (snodra.RetentionReporter): the
+// application refuses one that is not longer than its lease.
+func (s *Store) Retentions() snodra.StoreRetentions {
+	return snodra.StoreRetentions{ExternalCalls: s.settings.ExternalCallsRetention, SagasDispatch: s.settings.SagasDispatchRetention}
+}
 
 // UseClock sets the application's clock: what the store stamps the times it sets itself with (an
 // outbox entry's sending, a claim's lease, a purge bound). A nil clock restores the wall clock.

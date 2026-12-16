@@ -89,6 +89,22 @@ type StoreLifecycle interface {
 	Background(ctx context.Context) error
 }
 
+// StoreRetentions are the retentions of a message store that guard a lease of the core: a record
+// purged while its lease still holds it is lost to its holder. Zero is not reported.
+type StoreRetentions struct {
+	// ExternalCalls is SNODRA_EXTERNAL_CALLS_RETENTION_MS: longer than SNODRA_EXTERNAL_CALLS_LEASE_MS.
+	ExternalCalls time.Duration
+	// SagasDispatch is SNODRA_SAGAS_DISPATCH_RETENTION_MS: longer than SNODRA_SAGAS_RELAY_LEASE_MS.
+	SagasDispatch time.Duration
+}
+
+// RetentionReporter is what a message store that purges by retention may implement: [New] refuses
+// a retention that is not longer than the lease it guards, naming both settings. See
+// https://snodra.damoreira.com/docs/library-authors/writing-a-library/#leases-and-retentions.
+type RetentionReporter interface {
+	Retentions() StoreRetentions
+}
+
 // Config is what a message store's [StoreLifecycle] sees of the application's configuration: the
 // logical service name and the event source its processors read. It is read-only: a store copies
 // what it needs and never changes it. Fields are added as settings a store uses appear (the
