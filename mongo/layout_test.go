@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -521,5 +522,25 @@ func TestTheSagaDocumentsWriteTheLayoutsShape(t *testing.T) {
 	}
 	if value, err := document.LookupErr("attempts"); err != nil || value.Type != bson.TypeInt32 {
 		t.Fatalf("call attempts: %v, %v", value, err)
+	}
+}
+
+// A retention above 2^31-1 seconds (MongoDB's expireAfterSeconds is 32-bit) is refused at New,
+// naming the setting, its value and the bound; 2^31-1 seconds itself is taken.
+func TestARetentionAboveTheTTLBoundIsRefused(t *testing.T) {
+	bound := time.Duration(1<<31-1) * time.Second
+	if _, err := New(Config{URI: "mongodb://localhost/db", OutboxRetention: bound}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(Config{URI: "mongodb://localhost/db", OutboxRetention: bound + time.Second})
+	if !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "SNODRA_OUTBOX_RETENTION_MS") ||
+		!strings.Contains(err.Error(), "2147483648s") || !strings.Contains(err.Error(), "2147483647s") {
+		t.Fatalf("%v", err)
+	}
+	t.Setenv("SNODRA_STORE_MONGO_URI", "mongodb://localhost/db")
+	t.Setenv("SNODRA_IDEMPOTENCY_RETENTION", "24856d")
+	_, err = New(FromEnv())
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_IDEMPOTENCY_RETENTION_MS") {
+		t.Fatalf("from the environment: %v", err)
 	}
 }

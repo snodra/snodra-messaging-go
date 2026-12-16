@@ -335,8 +335,9 @@ func settingsOf(config Config, database string) (Config, error) {
 			return Config{}, invalidf("needs a %s (%s) of at least 0, has %s", retention.field, retention.name, snodra.DurationText(retention.value))
 		}
 		if seconds := retention.value / time.Second; seconds > 1<<31-1 {
-			return Config{}, invalidf("needs a %s (%s) of at most %d seconds, has %v",
-				retention.field, retention.name, int64(1<<31-1), retention.value)
+			// MongoDB's expireAfterSeconds is a 32-bit integer.
+			return Config{}, invalidf("needs a %s (%s) of at most %s (MongoDB's expireAfterSeconds is 32-bit), has %s",
+				retention.field, retention.name, snodra.DurationText(time.Duration(1<<31-1)*time.Second), snodra.DurationText(retention.value))
 		}
 	}
 	return settings, nil
