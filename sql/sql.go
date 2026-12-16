@@ -534,7 +534,7 @@ func (s *Store) Begin(ctx context.Context) (context.Context, snodra.Tx, error) {
 		return nil, nil, storeError(err)
 	}
 	started := &storeTx{store: s, tx: tx}
-	return context.WithValue(ctx, storeTxKey{}, started), started, nil
+	return snodra.WithTransaction(context.WithValue(ctx, storeTxKey{}, started), s), started, nil
 }
 
 // Outbox returns the outbox.
@@ -609,7 +609,7 @@ func (s *Store) WithTx(ctx context.Context, tx *stdSQL.Tx) context.Context {
 	if tx == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, serviceTxKey{}, tx)
+	return snodra.WithTransaction(context.WithValue(ctx, serviceTxKey{}, tx), s)
 }
 
 // WithConn binds the service's own *sql.Conn to ctx: an append or a marker recorded with the
@@ -623,7 +623,7 @@ func (s *Store) WithConn(ctx context.Context, conn *stdSQL.Conn) context.Context
 	if conn == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, serviceConnKey{}, conn)
+	return snodra.WithTransaction(context.WithValue(ctx, serviceConnKey{}, conn), s)
 }
 
 // Tx returns the *sql.Tx carried by ctx: the one [Store.Begin] started, or the service's own
@@ -661,6 +661,9 @@ type executor interface {
 // one of this store's, else a short transaction of its own (whose commit or rollback finish
 // runs).
 func (s *Store) scope(ctx context.Context) (executor, func(error) error, error) {
+	if snodra.ForeignTransaction(ctx, s) {
+		return nil, nil, invalidf("was given another message store's transaction")
+	}
 	if started, ok := ctx.Value(storeTxKey{}).(*storeTx); ok {
 		if started.store != s {
 			return nil, nil, invalidf("was given another SQL message store's transaction")

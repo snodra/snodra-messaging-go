@@ -433,7 +433,7 @@ func (s *Store) Begin(ctx context.Context) (context.Context, snodra.Tx, error) {
 		return nil, nil, storeError(err)
 	}
 	started := &storeTx{store: s, session: session, base: s.committed(ctx)}
-	return context.WithValue(mongo.NewSessionContext(ctx, session), txKey{}, started), started, nil
+	return snodra.WithTransaction(context.WithValue(mongo.NewSessionContext(ctx, session), txKey{}, started), s), started, nil
 }
 
 // Outbox returns the outbox.
@@ -539,7 +539,7 @@ func (s *Store) WithSession(ctx context.Context, session *mongo.Session) context
 	}
 	base := s.committed(ctx)
 	bound := &serviceSession{session: session, base: base}
-	return context.WithValue(mongo.NewSessionContext(base, session), serviceSessionKey{}, bound)
+	return snodra.WithTransaction(context.WithValue(mongo.NewSessionContext(base, session), serviceSessionKey{}, bound), s)
 }
 
 // Session returns the session carried by ctx: the one [Store.Begin] started while it runs, or the
@@ -574,6 +574,9 @@ func (s *Store) Session(ctx context.Context) (*mongo.Session, bool) {
 // ended, and a context carrying another store's transaction is refused. The driver reads the
 // session from the context, so returning ctx is what joins it.
 func (s *Store) scope(ctx context.Context) (context.Context, error) {
+	if snodra.ForeignTransaction(ctx, s) {
+		return nil, invalidf("was given another message store's transaction")
+	}
 	if started, ok := ctx.Value(txKey{}).(*storeTx); ok {
 		if started.store != s {
 			return nil, invalidf("was given another MongoDB message store's transaction")

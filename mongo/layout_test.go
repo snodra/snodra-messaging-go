@@ -1,6 +1,7 @@
 package mongo
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -542,5 +543,24 @@ func TestARetentionAboveTheTTLBoundIsRefused(t *testing.T) {
 	_, err = New(FromEnv())
 	if err == nil || !strings.Contains(err.Error(), "SNODRA_IDEMPOTENCY_RETENTION_MS") {
 		t.Fatalf("from the environment: %v", err)
+	}
+}
+
+// C5: a transaction of another message store, of any implementation, is refused through the
+// core's shared marker, before anything is written.
+func TestAnotherImplementationsTransactionIsRefused(t *testing.T) {
+	store, err := New(Config{URI: "mongodb://127.0.0.1:1/db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := snodra.NewMemoryMessageStore()
+	txctx, tx, err := memory.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(txctx) }()
+	err = store.Outbox().Append(txctx, snodra.OutboxEntry{ID: "e-1", Type: "x.Y", Payload: []byte(`{}`)})
+	if !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "another message store's transaction") {
+		t.Fatalf("%v", err)
 	}
 }

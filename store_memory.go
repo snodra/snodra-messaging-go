@@ -97,7 +97,7 @@ func (s *MemoryMessageStore) Begin(ctx context.Context) (context.Context, Tx, er
 	s.nextTx++
 	tx := &memoryTx{store: s, id: s.nextTx}
 	s.mu.Unlock()
-	return context.WithValue(ctx, memoryTxKey{}, tx), tx, nil
+	return WithTransaction(context.WithValue(ctx, memoryTxKey{}, tx), s), tx, nil
 }
 
 // Outbox returns the outbox.
@@ -532,6 +532,9 @@ func (d *memoryData) commit(tx *memoryTx) error {
 // ended one) the writes commit at once. committed reports that case.
 func (s *MemoryMessageStore) withTx(ctx context.Context, run func(*memoryData, *memoryTx) error) (committed bool, err error) {
 	tx := memoryTxOf(ctx)
+	if (tx == nil || tx.store == s) && ForeignTransaction(ctx, s) {
+		return false, fmt.Errorf("%w: the context carries another message store's transaction", ErrInvalid)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initLocked()
