@@ -571,7 +571,7 @@ func (c *config) validate() error {
 		return fmt.Errorf("snodra: MaxConcurrent %d is too large", c.maxConcurrent)
 	}
 	if err := checkBackoff(c.timings.backoffMin, c.timings.backoffMax,
-		"ReconnectBackoff, SNODRA_RECONNECT_BACKOFF_MIN_MS / SNODRA_RECONNECT_BACKOFF_MAX_MS"); err != nil {
+		"ReconnectBackoff, SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS / SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS"); err != nil {
 		return err
 	}
 	if c.jwksURL != "" && c.issuer == "" {
@@ -697,7 +697,7 @@ func (c *config) validateCredentials() error {
 		kinds = append(kinds, "a JWT (JWT, SNODRA_SERVER_OAUTH2_TOKEN_URI)")
 	}
 	if c.clientCert != "" || c.clientKey != "" {
-		kinds = append(kinds, "a client certificate (ClientCertificate, SNODRA_SERVER_TLS_CLIENT_CERT)")
+		kinds = append(kinds, "a client certificate (ClientCertificate, SNODRA_SERVER_TLS_CLIENT_CERT_FILE)")
 	}
 	if len(kinds) > 1 {
 		return fmt.Errorf("snodra: %s and %s are both set: use one credential", kinds[0], kinds[1])
@@ -724,7 +724,7 @@ func (c *config) validateCredentials() error {
 	}
 	if c.clientCert != "" || c.clientKey != "" {
 		if c.clientCert == "" || c.clientKey == "" {
-			return errors.New("snodra: a client certificate needs both files (ClientCertificate, SNODRA_SERVER_TLS_CLIENT_CERT and SNODRA_SERVER_TLS_CLIENT_KEY)")
+			return errors.New("snodra: a client certificate needs both files (ClientCertificate, SNODRA_SERVER_TLS_CLIENT_CERT_FILE and SNODRA_SERVER_TLS_CLIENT_KEY_FILE)")
 		}
 		if c.tls == nil {
 			c.tls = &TLSConfig{} // a client certificate implies TLS
@@ -740,7 +740,7 @@ func (c *config) validateCredentials() error {
 	}
 	if c.tls != nil && c.tls.CAFile != "" {
 		if _, err := readCAFile(c.tls.CAFile); err != nil {
-			return fmt.Errorf("snodra: the hub CA file (TLSConfig.CAFile, SNODRA_SERVER_TLS_CA) '%s' %w", c.tls.CAFile, err)
+			return fmt.Errorf("snodra: the hub CA file (TLSConfig.CAFile, SNODRA_SERVER_TLS_CA_FILE) '%s' %w", c.tls.CAFile, err)
 		}
 	}
 	return nil

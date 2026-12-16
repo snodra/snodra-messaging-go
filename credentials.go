@@ -172,7 +172,7 @@ type ClientCredentials struct {
 	// Scope is sent with the grant when set, space-separated (SNODRA_SERVER_OAUTH2_SCOPE).
 	Scope string
 	// CAFile is a PEM file of CA certificates trusted for the endpoint, beside the system's
-	// (SNODRA_SERVER_OAUTH2_CA).
+	// (SNODRA_SERVER_OAUTH2_CA_FILE).
 	CAFile string
 }
 
@@ -257,7 +257,7 @@ func (cc *clientCredentials) prepared(service string) (*clientCredentials, error
 	}
 	out := &clientCredentials{cfg: c, secret: cc.secret}
 	if _, err := out.client(); err != nil {
-		return nil, fmt.Errorf("snodra: ClientCredentials.CAFile (SNODRA_SERVER_OAUTH2_CA) '%s' %w", c.CAFile, err)
+		return nil, fmt.Errorf("snodra: ClientCredentials.CAFile (SNODRA_SERVER_OAUTH2_CA_FILE) '%s' %w", c.CAFile, err)
 	}
 	return out, nil
 }

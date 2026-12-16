@@ -28,7 +28,7 @@ import (
 type TLSConfig struct {
 	// CAFile is a PEM file of the CA certificates that sign the hubs' certificates, read again
 	// at every connection (a rotated CA applies at the next one); "" trusts the system's roots
-	// (SNODRA_SERVER_TLS_CA).
+	// (SNODRA_SERVER_TLS_CA_FILE).
 	CAFile string
 	// ServerName is the name the hubs' certificates must carry, also sent as SNI; "" is the host
 	// of each hub address (SNODRA_SERVER_TLS_SERVER_NAME).
@@ -142,7 +142,7 @@ func (a *App) warnPlainTextCredential() {
 	}
 	if len(plain) > 0 {
 		a.log.Warn("the instance's credential goes to hubs reached without TLS: it travels unencrypted",
-			"credential", kind, "hubs", plain, "fix", "configure TLS (TLS, SNODRA_SERVER_TLS=true) or use https:// addresses")
+			"credential", kind, "hubs", plain, "fix", "configure TLS (TLS, SNODRA_SERVER_TLS_ENABLED=true) or use https:// addresses")
 	}
 }
 

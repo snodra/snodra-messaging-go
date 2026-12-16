@@ -12,22 +12,21 @@ import (
 func clearEnv(t *testing.T) {
 	for _, name := range []string{
 		"SNODRA_SERVICE_NAME", "SNODRA_INSTANCE_ID", "SNODRA_SERVER_ADDRESS",
-		"SNODRA_MAX_CONCURRENT_HANDLERS", "SNODRA_RECONNECT_BACKOFF_MIN_MS", "SNODRA_RECONNECT_BACKOFF_MAX_MS",
+		"SNODRA_SERVER_MAX_CONCURRENT_HANDLERS", "SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS",
 		"SNODRA_SERVER_LOAD_FACTOR", "SNODRA_SERVER_TAGS",
 		"SNODRA_SERVER_REQUEST_TIMEOUT_MS", "SNODRA_SERVER_PRIORITIES", "SNODRA_SERVER_RETRY_ENABLED",
 		"SNODRA_SERVER_STREAM_CREDIT_TIMEOUT_MS", "SNODRA_SERVER_MAX_SUBSCRIPTIONS",
 		"SNODRA_SERVER_RETRY_MAX_ATTEMPTS", "SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS",
 		"SNODRA_SERVER_RETRY_MULTIPLIER", "SNODRA_SERVER_RETRY_MAX_BACKOFF_MS",
-		"SNODRA_JWKS_URL", "SNODRA_ISSUER", "SNODRA_SECURITY_ROLES_CLAIM", "SNODRA_FORWARD_JWT",
+		"SNODRA_JWKS_URL", "SNODRA_ISSUER", "SNODRA_SECURITY_ROLES_CLAIM", "SNODRA_SECURITY_FORWARD_JWT",
 		"SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "SNODRA_SERVER_ENABLED",
-		"SNODRA_SERVER_TOKEN", "SNODRA_SERVER_TOKEN_FILE", "SNODRA_SERVER_TLS", "SNODRA_SERVER_TLS_CA",
-		"SNODRA_SERVER_TLS_SERVER_NAME", "SNODRA_SERVER_TLS_CLIENT_CERT", "SNODRA_SERVER_TLS_CLIENT_KEY",
+		"SNODRA_SERVER_TOKEN", "SNODRA_SERVER_TOKEN_FILE", "SNODRA_SERVER_TLS_ENABLED", "SNODRA_SERVER_TLS_CA_FILE",
+		"SNODRA_SERVER_TLS_SERVER_NAME", "SNODRA_SERVER_TLS_CLIENT_CERT_FILE", "SNODRA_SERVER_TLS_CLIENT_KEY_FILE",
 		"SNODRA_SERVER_OAUTH2_TOKEN_URI", "SNODRA_SERVER_OAUTH2_CLIENT_ID", "SNODRA_SERVER_OAUTH2_CLIENT_SECRET",
-		"SNODRA_SERVER_OAUTH2_CLIENT_SECRET_FILE", "SNODRA_SERVER_OAUTH2_SCOPE", "SNODRA_SERVER_OAUTH2_CA",
+		"SNODRA_SERVER_OAUTH2_CLIENT_SECRET_FILE", "SNODRA_SERVER_OAUTH2_SCOPE", "SNODRA_SERVER_OAUTH2_CA_FILE",
 		"SNODRA_EVENTS_SOURCE", "SNODRA_OUTBOX_ENABLED", "SNODRA_OUTBOX_POLL_INTERVAL_MS",
 		"SNODRA_OUTBOX_BATCH_SIZE", "SNODRA_OUTBOX_MAX_ATTEMPTS", "SNODRA_OUTBOX_LEASE_MS",
-		"SNODRA_CONSUMER_ENABLED", "SNODRA_CONSUMER_MAX_ATTEMPTS", "SNODRA_DEAD_LETTER_MODE",
-		"SNODRA_EVENTS_DEAD_LETTER_MODE", "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", "SNODRA_EVENTS_SUBSCRIPTION_PREFIX",
+		"SNODRA_EVENTS_CONSUMER_ENABLED", "SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS", "SNODRA_EVENTS_DEAD_LETTER_MODE", "SNODRA_EVENTS_DEAD_LETTER_RETENTION_MS", "SNODRA_EVENTS_SUBSCRIPTION_PREFIX",
 		"SNODRA_STORE_INIT_SCHEMA",
 		"SNODRA_SAGAS_ENABLED", "SNODRA_SAGAS_MAX_ATTEMPTS",
 		"SNODRA_SAGAS_RELAY_POLL_INTERVAL_MS", "SNODRA_SAGAS_RELAY_LEASE_MS", "SNODRA_SAGAS_RELAY_MAX_ATTEMPTS",
@@ -35,6 +34,12 @@ func clearEnv(t *testing.T) {
 		"SNODRA_DEADLINES_POLL_INTERVAL_MS", "SNODRA_DEADLINES_LEASE_MS", "SNODRA_EXTERNAL_CALLS_LEASE_MS",
 	} {
 		t.Setenv(name, "")
+		if strings.HasSuffix(name, "_MS") {
+			t.Setenv(strings.TrimSuffix(name, "_MS"), "")
+		}
+	}
+	for _, o := range oldVariables {
+		t.Setenv(o.Old, "")
 	}
 }
 
@@ -54,9 +59,9 @@ func TestFromEnv(t *testing.T) {
 
 	t.Setenv("SNODRA_INSTANCE_ID", "orders-1")
 	t.Setenv("SNODRA_SERVER_ADDRESS", "static://hub-1:7000, hub-2:7100,")
-	t.Setenv("SNODRA_MAX_CONCURRENT_HANDLERS", "32")
-	t.Setenv("SNODRA_RECONNECT_BACKOFF_MIN_MS", "100")
-	t.Setenv("SNODRA_RECONNECT_BACKOFF_MAX_MS", "2000")
+	t.Setenv("SNODRA_SERVER_MAX_CONCURRENT_HANDLERS", "32")
+	t.Setenv("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "100")
+	t.Setenv("SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS", "2000")
 	t.Setenv("SNODRA_SERVER_LOAD_FACTOR", "250")
 	t.Setenv("SNODRA_SERVER_TAGS", " zone=eu-1 , tier = gold,")
 	app, err = New(FromEnv())
@@ -81,9 +86,9 @@ func TestFromEnv(t *testing.T) {
 
 func TestFromEnvRefusesBadValues(t *testing.T) {
 	for name, value := range map[string]string{
-		"SNODRA_MAX_CONCURRENT_HANDLERS":         "many",
-		"SNODRA_RECONNECT_BACKOFF_MIN_MS":        "-1",
-		"SNODRA_RECONNECT_BACKOFF_MAX_MS":        "1.5",
+		"SNODRA_SERVER_MAX_CONCURRENT_HANDLERS":  "many",
+		"SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS": "-1",
+		"SNODRA_SERVER_RECONNECT_BACKOFF_MAX_MS": "1.5",
 		"SNODRA_SERVER_LOAD_FACTOR":              "x",
 		"SNODRA_SERVER_TAGS":                     "zone",
 		"SNODRA_SERVER_REQUEST_TIMEOUT_MS":       "soon",
@@ -97,8 +102,8 @@ func TestFromEnvRefusesBadValues(t *testing.T) {
 		"SNODRA_OUTBOX_POLL_INTERVAL_MS":         "0",
 		"SNODRA_OUTBOX_BATCH_SIZE":               "0",
 		"SNODRA_OUTBOX_MAX_ATTEMPTS":             "-1",
-		"SNODRA_CONSUMER_ENABLED":                "perhaps",
-		"SNODRA_CONSUMER_MAX_ATTEMPTS":           "0",
+		"SNODRA_EVENTS_CONSUMER_ENABLED":         "perhaps",
+		"SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS":    "0",
 		"SNODRA_STORE_INIT_SCHEMA":               "sometimes",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -113,10 +118,10 @@ func TestFromEnvRefusesBadValues(t *testing.T) {
 	}
 	clearEnv(t)
 	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
-	t.Setenv("SNODRA_RECONNECT_BACKOFF_MIN_MS", "6000")
+	t.Setenv("SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", "6000")
 	_, err := New(FromEnv())
-	if err == nil || !strings.Contains(err.Error(), "SNODRA_RECONNECT_BACKOFF_MIN_MS") {
-		t.Fatalf("got %v, want an error naming SNODRA_RECONNECT_BACKOFF_MIN_MS", err)
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS") {
+		t.Fatalf("got %v, want an error naming SNODRA_SERVER_RECONNECT_BACKOFF_MIN_MS", err)
 	}
 }
 
@@ -193,7 +198,7 @@ func TestFromEnvIdentitySettings(t *testing.T) {
 	t.Setenv("SNODRA_JWKS_URL", "https://issuer.test/jwks")
 	t.Setenv("SNODRA_ISSUER", "https://issuer.test")
 	t.Setenv("SNODRA_SECURITY_ROLES_CLAIM", "realm_access.roles")
-	t.Setenv("SNODRA_FORWARD_JWT", "no")
+	t.Setenv("SNODRA_SECURITY_FORWARD_JWT", "no")
 	app, err = New(FromEnv())
 	is(t, err, nil)
 	is(t, app.cfg.jwksURL, "https://issuer.test/jwks")
@@ -214,12 +219,12 @@ func TestFromEnvIdentitySettings(t *testing.T) {
 	}
 	t.Setenv("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "")
 
-	t.Setenv("SNODRA_FORWARD_JWT", "maybe")
+	t.Setenv("SNODRA_SECURITY_FORWARD_JWT", "maybe")
 	_, err = New(FromEnv())
-	if err == nil || !strings.Contains(err.Error(), "SNODRA_FORWARD_JWT") {
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_SECURITY_FORWARD_JWT") {
 		t.Fatalf("got %v, want an error naming SNODRA_FORWARD_JWT", err)
 	}
-	t.Setenv("SNODRA_FORWARD_JWT", "")
+	t.Setenv("SNODRA_SECURITY_FORWARD_JWT", "")
 	t.Setenv("SNODRA_ISSUER", "")
 	_, err = New(FromEnv())
 	if err == nil || !strings.Contains(err.Error(), "SNODRA_ISSUER") {
@@ -266,8 +271,8 @@ func TestCredentialsFromEnv(t *testing.T) {
 	ca := newTestCA(t, "operator CA")
 	clearEnv(t)
 	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
-	t.Setenv("SNODRA_SERVER_TLS", "true")
-	t.Setenv("SNODRA_SERVER_TLS_CA", ca.caFile(t))
+	t.Setenv("SNODRA_SERVER_TLS_ENABLED", "true")
+	t.Setenv("SNODRA_SERVER_TLS_CA_FILE", ca.caFile(t))
 	t.Setenv("SNODRA_SERVER_TLS_SERVER_NAME", "hub.test")
 	app, err = New(FromEnv())
 	is(t, err, nil)
@@ -277,8 +282,8 @@ func TestCredentialsFromEnv(t *testing.T) {
 	certFile, keyFile := pairFiles(t, t.TempDir(), ca.client(t, "orders-service", time.Time{}))
 	clearEnv(t)
 	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
-	t.Setenv("SNODRA_SERVER_TLS_CLIENT_CERT", certFile)
-	t.Setenv("SNODRA_SERVER_TLS_CLIENT_KEY", keyFile)
+	t.Setenv("SNODRA_SERVER_TLS_CLIENT_CERT_FILE", certFile)
+	t.Setenv("SNODRA_SERVER_TLS_CLIENT_KEY_FILE", keyFile)
 	app, err = New(FromEnv())
 	is(t, err, nil)
 	is(t, app.cfg.tls != nil, true)
@@ -289,12 +294,12 @@ func TestCredentialsFromEnv(t *testing.T) {
 		vars map[string]string
 		want string
 	}{
-		{"a client certificate without TLS", map[string]string{"SNODRA_SERVER_TLS": "false", "SNODRA_SERVER_TLS_CLIENT_CERT": certFile, "SNODRA_SERVER_TLS_CLIENT_KEY": keyFile}, "need TLS"},
-		{"a CA without TLS", map[string]string{"SNODRA_SERVER_TLS_CA": "/ca.pem"}, "need SNODRA_SERVER_TLS=true"},
-		{"a bad TLS flag", map[string]string{"SNODRA_SERVER_TLS": "maybe"}, "true or false"},
+		{"a client certificate without TLS", map[string]string{"SNODRA_SERVER_TLS_ENABLED": "false", "SNODRA_SERVER_TLS_CLIENT_CERT_FILE": certFile, "SNODRA_SERVER_TLS_CLIENT_KEY_FILE": keyFile}, "need TLS"},
+		{"a CA without TLS", map[string]string{"SNODRA_SERVER_TLS_CA_FILE": "/ca.pem"}, "need SNODRA_SERVER_TLS_ENABLED=true"},
+		{"a bad TLS flag", map[string]string{"SNODRA_SERVER_TLS_ENABLED": "maybe"}, "not a boolean"},
 		{"OAuth2 settings without the URI", map[string]string{"SNODRA_SERVER_OAUTH2_CLIENT_SECRET": "x"}, "need SNODRA_SERVER_OAUTH2_TOKEN_URI"},
 		{"a token and a JWT", map[string]string{"SNODRA_SERVER_TOKEN": "x", "SNODRA_SERVER_OAUTH2_TOKEN_URI": "http://idp/token", "SNODRA_SERVER_OAUTH2_CLIENT_SECRET": "x"}, "use one credential"},
-		{"only the key", map[string]string{"SNODRA_SERVER_TLS_CLIENT_KEY": keyFile}, "both files"},
+		{"only the key", map[string]string{"SNODRA_SERVER_TLS_CLIENT_KEY_FILE": keyFile}, "both files"},
 	} {
 		clearEnv(t)
 		t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
@@ -331,8 +336,8 @@ func TestFromEnvEventSettings(t *testing.T) {
 	t.Setenv("SNODRA_OUTBOX_BATCH_SIZE", "7")
 	t.Setenv("SNODRA_OUTBOX_MAX_ATTEMPTS", "3")
 	t.Setenv("SNODRA_OUTBOX_LEASE_MS", "60000")
-	t.Setenv("SNODRA_CONSUMER_ENABLED", "false")
-	t.Setenv("SNODRA_CONSUMER_MAX_ATTEMPTS", "2")
+	t.Setenv("SNODRA_EVENTS_CONSUMER_ENABLED", "false")
+	t.Setenv("SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS", "2")
 	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_MODE", "log")
 	t.Setenv("SNODRA_STORE_INIT_SCHEMA", "false")
 	app, err = New(FromEnv())
@@ -377,18 +382,93 @@ func TestTheDeadLetterModeIsReadFromItsEventsName(t *testing.T) {
 	wantEnvError(t, "SNODRA_EVENTS_DEAD_LETTER_MODE")
 }
 
-func TestTheOldDeadLetterModeNameIsNotRead(t *testing.T) {
+// Every old name is refused at startup naming its replacement, alone or together with its new
+// name, whatever the new one holds; the removed dead-letter value topic too.
+func TestAnOldNameIsRefusedNamingItsReplacement(t *testing.T) {
+	is(t, len(oldVariables), 16)
+	for _, o := range oldVariables {
+		t.Run(o.Old, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+			t.Setenv(o.Old, "1")
+			_, err := New(FromEnv())
+			if err == nil || !strings.Contains(err.Error(), o.Old) || !strings.Contains(err.Error(), o.New) {
+				t.Fatalf("%s alone: got %v, want a refusal naming it and %s", o.Old, err, o.New)
+			}
+			t.Setenv(o.New, "1")
+			_, err = New(FromEnv())
+			if err == nil || !strings.Contains(err.Error(), o.Old) || !strings.Contains(err.Error(), o.New) {
+				t.Fatalf("%s with %s: got %v, want a refusal naming both", o.Old, o.New, err)
+			}
+		})
+	}
 	clearEnv(t)
 	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
-	t.Setenv("SNODRA_DEAD_LETTER_MODE", "log")
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_MODE", "topic")
+	_, err := New(FromEnv())
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_EVENTS_DEAD_LETTER_MODE") || !strings.Contains(err.Error(), "event-store") {
+		t.Fatalf("got %v, want topic refused naming event-store", err)
+	}
+}
+
+// A duration takes its unit form too; both forms set fail naming both, even when they agree.
+func TestADurationIsReadInEitherFormNeverBoth(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_OUTBOX_LEASE", "3m")
+	t.Setenv("SNODRA_OUTBOX_POLL_INTERVAL", "250ms")
+	t.Setenv("SNODRA_EVENTS_DEAD_LETTER_RETENTION", "7d")
+	t.Setenv("SNODRA_SERVER_REQUEST_TIMEOUT", "2s")
 	app, err := New(FromEnv())
 	is(t, err, nil)
-	is(t, app.cfg.events.deadLetterMode, DeadLetterModeCollection)
+	is(t, app.cfg.events.lease, 3*time.Minute)
+	is(t, app.cfg.events.poll, 250*ms)
+	is(t, app.cfg.events.deadLetterRetention, 7*24*time.Hour)
+	is(t, app.cfg.defaultTimeout, 2*s)
 
-	// Not even a value that would not parse reaches New.
-	t.Setenv("SNODRA_DEAD_LETTER_MODE", "nonsense")
+	t.Setenv("SNODRA_OUTBOX_LEASE_MS", "180000") // the same value, in the other form
 	_, err = New(FromEnv())
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_OUTBOX_LEASE_MS") || !strings.Contains(err.Error(), "SNODRA_OUTBOX_LEASE ") {
+		t.Fatalf("got %v, want a refusal naming both forms", err)
+	}
+	t.Setenv("SNODRA_OUTBOX_LEASE_MS", "")
+	for _, bad := range []string{"PT5S", "1.5s", "5 s"} {
+		t.Setenv("SNODRA_OUTBOX_LEASE", bad)
+		wantEnvError(t, "SNODRA_OUTBOX_LEASE")
+	}
+	t.Setenv("SNODRA_OUTBOX_LEASE", "")
+	t.Setenv("SNODRA_OUTBOX_POLL_INTERVAL_MS", "200ms") // a unit in the _MS form
+	wantEnvError(t, "SNODRA_OUTBOX_POLL_INTERVAL_MS")
+}
+
+// A blank variable is unset: the default applies, and a blank boolean is not false.
+func TestABlankVariableIsUnset(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	for _, name := range []string{"SNODRA_SERVER_TLS_ENABLED", "SNODRA_OUTBOX_ENABLED", "SNODRA_SERVER_ENABLED",
+		"SNODRA_SECURITY_FORWARD_JWT", "SNODRA_OUTBOX_LEASE_MS", "SNODRA_SERVER_MAX_CONCURRENT_HANDLERS"} {
+		t.Setenv(name, " ")
+	}
+	app, err := New(FromEnv())
 	is(t, err, nil)
+	is(t, app.cfg.tls == nil, true)
+	is(t, app.cfg.events.outboxEnabled, true)
+	is(t, app.cfg.withoutHubs, false)
+	is(t, app.cfg.forwardJWT, true)
+	is(t, app.cfg.events.lease, 2*time.Minute)
+	is(t, app.cfg.maxConcurrent, 256)
+}
+
+// A boolean is true/false, on/off, yes/no or 1/0 in any case.
+func TestABooleanTakesOnAndOff(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_OUTBOX_ENABLED", "OFF")
+	t.Setenv("SNODRA_SERVER_ALWAYS_ROUTE_THROUGH_HUB", "On")
+	app, err := New(FromEnv())
+	is(t, err, nil)
+	is(t, app.cfg.events.outboxEnabled, false)
+	is(t, app.cfg.alwaysRouteThroughHub, true)
 }
 
 func TestDeadLetterRetentionIsReadAndBounded(t *testing.T) {
