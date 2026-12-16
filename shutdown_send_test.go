@@ -36,7 +36,9 @@ func TestACallOnceShutdownBeganIsNeverSent(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the waiting call did not end when shutdown began")
 	}
-	<-shut
+	if err := <-shut; err != nil {
+		t.Logf("shutdown: %v", err)
+	}
 	_, err := Send[Empty](context.Background(), app.Commands(), PlaceOrder{})
 	if !errors.Is(err, ErrNeverSent) || !containsText(err, want) {
 		t.Fatalf("a call after shutdown: %v", err)
