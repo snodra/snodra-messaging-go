@@ -550,6 +550,20 @@ type partitionState struct {
 	leaderEpoch int32
 }
 
+// belowHead is snodra.ErrInvalid when offset is at or past the partition's head: the head as last
+// refreshed, or the next position when a delivery went past that refresh. An unknown head refuses
+// nothing.
+func (p *partitionState) belowHead(partition int32, offset int64) error {
+	if p.head < 0 {
+		return nil
+	}
+	head := max(p.head, p.position)
+	if offset >= head {
+		return fmt.Errorf("%w: position %d is at or past the head %d of partition %d", snodra.ErrInvalid, offset, head, partition)
+	}
+	return nil
+}
+
 func newPartitionState() *partitionState {
 	return &partitionState{position: -1, acked: -1, committed: -1, head: -1, leaderEpoch: -1}
 }
@@ -807,7 +821,7 @@ func (s *subscription) absorb(fetches kgo.Fetches) {
 
 // Ack acknowledges the delivery at position of segment and every earlier one: the group commits
 // the offset after position. An acknowledgement of a segment this subscription no longer holds
-// is dropped.
+// is dropped; a position at or past the partition's head is snodra.ErrInvalid.
 func (s *subscription) Ack(segment, position string) error {
 	partition, err := parseSegment(segment)
 	if err != nil {
@@ -827,6 +841,10 @@ func (s *subscription) Ack(segment, position string) error {
 		s.mu.Unlock()
 		return nil
 	}
+	if err := state.belowHead(partition, offset-1); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if state.acked >= offset {
 		s.mu.Unlock()
 		return nil
@@ -838,8 +856,9 @@ func (s *subscription) Ack(segment, position string) error {
 }
 
 // Redeliver hands the delivery at position of segment and the segment's later records out again
-// without leaving the subscription. A position at or after the subscription's next one changes
-// nothing.
+// without leaving the subscription. A redelivery only moves back: the next position itself
+// changes nothing, one ahead of it is snodra.ErrInvalid (never a seek forward), and so is one at or
+// past the partition's head.
 func (s *subscription) Redeliver(segment, position string) error {
 	partition, err := parseSegment(segment)
 	if err != nil {
@@ -859,7 +878,16 @@ func (s *subscription) Redeliver(segment, position string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	if state.position >= 0 && offset >= state.position {
+	if err := state.belowHead(partition, offset); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if state.position >= 0 && offset > state.position {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: position %d is ahead of the next position %d of partition %d: a redelivery only moves back",
+			snodra.ErrInvalid, offset, state.position, partition)
+	}
+	if state.position >= 0 && offset == state.position {
 		s.mu.Unlock()
 		return nil
 	}

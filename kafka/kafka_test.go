@@ -3,6 +3,7 @@ package kafka
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	snodra "github.com/snodra/snodra-messaging-go"
@@ -299,5 +300,33 @@ func TestTakeErrorReturnsTheLatestTroubleOnce(t *testing.T) {
 	}
 	if got := sub.TakeError(); got != "" {
 		t.Fatalf("TakeError after a read: %q, want empty", got)
+	}
+}
+
+// B6/B7: an ack or a redelivery at or past the head is invalid; a redelivery ahead of the next
+// position is invalid (never a seek forward), and the next one itself changes nothing.
+func TestARedeliveryOnlyMovesBackAndNothingPassesTheHead(t *testing.T) {
+	s := &subscription{partitions: map[int32]*partitionState{0: {position: 5, acked: -1, committed: -1, head: 8, leaderEpoch: -1}}, rewind: map[int32]int64{}, wake: make(chan struct{}, 1)}
+	for _, position := range []string{"8", "9"} {
+		if err := s.Ack("0", position); !errors.Is(err, snodra.ErrInvalid) {
+			t.Fatalf("ack %s: %v", position, err)
+		}
+		if err := s.Redeliver("0", position); !errors.Is(err, snodra.ErrInvalid) {
+			t.Fatalf("redeliver %s: %v", position, err)
+		}
+	}
+	if err := s.Redeliver("0", "6"); !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "only moves back") {
+		t.Fatalf("redeliver ahead of the next: %v", err)
+	}
+	if err := s.Redeliver("0", "5"); err != nil {
+		t.Fatalf("redeliver the next: %v", err)
+	}
+	if got := s.partitions[0].position; got != 5 {
+		t.Fatalf("the position moved to %d", got)
+	}
+	// A delivery past the last refreshed head moves the head an ack is checked against.
+	s.partitions[0].position = 10
+	if err := s.partitions[0].belowHead(0, 9); err != nil {
+		t.Fatalf("9 is below a head moved by a delivery: %v", err)
 	}
 }
