@@ -17,8 +17,10 @@ import (
 	snodra "github.com/snodra/snodra-messaging-go"
 )
 
-// ScopeName is the instrumentation scope of the library's instruments and spans.
-const ScopeName = "github.com/snodra/snodra-messaging-go/observability"
+// ScopeName is the instrumentation scope of the library's instruments and spans: "snodra", the
+// scope every official library uses
+// (https://snodra.damoreira.com/docs/library-authors/messages/#trace-context).
+const ScopeName = "snodra"
 
 // The instrument names of the library.
 const (

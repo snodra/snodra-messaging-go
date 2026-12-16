@@ -35,7 +35,7 @@ func collect(t *testing.T, r *sdkmetric.ManualReader) map[string]metricdata.Metr
 	}
 	out := map[string]metricdata.Metrics{}
 	for _, sm := range rm.ScopeMetrics {
-		is(t, sm.Scope.Name, observability.ScopeName)
+		is(t, sm.Scope.Name, "snodra") // C1: the instrumentation scope every library uses
 		for _, m := range sm.Metrics {
 			out[m.Name] = m
 		}
@@ -145,6 +145,7 @@ func TestTheHandlerSpanIsAChildOfTheIncomingTraceparent(t *testing.T) {
 	is(t, len(spans), 1)
 	span := spans[0]
 	is(t, span.Name(), "orders.PlaceOrder")
+	is(t, span.InstrumentationScope().Name, "snodra")
 	is(t, span.SpanKind(), trace.SpanKindServer)
 	is(t, span.SpanContext().TraceID().String(), traceID)
 	is(t, span.Parent().SpanID().String(), parentID)
