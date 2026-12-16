@@ -511,3 +511,34 @@ func TestTheStatusRefreshReadsTheHeadWhilePaused(t *testing.T) {
 	}
 	t.Fatalf("the head was not refreshed: %+v", sub.Segments())
 }
+
+// Until every active partition's end has been read once, the refresh reads sooner than the
+// status refresh: a paused subscription learns its lag without waiting a whole period.
+func TestTheHeadIsReadSoonAfterAnActivation(t *testing.T) {
+	broker := rabbitBroker(t)
+	source := broker.stream(t)
+	settings := broker.storeSettings()
+	settings.StatusRefresh = time.Hour
+	store, err := New(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	key := "order-1"
+	for i := 0; i < 3; i++ {
+		if err := store.Publish(t.Context(), event(source, fmt.Sprintf("early-%d", i), &key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub := subscribe(t, store, snodra.SubscriptionSpec{Name: "orders-service.early", Source: source})
+	sub.Pause() // nothing is delivered: only a read of the end tells the head
+	defer closeSubscription(t, sub)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if s := sub.Segments(); len(s) == 1 && s[0].Head == "3" && s[0].Lag == 3 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the head was not read soon after the activation: %+v", sub.Segments())
+}

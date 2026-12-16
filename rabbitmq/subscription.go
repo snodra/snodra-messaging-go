@@ -17,6 +17,9 @@ import (
 const (
 	// readyLimit is the deliveries a partition buffers before it stops asking for chunks.
 	readyLimit = 1_000
+	// endsFirst is how often the status refresh reads the partitions' ends until every active
+	// partition's end was read once since it became active; then it waits StatusRefresh.
+	endsFirst = 500 * time.Millisecond
 	// firstSettle is how long a subscription active on no partition waits before announcing its
 	// first, empty assignment (the broker activates a lone or first consumer at once).
 	firstSettle = 1 * time.Second
@@ -66,6 +69,8 @@ type part struct {
 	inflight  []snodra.Delivery
 	head      uint64
 	hasHead   bool
+	// endRead is set once the status refresh read the partition's end since it became active.
+	endRead   bool
 	owed      bool
 	unstored  uint64
 	lastStore time.Time
@@ -246,20 +251,25 @@ func (s *subscription) storeLoop() {
 // idle. Each read is the partition's last chunk on a connection of its own to the leader, one
 // tick bounded by the request timeout; a read that fails keeps the head as it was.
 func (s *subscription) refreshLoop() {
-	ticker := time.NewTicker(s.store.config.StatusRefresh)
-	defer ticker.Stop()
+	wait := endsFirst
 	for {
+		timer := time.NewTimer(min(wait, s.store.config.StatusRefresh))
 		select {
 		case <-s.done:
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
-		s.refreshHeads()
+		wait = s.store.config.StatusRefresh
+		if !s.refreshHeads() {
+			wait = endsFirst
+		}
 	}
 }
 
-// refreshHeads is one tick of refreshLoop.
-func (s *subscription) refreshHeads() {
+// refreshHeads is one tick of refreshLoop; false while an active partition's end was not read
+// since it became active (none active yet counts as not read: an activation is awaited).
+func (s *subscription) refreshHeads() bool {
 	s.mu.Lock()
 	var active []*part
 	for _, p := range s.parts {
@@ -269,7 +279,7 @@ func (s *subscription) refreshHeads() {
 	}
 	s.mu.Unlock()
 	if len(active) == 0 {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.store.config.RequestTimeout)
 	defer cancel()
@@ -282,7 +292,7 @@ func (s *subscription) refreshHeads() {
 	}()
 	seed, err := s.store.dialAny(ctx, storeConnection)
 	if err != nil {
-		return
+		return false
 	}
 	leaders := make(map[*part]string, len(active))
 	for _, p := range active {
@@ -293,7 +303,14 @@ func (s *subscription) refreshHeads() {
 	_ = seed.Close()
 	for p, address := range leaders {
 		header, ok, err := readChunk(ctx, s.store, address, p.stream, streamwire.Last())
-		if err != nil || !ok {
+		if err != nil {
+			continue
+		}
+		if !ok {
+			// No chunk within the quiet wait: the partition holds nothing, its end is known.
+			s.mu.Lock()
+			p.endRead = p.endRead || p.active
+			s.mu.Unlock()
 			continue
 		}
 		head := header.FirstOffset + uint64(header.Records)
@@ -301,8 +318,17 @@ func (s *subscription) refreshHeads() {
 		if p.active && (!p.hasHead || head > p.head) {
 			p.head, p.hasHead = head, true
 		}
+		p.endRead = p.endRead || p.active
 		s.mu.Unlock()
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.parts {
+		if p.active && !p.endRead {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *subscription) handleDeliver(p *part, frame streamwire.Frame) {
@@ -411,6 +437,7 @@ func (s *subscription) activate(p *part, correlationID uint32) {
 		return
 	}
 	p.active = true
+	p.endRead = false
 	p.next = 0
 	p.hasNext = true
 	p.hasStored = false
