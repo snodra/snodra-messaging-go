@@ -1143,7 +1143,7 @@ func TestAResetThatOutlivesItsLimitLosesTheLease(t *testing.T) {
 	close(release)
 	refused := refusedReply(t, s.RecvControlReply(t),
 		hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED, "an execute past its limit")
-	if !strings.Contains(refused.GetMessage(), "ran longer than") ||
+	if !strings.Contains(refused.GetMessage(), "ran longer than 100ms") ||
 		!strings.Contains(refused.GetMessage(), "reset handlers ran (1)") {
 		t.Fatalf("the outlived execute: %q", refused.GetMessage())
 	}
@@ -2016,4 +2016,9 @@ func TestAResetHandlerOfDefaultStartsBesideASaga(t *testing.T) {
 		t.Fatalf("a reset handler of default beside a saga: %v", err)
 	}
 	_ = app.Shutdown(context.Background())
+}
+
+// The execute's limit is written in the shared duration form (2m, never 2m0s).
+func TestAnOutlivedExecuteNamesItsLimitInTheSharedForm(t *testing.T) {
+	is(t, executeOutlived(2*time.Minute), "lease lost: the reset ran longer than 2m")
 }

@@ -849,7 +849,7 @@ func (a *App) leave(ctx context.Context, conns []*hubConn) error {
 	}
 	if n := a.inflight.count(); n > 0 {
 		a.log.Warn("handlers still running after the drain; closing the hub streams anyway",
-			"handlers", n, "waited", a.cfg.timings.handlerDrain)
+			"handlers", n, "waited", DurationText(a.cfg.timings.handlerDrain))
 	}
 	if len(refs) > 0 {
 		flushed := make([]<-chan struct{}, len(refs))

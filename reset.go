@@ -373,7 +373,7 @@ func (c *controlPlane) resetLeaseLost(ctx context.Context, p *processor, op stri
 	now := c.app.now()
 	if !now.Before(deadline) {
 		p.run.markExecutingLost(op)
-		return fmt.Sprintf("lease lost: the reset ran longer than %s", c.app.cfg.timings.resetExecuteLimit)
+		return executeOutlived(c.app.cfg.timings.resetExecuteLimit)
 	}
 	extended, err := c.app.cfg.store.Control().Extend(ctx, p.name, op, now.Add(lease), now)
 	if err != nil {
@@ -751,4 +751,9 @@ func checkComparable(store EventStore, plan, open []ReplayRange) error {
 		}
 	}
 	return nil
+}
+
+// executeOutlived is the refusal text of an execute that ran past its limit.
+func executeOutlived(limit time.Duration) string {
+	return "lease lost: the reset ran longer than " + DurationText(limit)
 }
