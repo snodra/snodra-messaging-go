@@ -522,8 +522,9 @@ func (s *memorySubscription) Ack(segment, position string) error {
 	return nil
 }
 
-// Redeliver hands the delivery again, without leaving the subscription. A position at or after
-// the subscription's next one changes nothing, so a redelivery never skips an event.
+// Redeliver hands the delivery again, without leaving the subscription. A redelivery only moves
+// back: the next position itself changes nothing, and one ahead of it is ErrInvalid, so a
+// redelivery never skips an event. A position at or past the head is ErrInvalid.
 func (s *memorySubscription) Redeliver(segment, position string) error {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
@@ -538,9 +539,11 @@ func (s *memorySubscription) Redeliver(segment, position string) error {
 	if !held {
 		return nil
 	}
-	if at < current {
-		s.cursors[index] = at
+	if at > current {
+		return fmt.Errorf("%w: position %d is ahead of the next position %d of segment %d: a redelivery only moves back",
+			ErrInvalid, at, current, index)
 	}
+	s.cursors[index] = at
 	s.wakeUp()
 	return nil
 }

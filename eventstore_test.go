@@ -500,8 +500,8 @@ func TestMemoryEventStoreConfig(t *testing.T) {
 	}
 }
 
-// Redelivering a position at or after the subscription's next one changes nothing, so it
-// never skips an event.
+// A redelivery only moves back: ahead of the next position it is refused, so it never skips an
+// event.
 func TestMemoryRedeliverForwardDoesNotSkip(t *testing.T) {
 	store := NewMemoryEventStore()
 	source := "redeliver.forward.events"
@@ -531,12 +531,25 @@ func TestMemoryRedeliverForwardDoesNotSkip(t *testing.T) {
 	if status.Position != "1" || status.Head != "3" {
 		t.Fatalf("after one of three: position %q, head %q, want 1 and 3", status.Position, status.Head)
 	}
-	if err := subscription.Redeliver(segment, "2"); err != nil {
-		t.Fatalf("redeliver 2: %v", err)
+	// B7: ahead of the next position is invalid (never a seek forward); the next one itself
+	// changes nothing. B6: at or past the head is invalid, for an ack too.
+	if err := subscription.Redeliver(segment, "2"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("redeliver 2 (ahead of the next, 1): %v, want ErrInvalid", err)
+	}
+	if err := subscription.Redeliver(segment, "1"); err != nil {
+		t.Fatalf("redeliver 1 (the next): %v", err)
+	}
+	for _, position := range []string{"3", "4"} {
+		if err := subscription.Redeliver(segment, position); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("redeliver %s (at or past the head): %v", position, err)
+		}
+		if err := subscription.Ack(segment, position); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("ack %s (at or past the head): %v", position, err)
+		}
 	}
 	second := nextDelivery(t, subscription)
 	if second.Segment != segment || second.Position != "1" {
-		t.Fatalf("a redelivery at or after the next position changes nothing: got %s %s, want %s 1",
+		t.Fatalf("a refused redelivery changes nothing: got %s %s, want %s 1",
 			second.Segment, second.Position, segment)
 	}
 	if got := second.Headers[HeaderID]; got != sent[1].ID {
