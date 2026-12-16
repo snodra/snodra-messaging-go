@@ -702,8 +702,11 @@ func hublessSendError(typ string) error {
 func (a *App) write(ctx context.Context, tmpl *hubpb.Request, chosen time.Duration, deadline time.Time, c *call, tried *triedHubs) (*streamRef, time.Duration, *hubConn, error) {
 	typ := tmpl.GetType()
 	a.mu.Lock()
-	p := a.pool
+	p, stopping := a.pool, a.stopping
 	a.mu.Unlock()
+	if stopping {
+		return nil, 0, nil, shuttingDownError(typ)
+	}
 	if p == nil {
 		if a.cfg.withoutHubs {
 			return nil, 0, nil, hublessSendError(typ)
@@ -735,9 +738,15 @@ func (a *App) write(ctx context.Context, tmpl *hubpb.Request, chosen time.Durati
 			return nil, 0, nil, fmt.Errorf("%w: %w", ErrNeverSent, ctx.Err())
 		case <-a.stopped:
 			timer.Stop()
-			return ref, guard, conn, err
+			return nil, 0, nil, shuttingDownError(typ)
 		}
 	}
+}
+
+// shuttingDownError is the never-sent failure of a call once shutdown began, or of one still
+// waiting for a hub when it begins.
+func shuttingDownError(typ string) error {
+	return fmt.Errorf("%w: '%s' not sent: the app is shutting down", ErrNeverSent, typ)
 }
 
 // writeOnce is one try of write over the hubs routable now and not in tried.
