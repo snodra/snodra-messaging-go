@@ -34,10 +34,7 @@ type processorRuntime struct {
 	// controlKnown is set once the processor's control state was read (or written) once: until
 	// then the consumer does not subscribe, so a persisted pause is never missed.
 	controlKnown bool
-	// controlUnsupported is set when the message store has no control port: the processor runs
-	// and its pause cannot persist.
-	controlUnsupported bool
-	controlReady       chan struct{}
+	controlReady chan struct{}
 	// changes counts the control-state changes applied here (a control action, or a poll's read
 	// it applied), so a poll whose read predates one of them is left to the next poll.
 	changes uint64
@@ -336,22 +333,6 @@ func (r *processorRuntime) markControlKnownLocked() {
 	}
 	r.controlKnown = true
 	close(r.controlReady)
-}
-
-// markControlUnsupported records that the message store has no control port: a processor of such
-// a store starts unpaused and its pauses cannot persist.
-func (r *processorRuntime) markControlUnsupported() {
-	r.mu.Lock()
-	r.controlUnsupported = true
-	r.markControlKnownLocked()
-	r.mu.Unlock()
-}
-
-// controlIsUnsupported reports whether the store has no control port.
-func (r *processorRuntime) controlIsUnsupported() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.controlUnsupported
 }
 
 // changeCount is how many changes this instance made to the control state.

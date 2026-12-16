@@ -250,6 +250,9 @@ func (a *App) start(ctx context.Context) error {
 	if err := a.prepareStore(ctx); err != nil {
 		return err
 	}
+	if err := a.probeProcessorPorts(ctx); err != nil {
+		return err
+	}
 	if len(a.sagaTypes) > 0 {
 		// The read probe comes after the schema is prepared or checked: SQL and MongoDB
 		// initialize their saga tables there, and a query before that would fail for the wrong
@@ -407,6 +410,45 @@ func (a *App) checkSagaPorts() error {
 			return fmt.Errorf("snodra: the saga needs the message store's %s port, and %s does not provide it",
 				port.name, a.cfg.store.Name())
 		}
+	}
+	return nil
+}
+
+// probeProcessorPorts refuses, at startup, a message store that lacks a port the processors need:
+// the processor control always, and the dead letters in dead-letter mode collection. A missing
+// port (nil) or one that answers ErrUnsupported fails the startup naming the port and the store;
+// the library never falls back to running unpaused or to logging what it should park. See
+// https://snodra.damoreira.com/docs/library-authors/writing-a-library/#processor-rules-at-startup.
+func (a *App) probeProcessorPorts(ctx context.Context) error {
+	if len(a.processors) == 0 || a.cfg.store == nil {
+		return nil
+	}
+	missing := func(port, why string, err error) error {
+		message := fmt.Sprintf("snodra: the message store %s has no %s port; %s: use a store that has it",
+			a.cfg.store.Name(), port, why)
+		if err != nil {
+			return fmt.Errorf("%s: %w", message, err)
+		}
+		return errors.New(message)
+	}
+	const controlWhy = "the event processors' pause, resume and reset need it"
+	control := a.cfg.store.Control()
+	if isNilValue(control) {
+		return missing("processor-control", controlWhy, nil)
+	}
+	if _, err := control.Get(ctx, a.processors[0].name); errors.Is(err, ErrUnsupported) {
+		return missing("processor-control", controlWhy, err)
+	}
+	if a.cfg.events.deadLetterMode != DeadLetterModeCollection {
+		return nil
+	}
+	const deadWhy = "dead-letter mode collection parks what a processor cannot handle in it"
+	letters := a.cfg.store.DeadLetters()
+	if isNilValue(letters) {
+		return missing("dead-letter", deadWhy, nil)
+	}
+	if _, err := letters.Count(ctx, a.processors[0].name); errors.Is(err, ErrUnsupported) {
+		return missing("dead-letter", deadWhy, err)
 	}
 	return nil
 }

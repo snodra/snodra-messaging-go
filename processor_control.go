@@ -2,7 +2,6 @@ package snodra
 
 import (
 	"context"
-	"errors"
 	"time"
 )
 
@@ -30,8 +29,8 @@ func (a *App) pollProcessorControl(ctx context.Context) error {
 }
 
 // readProcessorControl is one pass over every processor's control state. A failed read keeps the
-// processor as it is (and a consumer that has not started waits for the state); a store without
-// the control port starts its processors unpaused.
+// processor as it is (and a consumer that has not started waits for the state). A store without
+// the control port never gets here: the startup refuses it.
 func (a *App) readProcessorControl(ctx context.Context) {
 	if a.cfg.store == nil {
 		return
@@ -39,18 +38,9 @@ func (a *App) readProcessorControl(ctx context.Context) {
 	control := a.cfg.store.Control()
 	now := a.now()
 	for _, p := range a.processors {
-		if p.run.controlIsUnsupported() {
-			continue
-		}
 		readAt := p.run.changeCount()
 		state, err := control.Get(ctx, p.name)
 		if err != nil {
-			if errors.Is(err, ErrUnsupported) {
-				p.run.markControlUnsupported()
-				a.log.Debug("the message store has no processor control port; the processor runs unpaused",
-					"processor", p.name)
-				continue
-			}
 			if ctx.Err() == nil {
 				a.log.Warn("could not read a processor's control state; keeping the processor as it is",
 					"processor", p.name, "error", err)

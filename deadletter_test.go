@@ -922,87 +922,52 @@ type unsupportedPortsStore struct {
 func (s *unsupportedPortsStore) Control() ProcessorControlStore { return s.control }
 func (s *unsupportedPortsStore) DeadLetters() DeadLetterStore   { return s.dead }
 
-func newUnsupportedPortsStore() *unsupportedPortsStore {
-	inner := NewMemoryMessageStore()
-	return &unsupportedPortsStore{
-		MessageStore: inner,
-		control:      unsupportedControlPort{ProcessorControlStore: inner.Control()},
-		dead:         unsupportedDeadLetterPort{DeadLetterStore: inner.DeadLetters()},
-	}
-}
-
-// A store without the control or dead-letter port runs its processors unpaused, and the
-// control answers name the missing port with CONTROL_REFUSAL_FAILED.
-func TestAStoreWithoutThePortsStartsUnpausedAndRefusesControl(t *testing.T) {
-	hub := fakehub.Start(t)
-	store := newUnsupportedPortsStore()
-	events := NewMemoryEventStore()
-	var handled atomic.Int64
-	_, s := l3Serving(t, hub, func(app *App) {
-		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
-			handled.Add(1)
-			return nil
-		}); err != nil {
+// C4: a level-3 service whose message store lacks the processor-control port, or the dead-letter
+// port in dead-letter mode collection, fails the startup naming the port and the store; it never
+// falls back to running unpaused or to logging what it should park.
+func TestAStoreWithoutAPortTheLevelNeedsFailsTheStartup(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		store func() MessageStore
+		mode  string
+		want  string
+	}{
+		{"no control port", func() MessageStore {
+			inner := NewMemoryMessageStore()
+			return &unsupportedPortsStore{MessageStore: inner, control: unsupportedControlPort{ProcessorControlStore: inner.Control()}, dead: inner.DeadLetters()}
+		}, DeadLetterModeCollection, "processor-control port"},
+		{"no dead-letter port", func() MessageStore {
+			inner := NewMemoryMessageStore()
+			return &unsupportedPortsStore{MessageStore: inner, control: inner.Control(), dead: unsupportedDeadLetterPort{DeadLetterStore: inner.DeadLetters()}}
+		}, DeadLetterModeCollection, "dead-letter port"},
+		{"a nil control port", func() MessageStore {
+			inner := NewMemoryMessageStore()
+			return &unsupportedPortsStore{MessageStore: inner, control: nil, dead: inner.DeadLetters()}
+		}, DeadLetterModeLog, "processor-control port"},
+	} {
+		app := eventsApp(t, WithStore(c.store()), WithEventStore(NewMemoryEventStore()), DeadLetterMode(c.mode),
+			OutboxEnabled(false), Logger(slog.New(&logRecorder{})))
+		if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-	}, WithStore(store), WithEventStore(events), Logger(slog.New(&logRecorder{})))
-	// The processor runs unpaused: a record is handled even though its pause cannot be read.
-	publishTestEvent(t, events, "good-1", "orders.OrderPlaced", nil, nil)
-	waitUntil(t, "the record of the unpaused processor", func() bool { return handled.Load() == 1 })
-
-	s.Send(t, pauseControl("pause-1", DefaultProcessor))
-	answer := s.RecvControlReply(t)
-	if answer.GetRefused() == nil ||
-		answer.GetRefused().GetCode() != hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED ||
-		!strings.Contains(answer.GetRefused().GetMessage(), "control port") {
-		t.Fatalf("pause without a control port: %v", answer)
-	}
-	for _, request := range []*hubpb.ServerMessage{
-		deadLetterListControl("list-1", DefaultProcessor, 10),
-		deadLetterRetryControl("retry-1", DefaultProcessor, "default:"+DefaultEventsSource+":0:0"),
-		deadLetterRetryAllControl("retry-all-1", DefaultProcessor),
-		deadLetterDiscardControl("discard-1", DefaultProcessor, "default:"+DefaultEventsSource+":0:0"),
-	} {
-		s.Send(t, request)
-		answer = s.RecvControlReply(t)
-		if answer.GetRefused() == nil ||
-			answer.GetRefused().GetCode() != hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED ||
-			!strings.Contains(answer.GetRefused().GetMessage(), "dead-letter port") {
-			t.Fatalf("a dead-letter action without its port: %v", answer)
+		err := app.Start(context.Background())
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "memory") {
+			_ = app.Shutdown(context.Background())
+			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
-}
-
-// A record that cannot be parked is logged and acknowledged, as level 2 did.
-func TestARecordThatCannotBeParkedIsSkipped(t *testing.T) {
-	store := newUnsupportedPortsStore()
-	events := NewMemoryEventStore()
-	observer := &ackObserver{EventStore: events}
-	recorder := &logRecorder{}
-	settings := consumerSettings()
-	settings.consumerTries = 1
-	var calls atomic.Int64
-	app := eventsApp(t, WithStore(store), WithEventStore(observer),
-		withEventSettings(settings), withTimings(controlTimings()), OutboxEnabled(false),
-		Logger(slog.New(recorder)))
-	if err := EventHandler(app, func(context.Context, OrderPlaced) error {
-		calls.Add(1)
-		return errText("never works")
-	}); err != nil {
+	// In mode log the dead-letter port is not needed.
+	inner := NewMemoryMessageStore()
+	store := &unsupportedPortsStore{MessageStore: inner, control: inner.Control(), dead: unsupportedDeadLetterPort{DeadLetterStore: inner.DeadLetters()}}
+	app := eventsApp(t, WithStore(store), WithEventStore(NewMemoryEventStore()), DeadLetterMode(DeadLetterModeLog),
+		OutboxEnabled(false), Logger(slog.New(&logRecorder{})))
+	if err := EventHandler(app, func(context.Context, OrderPlaced) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
+		t.Fatalf("mode log without the dead-letter port: %v", err)
 	}
-	publishTestEvent(t, events, "bad-1", "orders.OrderPlaced", nil, nil)
-	waitUntil(t, "the record's acknowledgement", func() bool { return observer.count() >= 1 })
-	is(t, calls.Load(), int64(1))
-	if n := recorder.count(slog.LevelError, "the message store keeps no dead letters; skipping the record"); n != 1 {
-		t.Fatalf("the skip was logged %d times", n)
-	}
-	if exists, err := store.Processed().Exists(context.Background(), ProcessorMarker(DefaultProcessor, "bad-1")); err != nil || exists {
-		t.Fatalf("a failed record has a marker: %v, %v", exists, err)
-	}
+	_ = app.Shutdown(context.Background())
 }
 
 // L3-DEAD-LETTERS: a letter's id and key travel whole in a summary, so a direct client can retry

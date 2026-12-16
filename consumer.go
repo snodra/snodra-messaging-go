@@ -554,12 +554,6 @@ func (a *App) parkWork(s *processorSession, d Delivery, letter DeadLetter) sinkW
 	return func(ctx context.Context) (string, error) {
 		result, err := a.cfg.store.DeadLetters().Park(ctx, letter)
 		if err != nil {
-			if errors.Is(err, ErrUnsupported) {
-				// A store without the dead-letter port: keep consuming, as level 2 did.
-				a.log.Error("the message store keeps no dead letters; skipping the record",
-					"processor", s.p.name, "letter", letter.ID)
-				return consumedFailed, nil
-			}
 			return "", err
 		}
 		if result == ParkNew {
