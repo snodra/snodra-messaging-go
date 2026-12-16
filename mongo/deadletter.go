@@ -149,6 +149,11 @@ func positionTextValue(value any) string {
 // Park inserts letter; ParkAlready when a letter of that id exists.
 func (d mongoDeadLetters) Park(ctx context.Context, letter snodra.DeadLetter) (snodra.ParkResult, error) {
 	ctx = d.store.committed(ctx)
+	// An expired letter of the same id no longer exists: its id is free again.
+	if _, err := d.store.db.Collection(collectionDeadLetters).DeleteOne(ctx,
+		bson.D{{Key: "_id", Value: letter.ID}, d.expired()}); err != nil {
+		return 0, storeError(err)
+	}
 	_, err := d.store.db.Collection(collectionDeadLetters).InsertOne(ctx, deadLetterDocumentOf(letter))
 	if err != nil {
 		if mongo.IsDuplicateKeyError(err) {
@@ -170,6 +175,7 @@ func (d mongoDeadLetters) Head(ctx context.Context, processor, key string) (stri
 			{Key: "processor", Value: processor},
 			{Key: "key", Value: key},
 			{Key: "reason", Value: bson.D{{Key: "$ne", Value: string(snodra.DeadLetterInvalid)}}},
+			d.live(),
 		},
 		options.FindOne().
 			SetSort(bson.D{{Key: "offset", Value: int32(1)}, {Key: "_id", Value: int32(1)}}).
@@ -196,6 +202,7 @@ func (d mongoDeadLetters) Earlier(ctx context.Context, processor, key, position 
 			{Key: "key", Value: key},
 			{Key: "reason", Value: bson.D{{Key: "$ne", Value: string(snodra.DeadLetterInvalid)}}},
 			{Key: "offset", Value: bson.D{{Key: "$lt", Value: positionValue(position)}}},
+			d.live(),
 		},
 		options.FindOne().
 			SetSort(bson.D{{Key: "offset", Value: int32(1)}, {Key: "_id", Value: int32(1)}}).
@@ -228,6 +235,7 @@ func (d mongoDeadLetters) ParkedKeys(ctx context.Context, processor, source stri
 			{Key: "partition", Value: bson.D{{Key: "$in", Value: partitions}}},
 			{Key: "reason", Value: bson.D{{Key: "$ne", Value: string(snodra.DeadLetterInvalid)}}},
 			{Key: "key", Value: bson.D{{Key: "$exists", Value: true}}},
+			d.live(),
 		},
 		options.Find().SetProjection(bson.D{{Key: "key", Value: int32(1)}}))
 	if err != nil {
@@ -260,7 +268,7 @@ func (d mongoDeadLetters) ParkedKeys(ctx context.Context, processor, source stri
 func (d mongoDeadLetters) Get(ctx context.Context, id string) (*snodra.DeadLetter, error) {
 	ctx = d.store.committed(ctx)
 	var document deadLetterDocument
-	err := d.store.db.Collection(collectionDeadLetters).FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&document)
+	err := d.store.db.Collection(collectionDeadLetters).FindOne(ctx, bson.D{{Key: "_id", Value: id}, d.live()}).Decode(&document)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil, nil
 	}
@@ -275,7 +283,7 @@ func (d mongoDeadLetters) Get(ctx context.Context, id string) (*snodra.DeadLette
 // limit when limit > 0.
 func (d mongoDeadLetters) List(ctx context.Context, processor string, limit int) ([]snodra.DeadLetter, error) {
 	ctx = d.store.committed(ctx)
-	filter := bson.D{}
+	filter := bson.D{d.live()}
 	if processor != "" {
 		filter = append(filter, bson.E{Key: "processor", Value: processor})
 	}
@@ -304,7 +312,7 @@ func (d mongoDeadLetters) List(ctx context.Context, processor string, limit int)
 func (d mongoDeadLetters) Summaries(ctx context.Context, processor string) ([]snodra.DeadLetterSummary, error) {
 	ctx = d.store.committed(ctx)
 	cursor, err := d.store.db.Collection(collectionDeadLetters).Find(ctx,
-		bson.D{{Key: "processor", Value: processor}},
+		bson.D{{Key: "processor", Value: processor}, d.live()},
 		options.Find().
 			SetProjection(bson.D{
 				{Key: "key", Value: int32(1)},
@@ -347,7 +355,7 @@ func (d mongoDeadLetters) Summaries(ctx context.Context, processor string) ([]sn
 // Count is how many letters there are; every processor's when processor is empty.
 func (d mongoDeadLetters) Count(ctx context.Context, processor string) (int64, error) {
 	ctx = d.store.committed(ctx)
-	filter := bson.D{}
+	filter := bson.D{d.live()}
 	if processor != "" {
 		filter = append(filter, bson.E{Key: "processor", Value: processor})
 	}
@@ -375,7 +383,7 @@ func (d mongoDeadLetters) DeleteIn(ctx context.Context, id string) (bool, error)
 
 // delete is Delete and DeleteIn.
 func (d mongoDeadLetters) delete(ctx context.Context, id string) (bool, error) {
-	result, err := d.store.db.Collection(collectionDeadLetters).DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	result, err := d.store.db.Collection(collectionDeadLetters).DeleteOne(ctx, bson.D{{Key: "_id", Value: id}, d.live()})
 	if err != nil {
 		return false, storeError(err)
 	}
@@ -387,7 +395,7 @@ func (d mongoDeadLetters) delete(ctx context.Context, id string) (bool, error) {
 func (d mongoDeadLetters) RecordFailure(ctx context.Context, id string, failure snodra.DeadLetterError, now time.Time) (bool, error) {
 	ctx = d.store.committed(ctx)
 	result, err := d.store.db.Collection(collectionDeadLetters).UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}},
+		bson.D{{Key: "_id", Value: id}, d.live()},
 		bson.D{
 			{Key: "$inc", Value: bson.D{{Key: "attempts", Value: int32(1)}}},
 			{Key: "$set", Value: bson.D{
@@ -401,4 +409,15 @@ func (d mongoDeadLetters) RecordFailure(ctx context.Context, id string, failure 
 		return false, storeError(err)
 	}
 	return result.MatchedCount == 1, nil
+}
+
+// live is the filter element of a letter that has not expired: a letter is gone at its expireAt
+// (inclusive), whenever the TTL monitor deletes it.
+func (d mongoDeadLetters) live() bson.E {
+	return bson.E{Key: "expireAt", Value: bson.D{{Key: "$gt", Value: bson.NewDateTimeFromTime(d.store.now())}}}
+}
+
+// expired is the filter element of a letter whose expireAt is at or before now.
+func (d mongoDeadLetters) expired() bson.E {
+	return bson.E{Key: "expireAt", Value: bson.D{{Key: "$lte", Value: bson.NewDateTimeFromTime(d.store.now())}}}
 }
