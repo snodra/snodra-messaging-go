@@ -30,7 +30,7 @@ func TestHubIDOf(t *testing.T) {
 	is(t, hubIDOf("", "static://h:7000"), "h:7000")
 	is(t, hubIDOf("", "h:7000"), "h:7000")
 	is(t, hubIDOf("", "http://h:7000"), "h:7000")
-	is(t, hubIDOf("", "https://h:7000"), "h:7000") // SG-14
+	is(t, hubIDOf("", "https://h:7000"), "h:7000")
 	is(t, hubIDOf("", "[::1]:7000"), "[::1]:7000")
 	got := oneFamily(ips("10.0.0.1", "::1", "10.0.0.1"), "7000")
 	is(t, len(got), 1)

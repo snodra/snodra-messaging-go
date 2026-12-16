@@ -95,7 +95,6 @@ func (c *hubConn) transport(id *clientIdentity) (credentials.TransportCredential
 	t := c.app.cfg.tls
 	if t == nil && c.https {
 		// An https:// address without a TLS configuration: TLS with the system's roots.
-		// TODO(spec-gap): SG-14 (the https:// prefix of an address turns TLS on).
 		t = &TLSConfig{}
 	}
 	if t == nil {
@@ -349,7 +348,6 @@ func (c *hubConn) loadIdentity() (*clientIdentity, error) {
 
 // rollDelayBound is the bound of the random delay before a rollover: limit, or a tenth of what
 // the presented certificate has left, whichever is smaller (zero once it has expired).
-// TODO(spec-gap): SG-8 (the specification says "a random delay").
 func rollDelayBound(limit, remaining time.Duration) time.Duration {
 	return max(0, min(limit, remaining/10))
 }
@@ -363,7 +361,6 @@ func expiryWarningDue(notBefore, notAfter, now time.Time) bool {
 
 // certWatch reads the client certificate files every certCheckInterval and rolls the hub
 // connections over to a renewed pair (see [ClientCertificate]).
-// TODO(spec-gap): SG-8 (the poll, the delay's bound and the rollover's limits).
 type certWatch struct {
 	app *App
 	p   *pool

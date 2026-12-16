@@ -94,8 +94,6 @@ func (a *App) checkResetStartup() error {
 	sort.Strings(names)
 	for _, name := range names {
 		if len(a.eventHandlers[name]) == 0 {
-			// TODO(spec-gap): SG-51 (the reference accepts a reset handler whose processor never
-			// runs; it is dead there).
 			return fmt.Errorf("snodra: the reset handler for processor %s needs an event handler in that processor", name)
 		}
 	}
@@ -142,8 +140,6 @@ func (c *controlPlane) resetPrepare(ctx context.Context, req *hubpb.ControlReque
 		}
 		run.updateHeldLease(op, lease)
 		if err := a.stopForReset(ctx, p); err != nil {
-			// TODO(spec-gap): SG-50 (a prepare that cannot stop within its bound refuses where the
-			// reference answers OK with the reader possibly still alive).
 			return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
 				"the subscription did not stop: "+err.Error())
 		}
@@ -165,7 +161,6 @@ func (c *controlPlane) resetPrepare(ctx context.Context, req *hubpb.ControlReque
 	}
 	run.setHeld(op, lease)
 	if err := a.stopForReset(ctx, p); err != nil {
-		// TODO(spec-gap): SG-50 (as for a renewal that cannot stop).
 		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
 			"the subscription did not stop: "+err.Error())
 	}
@@ -345,7 +340,7 @@ func (c *controlPlane) runReset(ctx context.Context, req *hubpb.ControlRequest, 
 	// The lost mark can still land between that check and Apply: the extension is concurrent. The
 	// consumer stays out until the execute returns, and Apply refuses while any instance reads
 	// (ErrSubscribersActive), so a takeover cannot move the positions under a reader. Closing this
-	// instant needs a cancelable apply the event-store contract does not have (SG-50).
+	// instant needs a cancelable apply the event-store contract does not have.
 	if err := admin.Apply(ctx, plan); err != nil {
 		return c.resetStoreRefusal(req, err, changed)
 	}

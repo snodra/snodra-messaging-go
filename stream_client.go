@@ -67,7 +67,6 @@ func Stream[T any](ctx context.Context, bus QueryBus, q Message, opts ...SendOpt
 				s.cancel(s.callerGone())
 			}
 		}()
-		// TODO(spec-gap): SG-21 (retried until the first item, each attempt sending the chosen idle timeout).
 		first, err := retrying(ctx, hubpb.RequestKind_QUERY, out.policy, out.budget, out.chosen, func(time.Duration) (*hubpb.ReplyPart, error) {
 			opened, err := app.openStream(ctx, out.tmpl, out.chosen)
 			if err != nil {
@@ -190,7 +189,6 @@ func (a *App) openStream(ctx context.Context, tmpl *hubpb.Request, chosen time.D
 // it was never sent (https://snodra.damoreira.com/docs/library-authors/protocol/, Several hubs), at
 // most maxUnwrittenMoves times, and none after the deadline of its open (as a unary request).
 // The hub that lost it is not tried again (see triedHubs).
-// TODO(spec-gap): SG-10 (at most 8 moves).
 func (s *streaming) move(ctx context.Context) error {
 	s.moves++
 	if s.moves > maxUnwrittenMoves {
@@ -218,7 +216,6 @@ var errClosed = errors.New("snodra: the subscription is closed")
 // firstPartGuard is the local guard of a stream's first part, from its idle guard: twice the
 // hub's bound plus 1 s (the hub bounds a queue wait by the timeout, then starts its idle clock
 // at the forward).
-// TODO(spec-gap): SG-3 (the local guards of a stream).
 func firstPartGuard(idle time.Duration) time.Duration {
 	return idle + max(idle-guardMargin, 0)
 }
@@ -318,7 +315,6 @@ func (s *streaming) end() bool {
 // it: twice the hub's bound plus 1 s for a stream's first part, the bound plus 1 s between its
 // parts and for a subscription's initial part, nothing after that (a quiet subscription is not a
 // broken one).
-// TODO(spec-gap): SG-3 (the local guards of a stream and of a subscription).
 func (s *streaming) guardNow() (time.Duration, bool) {
 	switch {
 	case s.what == "subscription":

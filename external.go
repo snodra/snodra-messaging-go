@@ -381,9 +381,6 @@ func cancelledBody(ctx context.Context, err error) bool {
 // callIdempotentBody runs the adapter body, turning a panic into the unknown-outcome marker:
 // the external call may have happened before the panic, so settling it FAILED (as a Kotlin
 // Throwable is) could make a caller think a retry is safe when it is not.
-//
-// TODO(spec-gap): SG-54 (Kotlin settles a panic/Throwable as FAILED; this library settles it
-// UNKNOWN because the external call may have happened).
 func callIdempotentBody[R any](a *App, adapter idempotentAdapter, body func() (R, error)) (result R, err error) {
 	defer func() {
 		if r := recover(); r != nil {

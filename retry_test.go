@@ -12,7 +12,7 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
 
-func TestRetryBudget(t *testing.T) { // SG-2
+func TestRetryBudget(t *testing.T) {
 	ack := &hubpb.RegisterAck{DefaultTimeoutMs: 5000, TypeTimeoutsMs: map[string]uint32{"orders.GetOrder": 1500}}
 	is(t, retryBudget(ack, "x.Y", 3*time.Second), 3*time.Second)
 	is(t, retryBudget(ack, "orders.GetOrder", 0), 1500*time.Millisecond)
@@ -144,7 +144,7 @@ func TestARequestNeverWrittenMovesToTheNextStream(t *testing.T) {
 	is(t, await(t, sent).err, nil)
 }
 
-func TestNoRetryWithLessThanTheMinimumLeft(t *testing.T) { // SG-2
+func TestNoRetryWithLessThanTheMinimumLeft(t *testing.T) {
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	policy := RetryPolicy{MaxAttempts: 3, InitialBackoff: 100 * ms, Multiplier: 2, MaxBackoff: 2 * time.Second}
 	sent := async(func() (Empty, error) {

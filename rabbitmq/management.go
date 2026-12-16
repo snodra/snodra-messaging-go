@@ -152,7 +152,6 @@ func parseConsumers(body any) ([]consumer, error) {
 		if member == "" {
 			// Another client's consumer (the official Go client cannot set the property): its
 			// connection and subscription id tell it apart.
-			// TODO(spec-gap): SG-44 (a consumer without snodra-member is still a member).
 			connection, _ := entry["connection_details"].(map[string]any)
 			connectionName, _ := connection["name"].(string)
 			member = fmt.Sprintf("%s:%v", connectionName, entry["subscription_id"])

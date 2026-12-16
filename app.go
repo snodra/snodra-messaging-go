@@ -785,7 +785,6 @@ func (a *App) kill() {
 }
 
 // leave runs the shutdown's steps; the error is ctx's when it ended first.
-// TODO(spec-gap): SG-9 (only the 1 s for the empty Register's acks is specified).
 func (a *App) leave(ctx context.Context, conns []*hubConn) error {
 	for _, c := range conns {
 		c.stop()

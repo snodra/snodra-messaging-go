@@ -519,7 +519,7 @@ func TestMemoryEventStoreConfig(t *testing.T) {
 	}
 }
 
-// SG-28: redelivering a position at or after the subscription's next one changes nothing, so it
+// Redelivering a position at or after the subscription's next one changes nothing, so it
 // never skips an event.
 func TestMemoryRedeliverForwardDoesNotSkip(t *testing.T) {
 	store := NewMemoryEventStore()
@@ -563,7 +563,7 @@ func TestMemoryRedeliverForwardDoesNotSkip(t *testing.T) {
 	}
 }
 
-// SG-27: an acknowledgement of a segment that changed hands is dropped, so its new holder still
+// An acknowledgement of a segment that changed hands is dropped, so its new holder still
 // starts at the committed position and receives the unacknowledged event.
 func TestMemoryLateAckAfterHandoverIsDropped(t *testing.T) {
 	store := NewMemoryEventStore()

@@ -388,9 +388,6 @@ func (s *EventStore) subscribe(ctx context.Context, spec snodra.SubscriptionSpec
 	// poll does. Until then Next yields no assignment. The core's level-2 read loop has no
 	// first-assignment bound, so a source that never appears leaves the processor waiting with
 	// no error, and only the kit's joining check reports it.
-	//
-	// TODO(spec-gap): SG-37 (a source that does not exist at Subscribe; the published 10 s
-	// first-assignment rule cannot hold for a source that never appears).
 	subscription := &subscription{
 		store:      s,
 		spec:       spec,
@@ -450,8 +447,6 @@ func (s *EventStore) Admin(spec snodra.SubscriptionSpec) (snodra.SubscriptionAdm
 // Compare orders two offsets: decimal offsets by value, text that is not an offset after every
 // offset (by its bytes among themselves). Compare has no error to report for a position that is
 // not an offset.
-//
-// TODO(spec-gap): SG-38 (a position that is not an offset).
 func (s *EventStore) Compare(segment, a, b string) int { return comparePositions(a, b) }
 
 // Close releases the producer and the admin client. It does not close subscriptions: the caller
@@ -811,7 +806,7 @@ func (s *subscription) absorb(fetches kgo.Fetches) {
 
 // Ack acknowledges the delivery at position of segment and every earlier one: the group commits
 // the offset after position. An acknowledgement of a segment this subscription no longer holds
-// is dropped (SG-27).
+// is dropped.
 func (s *subscription) Ack(segment, position string) error {
 	partition, err := parseSegment(segment)
 	if err != nil {
@@ -843,7 +838,7 @@ func (s *subscription) Ack(segment, position string) error {
 
 // Redeliver hands the delivery at position of segment and the segment's later records out again
 // without leaving the subscription. A position at or after the subscription's next one changes
-// nothing (SG-28).
+// nothing.
 func (s *subscription) Redeliver(segment, position string) error {
 	partition, err := parseSegment(segment)
 	if err != nil {

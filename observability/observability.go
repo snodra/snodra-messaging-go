@@ -17,8 +17,6 @@ import (
 	snodra "github.com/snodra/snodra-messaging-go"
 )
 
-// TODO(spec-gap): SG-24 (the telemetry's names are not specified).
-
 // ScopeName is the instrumentation scope of the library's instruments and spans.
 const ScopeName = "github.com/snodra/snodra-messaging-go/observability"
 
@@ -405,7 +403,6 @@ func (i *instrumentation) StopObservingGauges() {
 
 // StartHandling starts a server span named after the message type, a child of the request's
 // traceparent.
-// TODO(spec-gap): SG-24 (a handled request gets a server span).
 func (i *instrumentation) StartHandling(ctx context.Context, h snodra.Handling) (context.Context, func(error)) {
 	if h.Traceparent != "" {
 		carrier := propagation.MapCarrier{"traceparent": h.Traceparent}

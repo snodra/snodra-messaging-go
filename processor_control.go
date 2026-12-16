@@ -46,7 +46,6 @@ func (a *App) readProcessorControl(ctx context.Context) {
 		state, err := control.Get(ctx, p.name)
 		if err != nil {
 			if errors.Is(err, ErrUnsupported) {
-				// TODO(spec-gap): SG-49 (a store without the control port runs unpaused).
 				p.run.markControlUnsupported()
 				a.log.Debug("the message store has no processor control port; the processor runs unpaused",
 					"processor", p.name)

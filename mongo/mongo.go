@@ -565,10 +565,6 @@ func (s *Store) Session(ctx context.Context) (*mongo.Session, bool) {
 // store's live transaction or a service session, the context before it when the transaction
 // ended, and a context carrying another store's transaction is refused. The driver reads the
 // session from the context, so returning ctx is what joins it.
-//
-// TODO(spec-gap): SG-41 (a context can carry only one store's private keys: a transaction of a
-// different snodra.MessageStore implementation is invisible here, so the call runs on its own
-// instead of being refused; another *Store's transaction is refused).
 func (s *Store) scope(ctx context.Context) (context.Context, error) {
 	if started, ok := ctx.Value(txKey{}).(*storeTx); ok {
 		if started.store != s {

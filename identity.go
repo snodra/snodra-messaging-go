@@ -85,7 +85,7 @@ func RequireMessage[M Message](rule func(Caller, M) bool) HandlerOption {
 // guard ([RequireAuthenticated], [RequireRole], [RequireCaller], [RequireMessage]). Without it a token is no
 // identity: the caller is anonymous (the token still goes on with the requests the handler
 // sends, see [ForwardJWT]), a token that is not a bearer token, not a JWS or unsigned is still
-// answered UNAUTHENTICATED, and a warning is logged once (see SPEC-GAPS.md, SG-6).
+// answered UNAUTHENTICATED, and a warning is logged once.
 func JWKS(url, issuer string) Option {
 	return func(c *config) error {
 		url, issuer = strings.TrimSpace(url), strings.TrimSpace(issuer)
@@ -133,7 +133,6 @@ func newIdentityResolver(cfg config, log *slog.Logger) *identityResolver {
 // anonymous caller) when it is absent, and for any token without a JWKS; an error, whose text is
 // the short reason the request is answered UNAUTHENTICATED with, for a header that is not a
 // bearer token or a token that fails (without a JWKS: one that is not a signed JWS).
-// TODO(spec-gap): SG-6 (without a JWKS a token is no identity, and a guard is a startup error).
 func (r *identityResolver) resolve(ctx context.Context, authorization string) (*Caller, error) {
 	if strings.TrimSpace(authorization) == "" {
 		return nil, nil

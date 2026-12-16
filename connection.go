@@ -318,7 +318,6 @@ func (c *hubConn) run() {
 		case errors.As(err, &noToken):
 			// No stream was opened: the token endpoint refused or could not be reached. Kept as
 			// the latest rejection, retried at the ordinary backoff.
-			// TODO(spec-gap): SG-7 (a token source failing before any stream).
 			c.setState(stateBackoff)
 			c.rejected(Rejection{Hub: c.hubLabel(), Code: codeName(codes.Unauthenticated), Message: noToken.msg, At: time.Now()}, true)
 			pause = backoff.Jitter(wait, c.t.backoffMax, rand.Float64())
@@ -335,18 +334,14 @@ func (c *hubConn) run() {
 			// The hub ends a certificate session at the certificate's notAfter ("certificate
 			// expired"): an ordinary reconnect from the backoff floor, which reads the files
 			// again, not a refusal. Any other UNAUTHENTICATED close is one.
-			// TODO(spec-gap): SG-15 (the exception of the certificate session).
 			c.setState(stateBackoff)
 			pause = backoff.Jitter(c.t.backoffMin, c.t.backoffMax, rand.Float64())
 			c.log.Info("the hub ended the certificate session; reconnecting with the certificate in the files",
 				"reason", st.Message(), "retry_in", pause)
-		// TODO(spec-gap): SG-15 (a refusal code counts as a refusal also on an acknowledged stream).
 		case isRefusal(st.Code()):
-			// TODO(spec-gap): SG-11 (the latest refusal is kept app-wide, never cleared).
 			c.setState(stateRejected)
 			rej := Rejection{Hub: c.hubLabel(), Code: codeName(st.Code()), Message: st.Message(), At: time.Now()}
 			c.rejected(rej, false)
-			// TODO(spec-gap): SG-16 (80-100 % of the configured cap, without the 1 s floor).
 			pause = backoff.Jitter(c.t.backoffMax, c.t.backoffMax, rand.Float64())
 			level, key := slog.LevelError, [2]string{rej.Code, rej.Message}
 			if logged[key] {
@@ -360,7 +355,6 @@ func (c *hubConn) run() {
 			c.log.Log(context.Background(), level, "the hub refused the registration",
 				"code", rej.Code, "reason", rej.Message, "retry_in", pause)
 		default:
-			// TODO(spec-gap): SG-1 (UNAVAILABLE keeps doubling: the floor comes back only after an ack).
 			c.setState(stateBackoff)
 			pause = backoff.Jitter(wait, c.t.backoffMax, rand.Float64())
 			wait = backoff.Next(wait, c.t.backoffMin, c.t.backoffMax)
@@ -606,7 +600,6 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 				if !reached && c.pool != nil && !c.pool.accept(c, k.RegisterAck) {
 					// Another address of this hub was acknowledged first: closed and parked; the
 					// pool connects the address again once that owner is gone.
-					// TODO(spec-gap): SG-22 (parked and retried, as the specification says).
 					c.parked = true
 					return false, nil
 				}
@@ -1045,7 +1038,6 @@ func codeName(code codes.Code) string {
 // exactly three intervals after the last echoed heartbeat, from dropping the stream one tick
 // early: the drop comes on the tick after the third unanswered heartbeat, between three and
 // four intervals after the last echo.
-// TODO(spec-gap): SG-19 (the drop moment within "no echo for three heartbeat intervals").
 func hubSilent(since time.Duration, unanswered int, interval time.Duration, intervals int) bool {
 	return unanswered >= intervals && since > interval*time.Duration(intervals)
 }

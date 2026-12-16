@@ -8,7 +8,7 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
 
-func TestEveryCodeReadsAsItself(t *testing.T) { // SG-17 for the messages
+func TestEveryCodeReadsAsItself(t *testing.T) { // the messages too
 	ownText := map[int32]string{ // the hub's message is replaced
 		1: "No handler registered for 'orders.PlaceOrder'",
 		2: "Timed out waiting for reply to 'orders.PlaceOrder'",
@@ -93,7 +93,7 @@ func TestErrorToWireOfNilIsAHandlerError(t *testing.T) {
 	is(t, w.GetMessage() != "", true)
 }
 
-func TestTheMessagesOfTheCodesNoHandlerProduces(t *testing.T) { // SG-17
+func TestTheMessagesOfTheCodesNoHandlerProduces(t *testing.T) {
 	// A subscription's RESOURCE_EXHAUSTED says why; a CANCELLED without a message says who.
 	is(t, subscriptionErrorFromWire("orders.WatchOrders", &hubpb.Error{Code: hubpb.ErrorCode_RESOURCE_EXHAUSTED, Message: "subscription limit (2) reached"}).Message,
 		"Handler for 'orders.WatchOrders' is busy: subscription limit (2) reached")

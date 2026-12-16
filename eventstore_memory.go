@@ -156,7 +156,6 @@ func (s *MemoryEventStore) Publish(ctx context.Context, event OutgoingEvent) err
 	if event.Key != nil {
 		segment = memorySegment(*event.Key, s.segments)
 	} else {
-		// TODO(spec-gap): SG-26 (the turn is the store's, shared by its sources).
 		segment = s.spread
 		s.spread = (s.spread + 1) % s.segments
 	}
@@ -509,7 +508,6 @@ func (s *memorySubscription) Ack(segment, position string) error {
 		return err
 	}
 	if _, held := s.cursors[index]; !held {
-		// TODO(spec-gap): SG-27 (a late acknowledgement of a segment that changed hands).
 		return nil
 	}
 	group := s.store.groups[s.spec]
@@ -539,7 +537,6 @@ func (s *memorySubscription) Redeliver(segment, position string) error {
 		return nil
 	}
 	if at < current {
-		// TODO(spec-gap): SG-28 (only an earlier position moves the next one back).
 		s.cursors[index] = at
 	}
 	s.wakeUp()

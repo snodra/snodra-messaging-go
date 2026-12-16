@@ -593,7 +593,6 @@ func (a *App) attemptGather(ctx context.Context, tmpl *hubpb.Request, chosen tim
 		ans, err := a.await(ctx, typ, c, ref, guard)
 		switch {
 		case errors.Is(err, errNotWritten):
-			// TODO(spec-gap): SG-10 (an unwritten request moves to another hub at most 8 times).
 			moves++
 			if moves > maxUnwrittenMoves {
 				return answer{}, fmt.Errorf("%w: '%s' not written: %d hub streams lost before it was", ErrNeverSent, typ, moves)

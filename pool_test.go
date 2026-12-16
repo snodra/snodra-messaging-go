@@ -149,7 +149,7 @@ func TestOneStreamPerHubID(t *testing.T) {
 	hubIDsAre(t, app, "hub-x", "hub-y")
 	isAlive(t, sa2)
 	a.NoStreamWithin(t, 500*ms)
-	c.NoStreamWithin(t, 500*ms) // parked while its owner is kept (SG-22)
+	c.NoStreamWithin(t, 500*ms) // parked while its owner is kept
 	is(t, strings.Join(app.HubIDs(), ","), "hub-x,hub-y")
 	statuses := sb.Statuses()
 	is(t, strings.Join(sortedIDs(statuses[len(statuses)-1]), ","), "hub-x,hub-y")
@@ -169,7 +169,7 @@ func sortedIDs(st *hubpb.InstanceStatus) []string {
 	return ids
 }
 
-func TestAParkedAddressComesBackWhenItsOwnerAnswersAnotherID(t *testing.T) { // SG-22
+func TestAParkedAddressComesBackWhenItsOwnerAnswersAnotherID(t *testing.T) {
 	a, c := fakehub.Start(t), fakehub.Start(t)
 	app := startApp(t, HubAddress(a.Addr(), c.Addr()))
 	sa, _ := registered(t, a, "hub-x")
@@ -186,7 +186,7 @@ func TestAParkedAddressComesBackWhenItsOwnerAnswersAnotherID(t *testing.T) { // 
 	isAlive(t, sc2)
 }
 
-func TestAParkedAddressComesBackWhenItsOwnerLeavesDNS(t *testing.T) { // SG-22
+func TestAParkedAddressComesBackWhenItsOwnerLeavesDNS(t *testing.T) {
 	a, c := fakehub.Start(t), fakehub.Start(t)
 	var mu sync.Mutex
 	answer := []string{a.Addr(), c.Addr()}
@@ -342,7 +342,7 @@ func TestUnwrittenRequestMovesToAnotherHubWithTheSameID(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestAnUnwrittenRequestMovesAtMostEightTimes(t *testing.T) { // SG-10
+func TestAnUnwrittenRequestMovesAtMostEightTimes(t *testing.T) {
 	held := make(chan *hubpb.Request, 16)
 	h := [2]*fakehub.Hub{fakehub.Start(t), fakehub.Start(t)}
 	app := startApp(t, HubAddress(h[0].Addr(), h[1].Addr()), MaxConcurrentHandlers(1), withWriteHook(func(ctx context.Context, m *hubpb.ClientMessage) {
@@ -800,7 +800,7 @@ func TestASendWaitsForALoneHubRolledOver(t *testing.T) {
 	within(t, o.elapsed, 290*ms, 1500*ms)
 }
 
-func TestAHubIDFreedByADuplicateRevivesTheAddressParkedBehindIt(t *testing.T) { // SG-22
+func TestAHubIDFreedByADuplicateRevivesTheAddressParkedBehindIt(t *testing.T) {
 	a, b, c := fakehub.Start(t), fakehub.Start(t), fakehub.Start(t)
 	app := startApp(t, HubAddress(a.Addr(), b.Addr(), c.Addr()))
 	sa, _ := registered(t, a, "hub-x")

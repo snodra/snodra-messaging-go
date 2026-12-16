@@ -86,7 +86,6 @@ func Subscribe[I, U any](ctx context.Context, bus QueryBus, q Message, opts ...S
 	var s *streaming
 	// Retried until the initial part, each attempt sending what is left of the budget (as a
 	// unary query, unlike a stream).
-	// TODO(spec-gap): SG-21 (retried until the initial part; unlike a stream, with what is left).
 	first, err := retrying(ctx, hubpb.RequestKind_QUERY, out.policy, out.budget, out.chosen, func(timeout time.Duration) (*hubpb.ReplyPart, error) {
 		opened, err := app.openStream(ctx, out.tmpl, timeout)
 		if err != nil {

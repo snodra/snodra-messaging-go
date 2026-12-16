@@ -931,7 +931,7 @@ func newUnsupportedPortsStore() *unsupportedPortsStore {
 	}
 }
 
-// SG-49: a store without the control or dead-letter port runs its processors unpaused, and the
+// A store without the control or dead-letter port runs its processors unpaused, and the
 // control answers name the missing port with CONTROL_REFUSAL_FAILED.
 func TestAStoreWithoutThePortsStartsUnpausedAndRefusesControl(t *testing.T) {
 	hub := fakehub.Start(t)
@@ -973,7 +973,7 @@ func TestAStoreWithoutThePortsStartsUnpausedAndRefusesControl(t *testing.T) {
 	}
 }
 
-// SG-49: a record that cannot be parked is logged and acknowledged, as level 2 did.
+// A record that cannot be parked is logged and acknowledged, as level 2 did.
 func TestARecordThatCannotBeParkedIsSkipped(t *testing.T) {
 	store := newUnsupportedPortsStore()
 	events := NewMemoryEventStore()

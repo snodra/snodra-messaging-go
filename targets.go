@@ -109,7 +109,6 @@ func parseDNSTarget(entry string) (target, error) {
 
 // hubIDOf is the id of a hub: its RegisterAck.hub_id, or, when that is empty (a real hub always
 // names itself), its target as host:port without a static://, http:// or https:// prefix.
-// TODO(spec-gap): SG-14 (http:// and https:// are stripped too).
 func hubIDOf(ackID, target string) string {
 	if ackID != "" {
 		return ackID

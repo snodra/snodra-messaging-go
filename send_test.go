@@ -271,7 +271,7 @@ func TestAWrittenRequestIsOutcomeUnknownWhenTheStreamBreaks(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestEveryErrorCodeReachesTheCaller(t *testing.T) { // SG-17 for the messages
+func TestEveryErrorCodeReachesTheCaller(t *testing.T) { // the messages too
 	app, _, s := sending(t, fakehub.Ack("hub-1"))
 	ctx := ctxWithin(t, 10*time.Second)
 	call := func(answer func(id string) *hubpb.ServerMessage) *Error {

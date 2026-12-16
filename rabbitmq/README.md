@@ -102,15 +102,13 @@ API's metrics collection is off. It has no event browser and declares no `browse
 `Close` releases the publisher's connections, and each subscription is closed by its caller.
 
 The official Go client cannot set `snodra-member` on its consumers, which the wire rules require, so this module speaks
-the stream protocol's low-level commands itself and keeps the official client for AMQP 1.0 encoding (`SPEC-GAPS.md`,
-SG-43).
+the stream protocol's low-level commands itself and keeps the official client for AMQP 1.0 encoding.
 
 ## Documentation
 
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/rabbitmq-streams-event-store/>; every
 Go setting: <https://snodra.damoreira.com/docs/messaging/go/configuration/#rabbitmq-streams-rabbitmqfromenv>; the
-library's pages: <https://snodra.damoreira.com/docs/messaging/go/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-go/blob/main/SPEC-GAPS.md) records what this library does.
+library's pages: <https://snodra.damoreira.com/docs/messaging/go/>.
 
 ## Contributing
 

@@ -733,7 +733,7 @@ func TestMemoryMessageStoreRefusesAnEmptyOutboxOwner(t *testing.T) {
 	}
 }
 
-// SG-31: a transaction abandoned without Commit or Rollback keeps the records it reserved: a
+// a transaction abandoned without Commit or Rollback keeps the records it reserved: a
 // second live transaction writing one conflicts at once, and a rollback releases them. The
 // reference's in-memory store reserves the row the same way until its transaction ends
 // (snodra-messaging@64dde1e:.../store/memory/MemoryTables.kt:77).

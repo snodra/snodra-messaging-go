@@ -618,21 +618,19 @@ func storeClockTime(milliseconds int64) time.Time { return time.UnixMilli(millis
 func storeLetter(tb storeTB, processor, segment, position, key string, reason snodra.DeadLetterReason, parkedAt time.Time, attempts int) snodra.DeadLetter {
 	tb.Helper()
 	letter := snodra.DeadLetter{
-		ID:        snodra.LetterID(processor, "snodra.events", segment, position),
-		Processor: processor,
-		Source:    "snodra.events",
-		Segment:   segment,
-		Position:  position,
-		EventID:   fresh("event"),
-		EventType: "conformance.Happened",
-		Headers:   map[string]string{"type": "conformance.Happened"},
-		Payload:   []byte(`{"x":1}`),
-		Reason:    reason,
-		Error:     snodra.DeadLetterError{Type: "RemoteHandler", Message: "boom"},
-		Attempts:  attempts,
-		ParkedAt:  parkedAt,
-		// TODO(spec-gap): SG-40 (the SQL layout keeps milliseconds; the kit builds the times it
-		// compares at that precision, as the reference kit does).
+		ID:            snodra.LetterID(processor, "snodra.events", segment, position),
+		Processor:     processor,
+		Source:        "snodra.events",
+		Segment:       segment,
+		Position:      position,
+		EventID:       fresh("event"),
+		EventType:     "conformance.Happened",
+		Headers:       map[string]string{"type": "conformance.Happened"},
+		Payload:       []byte(`{"x":1}`),
+		Reason:        reason,
+		Error:         snodra.DeadLetterError{Type: "RemoteHandler", Message: "boom"},
+		Attempts:      attempts,
+		ParkedAt:      parkedAt,
 		LastAttemptAt: parkedAt,
 		ExpireAt:      parkedAt.Add(24 * time.Hour),
 	}

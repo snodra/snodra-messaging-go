@@ -34,7 +34,7 @@ const (
 //     connection that acknowledged an id first owns it while it is kept, live or reconnecting; a
 //     later one answering the same id is closed and parked (on one hub its Register has replaced
 //     the owner's session already, so the owner reconnects, once). A parked address is connected
-//     again once the owner is gone: it answers another hub id, or it left the DNS answer (SG-22).
+//     again once the owner is gone: it answers another hub id, or it left the DNS answer.
 //   - Routing. An unkeyed request goes round-robin over the hubs whose stream is acknowledged, a
 //     keyed one to the live hub with the highest rendezvous score for (hub id, key). A hub that is
 //     leaving (shutting down, rolled over to a renewed client certificate) is used only when no
@@ -224,7 +224,6 @@ func (p *pool) ranked(key string) []*hubConn {
 }
 
 // order is ranked; an unkeyed request takes a round-robin turn only when turn is set.
-// TODO(spec-gap): SG-25 (the next hub of an unkeyed request after one did not take it).
 func (p *pool) order(key string, turn bool) []*hubConn {
 	hubs := p.routable()
 	if len(hubs) == 0 {
@@ -287,7 +286,6 @@ func (p *pool) ackFor(key string) *hubpb.RegisterAck {
 
 // hubCount is N of the permit split: the kept connections whose stream is acknowledged or that
 // are still on their first connect attempt, and including (when not nil).
-// TODO(spec-gap): SG-23 (a hub being rolled over to a renewed client certificate stays counted).
 func (p *pool) hubCount(including *hubConn) int {
 	p.mu.Lock()
 	conns := slices.Clone(p.conns)
@@ -358,7 +356,6 @@ func (p *pool) accept(c *hubConn, ack *hubpb.RegisterAck) bool {
 // reviveLocked replaces every parked duplicate whose owner is gone (no kept connection owns its
 // hub id any more) with a new connection to its address, unless its address left the DNS answer,
 // and returns the new connections, to start. Caller holds p.mu.
-// TODO(spec-gap): SG-22 (a parked address is retried once its owner is gone).
 func (p *pool) reviveLocked() []*hubConn {
 	if p.closed {
 		return nil

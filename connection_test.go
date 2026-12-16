@@ -282,7 +282,7 @@ func TestARefusedRegisterWaitsTheCapAndIsExposed(t *testing.T) {
 	s.Ack(t, fakehub.Ack("hub-1"))
 	awaitHubs(t, app, 1)
 	is(t, app.Ready(ctxWithin(t, time.Second)), nil)
-	rej, ok := app.Rejection() // a later acceptance does not clear it (SG-11)
+	rej, ok := app.Rejection() // a later acceptance does not clear it
 	is(t, ok, true)
 	is(t, rej.Code, "PERMISSION_DENIED")
 }
@@ -506,7 +506,7 @@ func shutdownLeavesNoGoroutineBehind(t *testing.T, budget time.Duration) {
 	}
 }
 
-func TestARefusalCodeOnAnAcknowledgedStreamIsARefusal(t *testing.T) { // SG-15
+func TestARefusalCodeOnAnAcknowledgedStreamIsARefusal(t *testing.T) {
 	hub := fakehub.Start(t)
 	app := startApp(t, HubAddress(hub.Addr()))
 	s := hub.Next(t)

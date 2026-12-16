@@ -282,8 +282,8 @@ checked-in schema as this one
   for the package.
 - The add-ons: [Add-ons](https://snodra.damoreira.com/docs/add-ons/), and each module's README.
 - A complete service: [`examples/quickstart`](examples/quickstart/main.go).
-- The library speaks the Snodra protocol (`snodra.hub.v1`). Where the specification is silent,
-  [SPEC-GAPS.md](SPEC-GAPS.md) records what this library does.
+- The library speaks the Snodra protocol (`snodra.hub.v1`) and follows the
+  [library specification](https://snodra.damoreira.com/docs/library-authors/).
 - The other languages: <https://snodra.damoreira.com/>.
 
 ## Contributing

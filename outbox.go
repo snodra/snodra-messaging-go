@@ -11,12 +11,9 @@ import (
 	"github.com/snodra/snodra-messaging-go/internal/uuid"
 )
 
-// The relay's send timeout is a specification gap: the pages say a lease holds a claimed batch
-// and that a send may fail, not how long one send may take nor how much of the lease it must
-// leave free. One send gets outboxSendTimeout, a batch stops one send timeout before its lease
-// ends, and New refuses a lease that is not longer than one send.
-//
-// TODO(spec-gap): SG-32 (the send timeout, the lease margin and the lease's lower bound).
+// One send of the relay gets outboxSendTimeout, a batch stops one send timeout before its lease
+// ends, and New refuses a lease that is not longer than one send (writing-a-library.md, The relay
+// and the consumer, in numbers).
 
 // outboxSendTimeout is the longest one publish of the relay may take.
 const outboxSendTimeout = 45 * time.Second

@@ -58,7 +58,7 @@ func TestNewRefusesBadSettings(t *testing.T) {
 }
 
 // Any reconnect backoff with 0 < min <= max is accepted: a maximum above the specification's 5 s
-// is not refused, and a refusal's wait is not floored at 1 s (SG-16).
+// is not refused, and a refusal's wait is not floored at 1 s.
 func TestABackoffOutsideTheSpecificationIsAccepted(t *testing.T) {
 	app, err := New(ServiceName("orders-service"), HubAddress("127.0.0.1:7000"), ReconnectBackoff(1*s, 60*s))
 	is(t, err, nil)

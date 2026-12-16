@@ -263,7 +263,7 @@ func TestAStreamCancelledByItsContext(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestTheStreamsLocalGuard(t *testing.T) { // SG-3
+func TestTheStreamsLocalGuard(t *testing.T) {
 	app, _, s := sending(t, &hubpb.RegisterAck{HubId: "hub-1", HeartbeatIntervalMs: 3000, HeartbeatTimeoutMs: 10000,
 		DefaultTimeoutMs: 200, MaxTimeoutMs: 200})
 	// The first part: twice the hub's bound (200 ms) plus 1 s.
@@ -313,7 +313,7 @@ func TestAStreamIsRetriedUntilItsFirstPart(t *testing.T) {
 	s.Send(t, fakehub.HubError(first.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
 	second := s.RecvRequest(t)
 	is(t, second.GetId() != first.GetId(), true)
-	is(t, second.GetTimeoutMs(), uint32(2000)) // the idle timeout, on every attempt (SG-21)
+	is(t, second.GetTimeoutMs(), uint32(2000)) // the idle timeout, on every attempt
 	s.Send(t, line(second.GetId(), 1))
 	s.Send(t, streamEnd(second.GetId(), 1, &hubpb.Error{RequestId: second.GetId(), Code: hubpb.ErrorCode_HANDLER_DISCONNECTED}))
 	o := await(t, read) // after the first part nothing is retried

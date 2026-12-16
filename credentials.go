@@ -495,7 +495,6 @@ func formEncode(v string) string {
 
 // refreshMargin is how long before its expiry a token of lifetime is replaced: a fifth of it,
 // at least minRefreshMargin, at most half of it.
-// TODO(spec-gap): SG-5 (the specification says "at 80 % of the token's lifetime").
 func refreshMargin(lifetime time.Duration) time.Duration {
 	return min(max(lifetime/5, minRefreshMargin), lifetime/2)
 }
@@ -829,7 +828,6 @@ func (c *hubConn) resolveToken() error {
 // followTokenFile sends a static token that changed in its file to the registered stream as a
 // credentials refresh (a rotation without a reconnect). A file
 // that cannot be read or is empty changes nothing.
-// TODO(spec-gap): SG-20 (a rotated static token on a live stream).
 func (c *hubConn) followTokenFile(ref *streamRef) {
 	path := c.app.cfg.tokenFile
 	if path == "" {

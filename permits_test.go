@@ -114,7 +114,7 @@ func TestPermitsGoBackOnTheArrivalStream(t *testing.T) {
 	sa.Nothing(t, 200*ms, "reply", "permits")
 }
 
-func TestTheLowWaterMarkUsesTheRegistersPermits(t *testing.T) { // SG-4
+func TestTheLowWaterMarkUsesTheRegistersPermits(t *testing.T) {
 	l := permitLedger{initial: 3, offered: 3}
 	is(t, l.raise(5), uint32(2)) // topped up to 5: Permits{count 2, grant 5}
 	is(t, l.raise(4), uint32(0)) // never lowered

@@ -213,7 +213,7 @@ func TestModeMismatchIsInvalidRequest(t *testing.T) {
 	is(t, r.GetError().GetCode(), hubpb.ErrorCode_INVALID_REQUEST)
 	is(t, r.GetError().GetMessage(), "orders.ListOrders is a streaming query: send it with Stream (mode STREAMING)")
 
-	// A streaming request to a unary query handler: an end (SG-12).
+	// A streaming request to a unary query handler: an end.
 	s.Send(t, fakehub.Forward(&hubpb.Request{Id: "s#1", Kind: hubpb.RequestKind_QUERY, Type: "orders.GetOrder",
 		Mode: hubpb.RequestMode_STREAMING, InitialCredit: 4, Payload: []byte(`{}`)}))
 	end := nextEnd(t, s)

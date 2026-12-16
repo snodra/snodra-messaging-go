@@ -109,11 +109,6 @@ type Config struct {
 // another writer got to one of its records first, and with the store's own error when the
 // database failed; after a commit returns, the transaction has ended either way. Rollback
 // abandons everything and never fails; a transaction that ended already is a no-op.
-//
-// TODO(spec-gap): SG-31 (a transaction abandoned without Commit or Rollback keeps its write
-// reservations until the process ends: Go has no destructor to release them; the reference's
-// in-memory store reserves a row the same way until its transaction ends,
-// snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/store/memory/MemoryTables.kt:77).
 type Tx interface {
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
@@ -202,9 +197,6 @@ type ProcessedStore interface {
 	// DeleteMarkers deletes the stage-1 markers of processor in ranges (a range's source and
 	// segment, a position in [From, Until) in the event store's order) and nothing else; how
 	// many. Markers without a position are never deleted. It runs outside any transaction.
-	//
-	// TODO(spec-gap): SG-30 (the opaque positions are ordered as document stores keep them:
-	// canonical decimals by value, other text by bytes, and never across the two).
 	DeleteMarkers(ctx context.Context, processor string, ranges []ReplayRange) (int64, error)
 	// Purge removes the markers processed before before; how many.
 	Purge(ctx context.Context, before time.Time) (int64, error)

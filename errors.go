@@ -121,7 +121,6 @@ func WithDetails(err error, details any) error {
 // HANDLER_DISCONNECTED and RESOURCE_EXHAUSTED, whose message is the library's own, naming typ, and
 // an empty CANCELLED, which reads "cancelled by the hub". A NO_HANDLER whose hub message names the
 // live contracts ("; live: ...") keeps that message as Error.Detail.
-// TODO(spec-gap): SG-17 (the message of the codes no handler produces).
 func errorFromWire(typ string, e *hubpb.Error) *Error { return fromWire(typ, e, false) }
 
 // subscriptionErrorFromWire is errorFromWire for the answers of a subscription, whose

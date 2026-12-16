@@ -12,7 +12,7 @@ import (
 // offered - received + returned of the stream's permits; a finished request's grant goes back
 // at once when that is at or below min(permitBatch, initial/2) (with one permit: every
 // completion) or when permitBatch grants are pending, else when the timer fires. The mark is the
-// Register's initial_permits alone: a top-up does not move it (SG-4).
+// Register's initial_permits alone: a top-up does not move it.
 type permitLedger struct {
 	initial  uint32 // Register.initial_permits
 	offered  uint32 // Register.initial_permits plus the top-ups (several hubs)
@@ -43,7 +43,6 @@ func (l *permitLedger) finished() (flushNow uint32, armTimer bool) {
 	// The counters may wrap; their difference, the permits the hub spent and did not get
 	// back, is small, so it is read as a signed 32-bit number.
 	held := int64(l.offered) - int64(int32(l.received-l.returned))
-	// TODO(spec-gap): SG-4 (the mark of a stream that was topped up is its Register's).
 	lowWater := int64(min(permitBatch, l.initial/2))
 	switch {
 	case held <= lowWater || l.pending >= permitBatch:

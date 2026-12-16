@@ -209,9 +209,6 @@ func (s *Store) listIndexes(ctx context.Context, collection string) (map[string]
 
 // checkIndexes fails unless every collection and index of the layout exists with the same keys,
 // TTL, uniqueness and partial filter. It creates nothing.
-//
-// TODO(spec-gap): SG-42 (the layout does not say whether a changed retention is a schema failure;
-// this check treats a TTL that differs from the store's settings as one).
 func (s *Store) checkIndexes(ctx context.Context) error {
 	for _, layout := range layoutIndexes(s.settings) {
 		present, err := s.db.ListCollectionNames(ctx, bson.D{{Key: "name", Value: layout.name}})

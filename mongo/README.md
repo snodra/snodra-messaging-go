@@ -115,8 +115,7 @@ database's. MongoDB has no notification the store listens on: the outbox relay p
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/mongodb-message-store/>; every Go
 setting: <https://snodra.damoreira.com/docs/messaging/go/configuration/#mongodb-mongofromenv>; the message-store
 contract: <https://snodra.damoreira.com/docs/library-authors/message-store-add-ons/>; the library's pages:
-<https://snodra.damoreira.com/docs/messaging/go/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-go/blob/main/SPEC-GAPS.md) records what this library does.
+<https://snodra.damoreira.com/docs/messaging/go/>.
 
 ## Contributing
 

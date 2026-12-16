@@ -653,11 +653,6 @@ type executor interface {
 // scope returns where a store call runs: the context's transaction or connection when it carries
 // one of this store's, else a short transaction of its own (whose commit or rollback finish
 // runs).
-//
-// TODO(spec-gap): SG-39 (a Go context can carry only one store's private transaction key: a
-// transaction of another message store is invisible here, so the call runs in its own
-// transaction instead of being refused; the reference refuses one. The core has no shared
-// transaction marker to detect a foreign one).
 func (s *Store) scope(ctx context.Context) (executor, func(error) error, error) {
 	if started, ok := ctx.Value(storeTxKey{}).(*storeTx); ok {
 		if started.store != s {

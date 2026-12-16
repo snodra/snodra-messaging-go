@@ -439,9 +439,6 @@ func (tx *memoryTx) clear() {
 
 // reserve reserves for tx every record it wrote; a conflict when another live transaction holds
 // one.
-// TODO(spec-gap): SG-31 (an abandoned transaction keeps its reservations until the process ends;
-// the reference reserves the row until its transaction ends too, and conflicts the second writer,
-// snodra-messaging@64dde1e:snodra-messaging/src/main/kotlin/com/damoreira/snodra/messaging/store/memory/MemoryTables.kt:77).
 func (d *memoryData) reserve(tx *memoryTx) error {
 	for _, key := range tx.written() {
 		holder, held := d.reserved[key]
@@ -614,7 +611,6 @@ func (o memoryOutbox) Append(ctx context.Context, entry OutboxEntry) error {
 			overlay = &tx.outbox
 		}
 		if _, exists := data.outbox.get(overlay, entry.ID); exists {
-			// TODO(spec-gap): SG-29 (a duplicate outbox id is a conflict, never an overwrite).
 			return fmt.Errorf("%w: an outbox entry %q exists", ErrConflict, entry.ID)
 		}
 		row := memoryOutboxRow{entry: copied}

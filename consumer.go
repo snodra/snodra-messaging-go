@@ -11,16 +11,11 @@ import (
 // A record that fails every attempt is parked as a dead letter (mode collection, the default);
 // the modes that send it to the event store instead or only log it arrive with their stores.
 //
-// The attempts and the wait between them are the references' (Kotlin EventConsumer: five
-// invocations, one second apart); the pages name neither.
-//
-// TODO(spec-gap): SG-33 (the attempts and the wait between them).
+// A record is handled up to SNODRA_EVENTS_CONSUMER_MAX_ATTEMPTS times (5 by default), one second
+// apart.
 //
 // A failed subscription waits 1 s before the next one, doubling to 30 s on every failure that
-// follows; the wait starts over after a subscription delivered a record or lived 30 s. The
-// references use the same schedule.
-//
-// TODO(spec-gap): SG-35 (the re-subscribe backoff of a failed event subscription).
+// follows; the wait starts over after a subscription delivered a record or lived 30 s.
 
 // positionKey names one delivered record within its subscription.
 type positionKey struct {
@@ -530,8 +525,6 @@ func (a *App) parkFailed(ctx context.Context, s *processorSession, d Delivery, t
 // parkInvalid parks a record that can never be handled (INVALID: no type header, a value that is
 // not a JSON object) and acknowledges it. It blocks no key and can only be discarded. eventType
 // is the record's type label: its type, or "other" when it has none.
-//
-// TODO(spec-gap): SG-34 (the level-2 log-and-skip and the level-3 INVALID letter are settled).
 func (a *App) parkInvalid(ctx context.Context, s *processorSession, d Delivery, eventType, why string) error {
 	switch a.cfg.events.deadLetterMode {
 	case DeadLetterModeEventStore:
@@ -562,7 +555,6 @@ func (a *App) parkWork(s *processorSession, d Delivery, letter DeadLetter) sinkW
 		result, err := a.cfg.store.DeadLetters().Park(ctx, letter)
 		if err != nil {
 			if errors.Is(err, ErrUnsupported) {
-				// TODO(spec-gap): SG-49 (a store without the dead-letter port skips the record).
 				// A store without the dead-letter port: keep consuming, as level 2 did.
 				a.log.Error("the message store keeps no dead letters; skipping the record",
 					"processor", s.p.name, "letter", letter.ID)

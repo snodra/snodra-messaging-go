@@ -215,9 +215,6 @@ func (a *admin) Plan(ctx context.Context, target snodra.ResetTarget) ([]snodra.R
 
 // Apply moves each range's segment committed position to its From, all or nothing. It refuses
 // while an instance reads the subscription.
-//
-// TODO(spec-gap): SG-48 (RabbitMQ stores each partition's offset separately, so a failure
-// mid-way cannot undo the earlier ones).
 func (a *admin) Apply(ctx context.Context, ranges []snodra.ReplayRange) error {
 	members, err := a.Members(ctx)
 	if err != nil {
@@ -339,8 +336,6 @@ func (a *admin) leader(ctx context.Context, stream string) (string, error) {
 
 // bounds is a stream's first offset, its head and its last chunk's time; empty when both reads
 // are silent. One silent read beside one that answered is a failure, never an empty stream.
-//
-// TODO(spec-gap): SG-45 (no page says how an add-on reads a stream's first offset and head).
 func bounds(ctx context.Context, store *EventStore, address, stream string) (first, head uint64, lastTime int64, empty bool, err error) {
 	type read struct {
 		header streamwire.ChunkHeader

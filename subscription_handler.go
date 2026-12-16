@@ -425,7 +425,6 @@ func (a *App) admitSubscription(req *hubpb.Request, ref *streamRef, h *handler, 
 		sub.settle(query)
 	}
 	werr := unserved
-	// TODO(spec-gap): SG-18 (every forwarded token is checked, also for a handler without a guard).
 	caller, err := a.identity.resolve(a.handlerCtx, req.GetHeaders()[authorizationHeader])
 	switch {
 	case err != nil:
@@ -467,7 +466,6 @@ func (a *App) decodeQuery(h *handler, req *hubpb.Request) (query any, werr *hubp
 // answer: whatever the request's kind, INVALID_REQUEST "no
 // subscription handler for <type> on this instance" for a type without a query handler (a
 // command type, a type not served), and INVALID_REQUEST for a query handler of another mode.
-// TODO(spec-gap): SG-12 (the answers to a request in a mode its handler does not serve).
 func (a *App) lookupSubscription(req *hubpb.Request) (*handler, hubpb.ErrorCode, string) {
 	typ := req.GetType()
 	h := a.handlers[typ] // read-only once started

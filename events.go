@@ -396,8 +396,6 @@ func eventHeaders(ctx context.Context) map[string]string {
 	}
 	headers[HeaderUserID] = actingUserID(h)
 	if h.traceparent != "" {
-		// TODO(spec-gap): SG-36 (outside any trace an event carries six headers, with no
-		// traceparent: the reference writes one only when the work carries a valid one).
 		headers[HeaderTraceparent] = h.traceparent
 	}
 	return headers

@@ -155,7 +155,7 @@ func TestARotatedTokenFileReachesTheLiveStream(t *testing.T) {
 	s.Recv(t) // the stream is alive
 }
 
-func TestRefreshAt(t *testing.T) { // SG-5: margin max(20 %, 5 s), at most half the lifetime
+func TestRefreshAt(t *testing.T) { // margin max(20 %, 5 s), at most half the lifetime
 	is(t, refreshAt(100*time.Second), 80*time.Second)
 	is(t, refreshAt(60*time.Second), 48*time.Second)
 	is(t, refreshAt(10*time.Second), 5*time.Second)
@@ -284,7 +284,7 @@ func TestAPermissionDeniedCloseFetchesNothing(t *testing.T) {
 	is(t, e.fetches.Load(), int64(1))
 }
 
-func TestATokenEndpointFailureIsExposedAndRetried(t *testing.T) { // SG-7
+func TestATokenEndpointFailureIsExposedAndRetried(t *testing.T) {
 	e := newTokenEndpoint(t, 3600)
 	e.status.Store(http.StatusInternalServerError)
 	hub := fakehub.Start(t)
@@ -486,7 +486,7 @@ func (b *blockingSource) Token(context.Context) (AccessToken, error) {
 	return AccessToken{}, errors.New("released")
 }
 
-func TestATokenSourceThatNeverAnswersIsATokenFailure(t *testing.T) { // SG-7
+func TestATokenSourceThatNeverAnswersIsATokenFailure(t *testing.T) {
 	src := newBlockingSource(t, 0, 0)
 	tm := scaled()
 	tm.tokenFetchWait = 200 * ms

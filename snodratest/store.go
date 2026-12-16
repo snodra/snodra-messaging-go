@@ -854,13 +854,11 @@ func storeEntryWithPayload(tb storeTB, typeName string, createdAt time.Time, seq
 	tb.Helper()
 	key := "key-" + strconv.FormatInt(seq, 10)
 	return snodra.OutboxEntry{
-		ID:      fresh("entry"),
-		Type:    typeName,
-		Key:     &key,
-		Headers: map[string]string{snodra.HeaderCorrelationID: fresh("correlation"), snodra.HeaderUserID: ""},
-		Payload: payload,
-		// TODO(spec-gap): SG-40 (the SQL layout keeps milliseconds; the kit builds the times it
-		// compares at that precision, as the reference kit does).
+		ID:        fresh("entry"),
+		Type:      typeName,
+		Key:       &key,
+		Headers:   map[string]string{snodra.HeaderCorrelationID: fresh("correlation"), snodra.HeaderUserID: ""},
+		Payload:   payload,
 		CreatedAt: createdAt.Truncate(time.Millisecond),
 		Seq:       seq,
 	}

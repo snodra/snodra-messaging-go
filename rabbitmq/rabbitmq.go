@@ -38,9 +38,6 @@
 //
 // # The client spike
 //
-// TODO(spec-gap): SG-43 (the official Go client cannot set snodra-member; this add-on speaks
-// the low-level protocol itself).
-//
 // The official Go client (`rabbitmq-stream-go-client` v1.10.0) exposes no low-level client and
 // hard-codes the subscribe properties of its consumers (`name`, `single-active-consumer`,
 // `super-stream`, `filter.*`), so it cannot set `snodra-member`, and the wire rules require it.
@@ -334,9 +331,6 @@ func New(config Config) (*EventStore, error) {
 }
 
 // Open is New, then, with a management API, one ask whether its metrics collection is on:
-//
-// TODO(spec-gap): SG-47 (no page says whether disabled metrics is a startup failure or a
-// store without replay).
 // without metrics its consumer list answers nothing, so `replay` is not declared. A management
 // API that does not answer fails with snodra.ErrFailed: the setting is one URL, so a store that
 // declares `replay` cannot start while that node is down.
@@ -498,9 +492,6 @@ func (s *EventStore) Name() string { return Name }
 
 // Capabilities is what the store offers: `lag` and `native-dead-letter` always, `replay` only
 // with the management API. No event browser, so no `browse`.
-//
-// TODO(spec-gap): SG-46 (the published RabbitMQ page lists browse, but this library has no
-// event browser).
 func (s *EventStore) Capabilities() []snodra.Capability {
 	capabilities := []snodra.Capability{
 		snodra.CapabilityLag,

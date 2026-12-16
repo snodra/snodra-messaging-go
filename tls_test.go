@@ -208,7 +208,7 @@ func TestARenewedCertificateIsPresentedBeforeNotAfter(t *testing.T) {
 	}
 }
 
-func TestACertificateExpiredCloseIsAnOrdinaryReconnect(t *testing.T) { // SG-15's exception
+func TestACertificateExpiredCloseIsAnOrdinaryReconnect(t *testing.T) { // the exception of a certificate session
 	ca := newTestCA(t, "operator CA")
 	hub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), ca.pool()))
 	certFile, keyFile := pairFiles(t, t.TempDir(), ca.client(t, "orders-service", time.Time{}))
@@ -231,7 +231,7 @@ func TestACertificateExpiredCloseIsAnOrdinaryReconnect(t *testing.T) { // SG-15'
 
 // Only the hub's "certificate expired" close of a certificate session is an ordinary reconnect;
 // another UNAUTHENTICATED close of it is a refusal.
-func TestAnotherUnauthenticatedCloseOfACertificateSessionIsARefusal(t *testing.T) { // SG-15
+func TestAnotherUnauthenticatedCloseOfACertificateSessionIsARefusal(t *testing.T) {
 	ca := newTestCA(t, "operator CA")
 	hub := fakehub.Start(t, fakehub.WithTLS(ca.server(t, "hub.test"), ca.pool()))
 	certFile, keyFile := pairFiles(t, t.TempDir(), ca.client(t, "orders-service", time.Time{}))

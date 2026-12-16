@@ -257,7 +257,7 @@ func TestAnUnknownKidRefreshesTheJWKSAtMostOncePerMinute(t *testing.T) {
 	is(t, fetches.Load(), int32(2)) // a known kid is served from the cache
 }
 
-func TestWithoutJWKSTheCallerIsAnonymous(t *testing.T) { // SG-6
+func TestWithoutJWKSTheCallerIsAnonymous(t *testing.T) {
 	rec := &logRecorder{}
 	s, callers := guarded(t, []Option{Logger(slog.New(rec))})
 	for range 2 {
@@ -311,7 +311,7 @@ func TestAGuardNeedsAJWKS(t *testing.T) {
 	}
 }
 
-func TestABadTokenIsRefusedEvenWithoutAGuard(t *testing.T) { // SG-18
+func TestABadTokenIsRefusedEvenWithoutAGuard(t *testing.T) {
 	s, callers := guarded(t, nil)
 	code, msg := placeOrder(t, s, "Bearer abc", `{}`)
 	is(t, code, hubpb.ErrorCode_UNAUTHENTICATED)

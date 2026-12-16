@@ -140,8 +140,7 @@ that keeps failing is retried, then logged and skipped: never a dead letter, nev
 The add-on's settings and guarantees: <https://snodra.damoreira.com/docs/add-ons/kafka-event-store/>; every Go
 setting: <https://snodra.damoreira.com/docs/messaging/go/configuration/#kafka-kafkafromenv>; partner topics:
 <https://snodra.damoreira.com/docs/messaging/go/api/#partner-topics>; the library's pages:
-<https://snodra.damoreira.com/docs/messaging/go/>. Where the public specification leaves a choice,
-[SPEC-GAPS.md](https://github.com/snodra/snodra-messaging-go/blob/main/SPEC-GAPS.md) records what this library does.
+<https://snodra.damoreira.com/docs/messaging/go/>.
 
 ## Contributing
 

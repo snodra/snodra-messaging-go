@@ -271,7 +271,6 @@ func (a *App) admit(run *runningRequest, req *hubpb.Request, streaming bool) (*h
 	fail := func(code hubpb.ErrorCode, msg string) *hubpb.Error {
 		return &hubpb.Error{RequestId: id, Code: code, Message: lineBreaks.Replace(msg)}
 	}
-	// TODO(spec-gap): SG-18 (every forwarded token is checked, also for a handler without a guard).
 	authorization := req.GetHeaders()[authorizationHeader]
 	caller, err := a.identity.resolve(run.ctx, authorization)
 	if err != nil {
@@ -322,7 +321,6 @@ func (a *App) admit(run *runningRequest, req *hubpb.Request, streaming bool) (*h
 // subscription's initial request <id>#0 excepted). A streaming request is served by a streaming
 // query handler whatever its kind: NO_HANDLER for a type without a query handler (a command
 // type, a type not served), INVALID_REQUEST for a query handler of another mode.
-// TODO(spec-gap): SG-12 (the answers to a request in a mode its handler does not serve).
 func (a *App) lookup(req *hubpb.Request, streaming bool) (*handler, hubpb.ErrorCode, string) {
 	typ := req.GetType()
 	h := a.handlers[typ] // read-only once started
@@ -351,7 +349,6 @@ func (a *App) lookup(req *hubpb.Request, streaming bool) (*handler, hubpb.ErrorC
 	case h.kind == kindSubscription:
 		// A subscription's initial result is the unary request <id>#0, answered by the
 		// subscription's initial handler; any other unary request used the wrong call.
-		// TODO(spec-gap): SG-13 (recognised by the #0 suffix; the hub gathers no declared subscription type).
 		if strings.HasSuffix(req.GetId(), "#0") {
 			return h, 0, ""
 		}

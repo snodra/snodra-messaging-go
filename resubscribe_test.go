@@ -132,7 +132,7 @@ func runResubscribeScript(t *testing.T, script []scriptStep) []time.Duration {
 	return append([]time.Duration(nil), waits[:len(script)]...)
 }
 
-// SG-35: a subscription that fails without delivering waits 1 s, then 2, 4, 8, 16, 30, 30; a
+// A subscription that fails without delivering waits 1 s, then 2, 4, 8, 16, 30, 30; a
 // delivery or a subscription that lived 30 s starts the wait over, and the next failure waits 1 s
 // then doubles again.
 func TestTheResubscribeWaitsDoubleAndReset(t *testing.T) {

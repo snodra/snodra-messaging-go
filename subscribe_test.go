@@ -235,7 +235,7 @@ func TestSubscribeEndsWithItsContext(t *testing.T) {
 	is(t, waiting(app), 0)
 }
 
-func TestTheSubscriptionsLocalGuardCoversItsInitialResult(t *testing.T) { // SG-3
+func TestTheSubscriptionsLocalGuardCoversItsInitialResult(t *testing.T) {
 	app, _, s := sending(t, &hubpb.RegisterAck{HubId: "hub-1", HeartbeatIntervalMs: 3000, HeartbeatTimeoutMs: 10000,
 		DefaultTimeoutMs: 200, MaxTimeoutMs: 200})
 	sub := subscribing(app, context.Background())
@@ -272,7 +272,7 @@ func TestSubscribeIsRetriedUntilTheInitialResult(t *testing.T) {
 	s.Send(t, fakehub.HubError(first.GetId(), hubpb.ErrorCode_NO_HANDLER, "no live instance"))
 	second := s.RecvRequest(t)
 	is(t, second.GetId() != first.GetId(), true)
-	// What is left of the budget, as for a unary request (unlike a stream, SG-21).
+	// What is left of the budget, as for a unary request (unlike a stream).
 	if ms := second.GetTimeoutMs(); ms == 0 || ms >= 2000 {
 		t.Fatalf("the retry sent timeout_ms %d, want what is left of 2000", ms)
 	}
