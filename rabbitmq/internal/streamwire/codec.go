@@ -48,6 +48,8 @@ func (e *encoder) u64(v uint64) *encoder {
 	return e
 }
 
+func (e *encoder) i64(v int64) *encoder { return e.u64(uint64(v)) }
+
 func (e *encoder) raw(b []byte) *encoder {
 	e.buf = append(e.buf, b...)
 	return e

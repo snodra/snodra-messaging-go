@@ -388,3 +388,46 @@ func TestTheOpenResponseNamesTheAdvertisedNode(t *testing.T) {
 		}
 	}
 }
+
+// StreamStats asks a stream's statistics: its first chunk id and its committed chunk id, -1 (or
+// absent) when the stream holds no chunk.
+func TestStreamStatsReadsTheStatistics(t *testing.T) {
+	c, server := pipeConn(t, time.Second)
+	go func() {
+		reader := bufio.NewReader(server)
+		for _, answer := range []func(uint32) []byte{
+			func(id uint32) []byte {
+				stats := (&encoder{}).u32(3).str("first_chunk_id").u64(40).str("committed_chunk_id").u64(57).
+					str("offset_lag").u64(0).buf
+				return responseFrame(cmdStreamStats, id, CodeOK, stats)
+			},
+			func(id uint32) []byte {
+				stats := (&encoder{}).u32(2).str("first_chunk_id").i64(-1).str("committed_chunk_id").i64(-1).buf
+				return responseFrame(cmdStreamStats, id, CodeOK, stats)
+			},
+			func(id uint32) []byte { return responseFrame(cmdStreamStats, id, CodeStreamDoesNotExist, nil) },
+		} {
+			frame, err := readFrame(reader)
+			if err != nil || frame.Key != cmdStreamStats {
+				return
+			}
+			d := &decoder{buf: frame.Content}
+			id := d.u32()
+			if d.str() != "orders" {
+				return
+			}
+			_, _ = server.Write(answer(id))
+		}
+	}()
+	stats, err := c.StreamStats(context.Background(), "orders")
+	if err != nil || !stats.HasChunk() || stats.FirstChunkID != 40 || stats.CommittedChunkID != 57 {
+		t.Fatalf("stats: %+v %v", stats, err)
+	}
+	stats, err = c.StreamStats(context.Background(), "orders")
+	if err != nil || stats.HasChunk() {
+		t.Fatalf("an empty stream: %+v %v", stats, err)
+	}
+	if _, err := c.StreamStats(context.Background(), "orders"); err == nil {
+		t.Fatal("a stream that does not exist answered statistics")
+	}
+}

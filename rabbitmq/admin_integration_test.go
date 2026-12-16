@@ -221,3 +221,26 @@ func mustOffset(t *testing.T, position string) uint64 {
 	}
 	return offset
 }
+
+// SG-45 on a broker: an empty stream's statistics name no first chunk, so its plan is the
+// stream's start without a read; a stream with events is read and planned to its first offset.
+func TestTheStatisticsOfAnEmptyStreamPlanItWithoutARead(t *testing.T) {
+	broker := rabbitBroker(t)
+	source := broker.superStream(t, 1)
+	store := broker.store(t)
+	admin, err := store.Admin(snodra.SubscriptionSpec{Name: "orders-service.empty", Source: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	ranges, err := admin.Plan(t.Context(), snodra.ResetEarliest{})
+	if err != nil {
+		t.Fatalf("plan of an empty stream: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= quiet {
+		t.Fatalf("an empty stream was read (the plan took %v, a quiet read is %v)", elapsed, quiet)
+	}
+	if len(ranges) != 1 || ranges[0].From != "0" {
+		t.Fatalf("ranges: %+v", ranges)
+	}
+}

@@ -305,6 +305,47 @@ func (c *Conn) QueryOffset(ctx context.Context, reference, stream string) (offse
 	}
 }
 
+// StreamStats is a stream's statistics: its first chunk id and its committed chunk id, -1 when
+// the stream holds no chunk.
+type StreamStats struct {
+	FirstChunkID     int64
+	CommittedChunkID int64
+}
+
+// HasChunk reports whether the stream holds a chunk.
+func (s StreamStats) HasChunk() bool { return s.FirstChunkID >= 0 }
+
+// StreamStats asks the statistics of stream (the stream protocol's StreamStats command); a
+// statistic the broker does not name reads as -1.
+func (c *Conn) StreamStats(ctx context.Context, stream string) (StreamStats, error) {
+	frame, err := c.Request(ctx, cmdStreamStats, (&encoder{}).str(stream).buf)
+	if err != nil {
+		return StreamStats{}, err
+	}
+	if frame.Code != CodeOK {
+		return StreamStats{}, &ResponseError{Command: "stream stats", Code: frame.Code}
+	}
+	stats := StreamStats{FirstChunkID: -1, CommittedChunkID: -1}
+	d := &decoder{buf: frame.Content}
+	count := d.u32()
+	for i := uint32(0); i < count && d.err == nil; i++ {
+		name, value := d.str(), d.i64()
+		switch name {
+		case "first_chunk_id":
+			stats.FirstChunkID = value
+		case "committed_chunk_id":
+			stats.CommittedChunkID = value
+		}
+	}
+	if err := d.finish(); err != nil {
+		return StreamStats{}, fmt.Errorf("rabbitmq stream: a stream stats answer: %w", err)
+	}
+	if stats.FirstChunkID < 0 {
+		stats.FirstChunkID = -1
+	}
+	return stats, nil
+}
+
 // Unsubscribe ends subscriptionID.
 func (c *Conn) Unsubscribe(ctx context.Context, subscriptionID uint8) error {
 	content := (&encoder{}).u8(subscriptionID).buf

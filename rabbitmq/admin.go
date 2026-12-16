@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	snodra "github.com/snodra/snodra-messaging-go"
@@ -334,33 +335,108 @@ func (a *admin) leader(ctx context.Context, stream string) (string, error) {
 	return leaderOf(ctx, seed, stream)
 }
 
-// bounds is a stream's first offset, its head and its last chunk's time; empty when both reads
-// are silent. One silent read beside one that answered is a failure, never an empty stream.
+// bounds is a stream's first offset, its head and its last chunk's time, read on address: first
+// the stream's statistics (StreamStats), and no first chunk is empty, with no read; else one read
+// of the first chunk and one of the last, each quiet for at most quiet: both quiet is empty, one
+// quiet and not the other a failure. A stream found empty is not read again while its statistics
+// are unchanged.
 func bounds(ctx context.Context, store *EventStore, address, stream string) (first, head uint64, lastTime int64, empty bool, err error) {
+	source := boundsSource{
+		stats: func(ctx context.Context) (streamwire.StreamStats, error) {
+			connection, err := store.dialNode(ctx, address, storeConnection)
+			if err != nil {
+				return streamwire.StreamStats{}, err
+			}
+			defer func() { _ = connection.Close() }()
+			stats, err := connection.StreamStats(ctx, stream)
+			if err != nil {
+				return streamwire.StreamStats{}, classify("stream stats", err)
+			}
+			return stats, nil
+		},
+		read: func(ctx context.Context, last bool) (streamwire.ChunkHeader, bool, error) {
+			spec := streamwire.First()
+			if last {
+				spec = streamwire.Last()
+			}
+			return readChunk(ctx, store, address, stream, spec)
+		},
+	}
+	return boundsWith(ctx, eventless, address+"/"+stream, source)
+}
+
+// boundsSource is how bounds reads one stream: its statistics, and one chunk (the first, or the
+// last with last set), or silence.
+type boundsSource struct {
+	stats func(ctx context.Context) (streamwire.StreamStats, error)
+	read  func(ctx context.Context, last bool) (streamwire.ChunkHeader, bool, error)
+}
+
+// eventless is the streams found empty of events, for the whole process.
+var eventless = newEventlessStreams()
+
+// eventlessStreams remembers, by node and stream, the statistics a stream was found empty of
+// events with: chunks of offset-tracking entries only.
+type eventlessStreams struct {
+	mu    sync.Mutex
+	known map[string]streamwire.StreamStats
+}
+
+func newEventlessStreams() *eventlessStreams {
+	return &eventlessStreams{known: map[string]streamwire.StreamStats{}}
+}
+
+func (e *eventlessStreams) has(key string, stats streamwire.StreamStats) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	known, ok := e.known[key]
+	return ok && known == stats
+}
+
+func (e *eventlessStreams) remember(key string, stats streamwire.StreamStats) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.known) > 10_000 {
+		clear(e.known)
+	}
+	e.known[key] = stats
+}
+
+func (e *eventlessStreams) forget(key string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.known, key)
+}
+
+// boundsWith is bounds over source, with cache the streams found event-less.
+func boundsWith(ctx context.Context, cache *eventlessStreams, key string, source boundsSource) (first, head uint64, lastTime int64, empty bool, err error) {
+	stats, err := source.stats(ctx)
+	if err != nil {
+		return 0, 0, 0, false, err
+	}
+	if !stats.HasChunk() {
+		return 0, 0, 0, true, nil
+	}
+	if stats.CommittedChunkID >= 0 && cache.has(key, stats) {
+		return 0, 0, 0, true, nil
+	}
 	type read struct {
 		header streamwire.ChunkHeader
 		ok     bool
 		err    error
 	}
 	reads := make(chan read, 2)
-	go func() {
-		header, ok, err := readChunk(ctx, store, address, stream, streamwire.First())
-		reads <- read{header: header, ok: ok, err: err}
-	}()
-	go func() {
-		header, ok, err := readChunk(ctx, store, address, stream, streamwire.Last())
-		reads <- read{header: header, ok: ok, err: err}
-	}()
+	for _, last := range []bool{false, true} {
+		go func() {
+			header, ok, err := source.read(ctx, last)
+			reads <- read{header: header, ok: ok, err: err}
+		}()
+	}
 	answers := [2]read{}
-	for i := 0; i < 2; i++ {
-		answer := <-reads
-		if answer.err != nil {
-			return 0, 0, 0, false, answer.err
-		}
-		if i == 0 {
-			answers[0] = answer
-		} else {
-			answers[1] = answer
+	for i := range answers {
+		answers[i] = <-reads
+		if answers[i].err != nil {
+			return 0, 0, 0, false, answers[i].err
 		}
 	}
 	// The reads come in any order; tell the first from the last by the offsets they found.
@@ -370,11 +446,15 @@ func bounds(ctx context.Context, store *EventStore, address, stream string) (fir
 	}
 	switch {
 	case !firstRead.ok && !lastRead.ok:
+		if stats.CommittedChunkID >= 0 {
+			cache.remember(key, stats)
+		}
 		return 0, 0, 0, true, nil
 	case !firstRead.ok || !lastRead.ok:
 		return 0, 0, 0, false, fmt.Errorf("%w: the bounds of %s were not read: one read answered, the other did not within %s",
-			snodra.ErrFailed, stream, snodra.DurationText(quiet))
+			snodra.ErrFailed, key, snodra.DurationText(quiet))
 	}
+	cache.forget(key)
 	first = firstRead.header.FirstOffset
 	head = lastRead.header.FirstOffset + uint64(lastRead.header.Records)
 	if head < first {
