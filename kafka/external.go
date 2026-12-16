@@ -85,7 +85,7 @@ type ExternalSource struct {
 }
 
 // NewExternalSource reads cfg.Topic as the source name of the service service. service must be the
-// service's own name, the one snodra.Service or SNODRA_SERVICE_NAME gives the app: the default
+// service's own name, the one snodra.ServiceName or SNODRA_SERVICE_NAME gives the app: the default
 // consumer group "<service>.external.<name>" is built from it. Pass the same name to
 // snodra.ExternalSource, which refuses another one.
 //

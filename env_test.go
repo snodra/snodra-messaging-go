@@ -222,7 +222,7 @@ func TestFromEnvIdentitySettings(t *testing.T) {
 	t.Setenv("SNODRA_SECURITY_FORWARD_JWT", "maybe")
 	_, err = New(FromEnv())
 	if err == nil || !strings.Contains(err.Error(), "SNODRA_SECURITY_FORWARD_JWT") {
-		t.Fatalf("got %v, want an error naming SNODRA_FORWARD_JWT", err)
+		t.Fatalf("got %v, want an error naming SNODRA_SECURITY_FORWARD_JWT", err)
 	}
 	t.Setenv("SNODRA_SECURITY_FORWARD_JWT", "")
 	t.Setenv("SNODRA_ISSUER", "")

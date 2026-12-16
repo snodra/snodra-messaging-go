@@ -502,7 +502,7 @@ func ExternalCallsLease(d time.Duration) Option {
 }
 
 // ConsumerEnabled says whether the instances read their event processors' subscriptions
-// (SNODRA_CONSUMER_ENABLED). On by default; a tool that only publishes turns it off.
+// (SNODRA_EVENTS_CONSUMER_ENABLED). On by default; a tool that only publishes turns it off.
 func ConsumerEnabled(on bool) Option {
 	return func(c *config) error {
 		c.events.consumerEnabled = on

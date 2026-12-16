@@ -27,7 +27,7 @@ const inMemoryPoll = 20 * time.Millisecond
 // until what they wait for is there, at most the time given, and fail the test with what they
 // saw.
 //
-// The app runs without a hub ([snodra.HubDisabled]): a command or point query of a type the
+// The app runs without a hub ([snodra.HubEnabled](false)): a command or point query of a type the
 // service handles itself is answered in-process, any other fails at once as NO_HANDLER
 // ([snodra.Error], never retried), a [snodra.ScatterGather], [snodra.Stream] or [snodra.Subscribe] fails
 // at once as never sent ([snodra.ErrNeverSent]: no hub can take it), and [snodra.App.Ready],

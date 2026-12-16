@@ -39,7 +39,7 @@ func NewHub(t testing.TB) *Hub {
 	return &Hub{r: fakehub.StartRouter(t)}
 }
 
-// Address is the hub's "host:port", for snodra.Hubs.
+// Address is the hub's "host:port", for snodra.HubAddress.
 func (h *Hub) Address() string { return h.r.Addr() }
 
 // Registered is the instance id of every instance registered now, sorted.
