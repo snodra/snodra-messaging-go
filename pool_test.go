@@ -880,7 +880,7 @@ func TestInstanceStatusAfterADNSRemoval(t *testing.T) {
 	within(t, time.Since(removed), 0, time.Second)
 }
 
-// SG-25: after a hub declined an unkeyed request, the next hub is list[counter % size] over the
+// After a hub declined an unkeyed request, the next hub is list[counter % size] over the
 // untried live hubs, the counter being the one round-robin counter, advanced at every pick.
 func TestTheNextUnkeyedHubIsPickedFromTheUntriedOnes(t *testing.T) {
 	a, b, c := &hubConn{address: "a"}, &hubConn{address: "b"}, &hubConn{address: "c"}
@@ -897,7 +897,7 @@ func TestTheNextUnkeyedHubIsPickedFromTheUntriedOnes(t *testing.T) {
 	is(t, got[1], a)
 }
 
-// SG-23: a hub being rolled over to a renewed client certificate leaves N when its roll begins:
+// A hub being rolled over to a renewed client certificate leaves N when its roll begins:
 // the other live hubs are topped up at once, before its old stream drained.
 func TestARollingHubLeavesThePermitSplitWhenItsRollBegins(t *testing.T) {
 	a, b := fakehub.Start(t), fakehub.Start(t)

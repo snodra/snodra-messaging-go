@@ -64,7 +64,7 @@ func TestSegmentsArePartitionSuffixes(t *testing.T) {
 	}
 }
 
-// SG-38, B15: a position is a canonical decimal offset from 0 to 2^63-1; Compare, ack, redeliver
+// a position is a canonical decimal offset from 0 to 2^63-1; Compare, ack, redeliver
 // and a reset target refuse anything else as invalid.
 func TestPositionsAreCanonicalOffsets(t *testing.T) {
 	store := &EventStore{}

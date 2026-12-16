@@ -23,7 +23,7 @@ func TestADecimalPositionHasExactlyOneText(t *testing.T) {
 	}
 }
 
-// SG-38: a position that is not an offset is invalid in a compare, never ordered by a fallback.
+// a position that is not an offset is invalid in a compare, never ordered by a fallback.
 func TestComparingAPositionThatIsNotAnOffsetIsInvalid(t *testing.T) {
 	store := NewMemoryEventStore()
 	for _, c := range []struct {

@@ -64,7 +64,7 @@ func TestSegmentsArePartitionNumbers(t *testing.T) {
 	}
 }
 
-// SG-38, B15: Compare orders canonical offsets by value and refuses anything else as invalid.
+// Compare orders canonical offsets by value and refuses anything else as invalid.
 func TestCompareRefusesAPositionThatIsNotAnOffset(t *testing.T) {
 	store := &EventStore{}
 	cases := []struct {
