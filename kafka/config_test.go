@@ -322,3 +322,15 @@ func TestAnExternalSourceRefusesTheOldBootstrapName(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// A kgo.SASL with no mechanism sets nothing: it does not clash with the subset's SASL.
+func TestANilSASLOptionIsNoSASL(t *testing.T) {
+	for _, option := range []kgo.Opt{kgo.SASL(), kgo.SASL(nil)} {
+		store, err := New(Config{BootstrapServers: "k1:9092", SASLMechanism: "PLAIN", SASLUsername: "u",
+			SASLPassword: "p", Options: []kgo.Opt{option}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = store.Close()
+	}
+}

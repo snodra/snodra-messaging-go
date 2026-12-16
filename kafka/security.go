@@ -187,6 +187,13 @@ func passThrough(options []kgo.Opt) (tlsOption string, saslSet bool, err error) 
 	} else {
 		probe.Close()
 	}
+	// kgo.SASL() or kgo.SASL(nil) adds no mechanism: it sets nothing. The subset's own kgo.SASL
+	// comes before the pass-through, so franz-go uses its mechanism first either way.
 	sasls, _ := client.OptValue(kgo.SASL).([]sasl.Mechanism)
-	return tlsOption, len(sasls) > 0, nil
+	for _, m := range sasls {
+		if m != nil {
+			return tlsOption, true, nil
+		}
+	}
+	return tlsOption, false, nil
 }

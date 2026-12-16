@@ -133,7 +133,9 @@ type Config struct {
 	// id, timeouts, ...). The store sets the group, the consume topic, the reset offset, the group
 	// protocol, the partitioner and the commit behavior itself. The producer compresses nothing
 	// by default, readable without an optional codec; a kgo.ProducerBatchCompression option here
-	// replaces that codec.
+	// replaces that codec. To check them against the security fields, New also builds two
+	// clients from these options alone that connect to nothing and are closed at once: a
+	// kgo.WithHooks HookNewClient (OnNewClient) runs for those clients too.
 	Options []kgo.Opt
 	// MaxPollRecords is the most records one poll hands a subscription
 	// (SNODRA_KAFKA_MAX_POLL_RECORDS, default 100, at least 1).
