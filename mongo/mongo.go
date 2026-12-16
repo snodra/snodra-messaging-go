@@ -44,9 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +54,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	snodra "github.com/snodra/snodra-messaging-go"
+	"github.com/snodra/snodra-messaging-go/env"
 )
 
 // Name is the store's name (snodra.MessageStore.Name), as every Snodra MongoDB add-on reports it.
@@ -66,19 +65,19 @@ const Name = "mongo"
 const (
 	// DefaultOutboxRetention keeps sent outbox entries this long (their sentAt TTL).
 	DefaultOutboxRetention = 7 * 24 * time.Hour
-	// DefaultProcessedRetention keeps processed-event markers this long (their processedAt TTL).
-	DefaultProcessedRetention = 30 * 24 * time.Hour
-	// DefaultExternalCallRetention keeps external-call records this long after their last update.
-	DefaultExternalCallRetention = 30 * 24 * time.Hour
-	// DefaultSagaEndedRetention keeps ended sagas this long.
-	DefaultSagaEndedRetention = 30 * 24 * time.Hour
-	// DefaultSagaDispatchRetention keeps dispatched saga entries this long.
-	DefaultSagaDispatchRetention = 7 * 24 * time.Hour
-	// DefaultDeadlineRetention keeps fired or cancelled deadlines this long.
-	DefaultDeadlineRetention = 7 * 24 * time.Hour
-	// DefaultFailedRetention keeps what failed for good this long: entries given up on and
+	// DefaultIdempotencyRetention keeps processed-event markers this long (their processedAt TTL).
+	DefaultIdempotencyRetention = 30 * 24 * time.Hour
+	// DefaultExternalCallsRetention keeps external-call records this long after their last update.
+	DefaultExternalCallsRetention = 30 * 24 * time.Hour
+	// DefaultSagasEndedRetention keeps ended sagas this long.
+	DefaultSagasEndedRetention = 30 * 24 * time.Hour
+	// DefaultSagasDispatchRetention keeps dispatched saga entries this long.
+	DefaultSagasDispatchRetention = 7 * 24 * time.Hour
+	// DefaultDeadlinesRetention keeps fired or cancelled deadlines this long.
+	DefaultDeadlinesRetention = 7 * 24 * time.Hour
+	// DefaultSagasFailedRetention keeps what failed for good this long: entries given up on and
 	// parked saga failures.
-	DefaultFailedRetention = 30 * 24 * time.Hour
+	DefaultSagasFailedRetention = 30 * 24 * time.Hour
 )
 
 // Config is how the store reaches its database and how long it keeps what the retentions let go.
@@ -93,34 +92,36 @@ type Config struct {
 	Database string
 	// OutboxRetention keeps sent outbox entries this long (default 7 days).
 	OutboxRetention time.Duration
-	// ProcessedRetention keeps processed-event markers this long (default 30 days).
-	ProcessedRetention time.Duration
-	// ExternalCallRetention keeps external-call records this long after their last update
+	// IdempotencyRetention keeps processed-event markers this long (default 30 days).
+	IdempotencyRetention time.Duration
+	// ExternalCallsRetention keeps external-call records this long after their last update
 	// (default 30 days).
-	ExternalCallRetention time.Duration
-	// SagaEndedRetention keeps ended sagas this long (default 30 days).
-	SagaEndedRetention time.Duration
-	// SagaDispatchRetention keeps dispatched saga entries this long (default 7 days).
-	SagaDispatchRetention time.Duration
-	// DeadlineRetention keeps fired or cancelled deadlines this long (default 7 days).
-	DeadlineRetention time.Duration
-	// FailedRetention keeps what failed for good this long (default 30 days): saga entries given
+	ExternalCallsRetention time.Duration
+	// SagasEndedRetention keeps ended sagas this long (default 30 days).
+	SagasEndedRetention time.Duration
+	// SagasDispatchRetention keeps dispatched saga entries this long (default 7 days).
+	SagasDispatchRetention time.Duration
+	// DeadlinesRetention keeps fired or cancelled deadlines this long (default 7 days).
+	DeadlinesRetention time.Duration
+	// SagasFailedRetention keeps what failed for good this long (default 30 days): saga entries given
 	// up on and parked saga failures.
-	FailedRetention time.Duration
+	SagasFailedRetention time.Duration
 
 	// envErr is what FromEnv could not read; New and NewWithClient fail with it.
 	envErr error
 }
 
-// FromEnv returns a Config from the environment: SNODRA_STORE_MONGO_URI and
-// SNODRA_STORE_MONGO_DATABASE, both required, and the retentions in milliseconds, each positive:
+// FromEnv returns a Config from the shared variables
+// (https://snodra.damoreira.com/docs/library-authors/configuration/#sql-and-mongodb-add-ons):
+// SNODRA_STORE_MONGO_URI and SNODRA_STORE_MONGO_DATABASE, both required, and the retentions, each
+// positive and each also in its unit form (SNODRA_OUTBOX_RETENTION=7d), never both:
 // SNODRA_OUTBOX_RETENTION_MS (OutboxRetention), SNODRA_IDEMPOTENCY_RETENTION_MS
-// (ProcessedRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS (ExternalCallRetention),
-// SNODRA_SAGAS_ENDED_RETENTION_MS (SagaEndedRetention), SNODRA_SAGAS_DISPATCH_RETENTION_MS
-// (SagaDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS (FailedRetention) and
-// SNODRA_DEADLINES_RETENTION_MS (DeadlineRetention). A variable that is not set keeps the
-// field's default; a value that does not parse makes New fail with snodra.ErrInvalid, naming the
-// variable.
+// (IdempotencyRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS (ExternalCallsRetention),
+// SNODRA_SAGAS_ENDED_RETENTION_MS (SagasEndedRetention), SNODRA_SAGAS_DISPATCH_RETENTION_MS
+// (SagasDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS (SagasFailedRetention) and
+// SNODRA_DEADLINES_RETENTION_MS (DeadlinesRetention). A variable that is not set keeps the
+// field's default, and so does a blank one; a value that does not parse, or a duration in both
+// forms, makes New fail with snodra.ErrInvalid, naming the variables.
 func FromEnv() Config {
 	config := Config{
 		URI:      strings.TrimSpace(os.Getenv("SNODRA_STORE_MONGO_URI")),
@@ -171,12 +172,12 @@ type retention struct {
 func retentionFields(config *Config) []retention {
 	all := []retention{
 		{"OutboxRetention", "SNODRA_OUTBOX_RETENTION_MS", 0, &config.OutboxRetention},
-		{"ProcessedRetention", "SNODRA_IDEMPOTENCY_RETENTION_MS", 0, &config.ProcessedRetention},
-		{"ExternalCallRetention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS", 0, &config.ExternalCallRetention},
-		{"SagaEndedRetention", "SNODRA_SAGAS_ENDED_RETENTION_MS", 0, &config.SagaEndedRetention},
-		{"SagaDispatchRetention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS", 0, &config.SagaDispatchRetention},
-		{"DeadlineRetention", "SNODRA_DEADLINES_RETENTION_MS", 0, &config.DeadlineRetention},
-		{"FailedRetention", "SNODRA_SAGAS_FAILED_RETENTION_MS", 0, &config.FailedRetention},
+		{"IdempotencyRetention", "SNODRA_IDEMPOTENCY_RETENTION_MS", 0, &config.IdempotencyRetention},
+		{"ExternalCallsRetention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS", 0, &config.ExternalCallsRetention},
+		{"SagasEndedRetention", "SNODRA_SAGAS_ENDED_RETENTION_MS", 0, &config.SagasEndedRetention},
+		{"SagasDispatchRetention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS", 0, &config.SagasDispatchRetention},
+		{"DeadlinesRetention", "SNODRA_DEADLINES_RETENTION_MS", 0, &config.DeadlinesRetention},
+		{"SagasFailedRetention", "SNODRA_SAGAS_FAILED_RETENTION_MS", 0, &config.SagasFailedRetention},
 	}
 	for i := range all {
 		all[i].value = *all[i].target
@@ -189,19 +190,21 @@ func retentionVariables(config Config) []retention {
 	return retentionFields(&config)
 }
 
-// readRetentions reads the retention variables that are set into config: each a positive number
-// of milliseconds. A value that does not parse is an error naming its variable.
+// readRetentions reads the retention variables that are set into config: each a positive
+// duration, in either form. A value that does not parse is an error naming its variable.
 func readRetentions(config *Config) error {
+	get := env.Lookup(os.Getenv)
 	for _, r := range retentionFields(config) {
-		value := strings.TrimSpace(os.Getenv(r.name))
-		if value == "" {
-			continue
+		d, ok, err := env.Duration(get, r.name)
+		if err != nil {
+			return fmt.Errorf("%w: %w", snodra.ErrInvalid, err)
 		}
-		milliseconds, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
-			return invalidf("needs %s to be a positive number of milliseconds, got %q", r.name, value)
+		if ok && d <= 0 {
+			return invalidf("needs %s to be positive, got %v", r.name, d)
 		}
-		*r.target = time.Duration(milliseconds) * time.Millisecond
+		if ok {
+			*r.target = d
+		}
 	}
 	return nil
 }
@@ -297,23 +300,23 @@ func settingsOf(config Config, database string) (Config, error) {
 	if settings.OutboxRetention == 0 {
 		settings.OutboxRetention = DefaultOutboxRetention
 	}
-	if settings.ProcessedRetention == 0 {
-		settings.ProcessedRetention = DefaultProcessedRetention
+	if settings.IdempotencyRetention == 0 {
+		settings.IdempotencyRetention = DefaultIdempotencyRetention
 	}
-	if settings.ExternalCallRetention == 0 {
-		settings.ExternalCallRetention = DefaultExternalCallRetention
+	if settings.ExternalCallsRetention == 0 {
+		settings.ExternalCallsRetention = DefaultExternalCallsRetention
 	}
-	if settings.SagaEndedRetention == 0 {
-		settings.SagaEndedRetention = DefaultSagaEndedRetention
+	if settings.SagasEndedRetention == 0 {
+		settings.SagasEndedRetention = DefaultSagasEndedRetention
 	}
-	if settings.SagaDispatchRetention == 0 {
-		settings.SagaDispatchRetention = DefaultSagaDispatchRetention
+	if settings.SagasDispatchRetention == 0 {
+		settings.SagasDispatchRetention = DefaultSagasDispatchRetention
 	}
-	if settings.DeadlineRetention == 0 {
-		settings.DeadlineRetention = DefaultDeadlineRetention
+	if settings.DeadlinesRetention == 0 {
+		settings.DeadlinesRetention = DefaultDeadlinesRetention
 	}
-	if settings.FailedRetention == 0 {
-		settings.FailedRetention = DefaultFailedRetention
+	if settings.SagasFailedRetention == 0 {
+		settings.SagasFailedRetention = DefaultSagasFailedRetention
 	}
 	for _, retention := range retentionVariables(settings) {
 		if retention.value < 0 {

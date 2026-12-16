@@ -791,12 +791,12 @@ func TestTheRetentionVariablesAreRead(t *testing.T) {
 	_ = store.Close(context.Background())
 	for name, want := range map[string]time.Duration{
 		"SNODRA_OUTBOX_RETENTION_MS":         DefaultOutboxRetention,
-		"SNODRA_IDEMPOTENCY_RETENTION_MS":    DefaultProcessedRetention,
-		"SNODRA_EXTERNAL_CALLS_RETENTION_MS": DefaultExternalCallRetention,
-		"SNODRA_SAGAS_ENDED_RETENTION_MS":    DefaultSagaEndedRetention,
-		"SNODRA_SAGAS_DISPATCH_RETENTION_MS": DefaultSagaDispatchRetention,
-		"SNODRA_SAGAS_FAILED_RETENTION_MS":   DefaultFailedRetention,
-		"SNODRA_DEADLINES_RETENTION_MS":      DefaultDeadlineRetention,
+		"SNODRA_IDEMPOTENCY_RETENTION_MS":    DefaultIdempotencyRetention,
+		"SNODRA_EXTERNAL_CALLS_RETENTION_MS": DefaultExternalCallsRetention,
+		"SNODRA_SAGAS_ENDED_RETENTION_MS":    DefaultSagasEndedRetention,
+		"SNODRA_SAGAS_DISPATCH_RETENTION_MS": DefaultSagasDispatchRetention,
+		"SNODRA_SAGAS_FAILED_RETENTION_MS":   DefaultSagasFailedRetention,
+		"SNODRA_DEADLINES_RETENTION_MS":      DefaultDeadlinesRetention,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if defaults[name] != want {
@@ -861,5 +861,23 @@ func TestAConfigNeverShowsWhatTheURLCouldHide(t *testing.T) {
 				t.Errorf("%q: the output shows %q: %s", c.url, c.secret, out)
 			}
 		}
+	}
+}
+
+// The retentions take their unit form too, never both; a blank variable is unset.
+func TestTheRetentionsFollowTheSharedDurationRules(t *testing.T) {
+	t.Setenv("SNODRA_STORE_MONGO_URI", "mongodb://127.0.0.1:1/?directConnection=true")
+	t.Setenv("SNODRA_STORE_MONGO_DATABASE", "orders")
+	t.Setenv("SNODRA_IDEMPOTENCY_RETENTION", "2d")
+	t.Setenv("SNODRA_SAGAS_FAILED_RETENTION_MS", " ")
+	config := FromEnv()
+	if config.IdempotencyRetention != 48*time.Hour || config.SagasFailedRetention != 0 {
+		t.Fatalf("FromEnv: %v %v", config.IdempotencyRetention, config.SagasFailedRetention)
+	}
+	t.Setenv("SNODRA_IDEMPOTENCY_RETENTION_MS", "172800000")
+	_, err := New(FromEnv())
+	if !errors.Is(err, snodra.ErrInvalid) || !strings.Contains(err.Error(), "SNODRA_IDEMPOTENCY_RETENTION_MS") ||
+		!strings.Contains(err.Error(), "SNODRA_IDEMPOTENCY_RETENTION ") {
+		t.Fatalf("got %v, want both forms named", err)
 	}
 }

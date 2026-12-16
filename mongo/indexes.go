@@ -45,13 +45,13 @@ func layoutIndexes(settings Config) []collectionLayout {
 		{
 			name: collectionProcessed,
 			indexes: []indexDefinition{
-				{name: "processedAt_ttl", keys: ascending("processedAt"), ttl: duration(settings.ProcessedRetention)},
+				{name: "processedAt_ttl", keys: ascending("processedAt"), ttl: duration(settings.IdempotencyRetention)},
 			},
 		},
 		{
 			name: collectionExternalCalls,
 			indexes: []indexDefinition{
-				{name: "updatedAt_ttl", keys: ascending("updatedAt"), ttl: duration(settings.ExternalCallRetention)},
+				{name: "updatedAt_ttl", keys: ascending("updatedAt"), ttl: duration(settings.ExternalCallsRetention)},
 			},
 		},
 		{
@@ -79,7 +79,7 @@ func layoutIndexes(settings Config) []collectionLayout {
 						{Key: "startKey", Value: bson.D{{Key: "$exists", Value: true}}},
 					},
 				},
-				{name: "endedAt_ttl", keys: ascending("endedAt"), ttl: duration(settings.SagaEndedRetention)},
+				{name: "endedAt_ttl", keys: ascending("endedAt"), ttl: duration(settings.SagasEndedRetention)},
 			},
 		},
 		{
@@ -90,8 +90,8 @@ func layoutIndexes(settings Config) []collectionLayout {
 					name: "dispatchedAt_1_failedAt_1_sagaId_1_seq_1",
 					keys: ascending("dispatchedAt", "failedAt", "sagaId", "seq"),
 				},
-				{name: "dispatchedAt_ttl", keys: ascending("dispatchedAt"), ttl: duration(settings.SagaDispatchRetention)},
-				{name: "failedAt_ttl", keys: ascending("failedAt"), ttl: duration(settings.FailedRetention)},
+				{name: "dispatchedAt_ttl", keys: ascending("dispatchedAt"), ttl: duration(settings.SagasDispatchRetention)},
+				{name: "failedAt_ttl", keys: ascending("failedAt"), ttl: duration(settings.SagasFailedRetention)},
 				{
 					name:    "noticePending_noticeNextAt",
 					keys:    ascending("noticeNextAt"),
@@ -110,14 +110,14 @@ func layoutIndexes(settings Config) []collectionLayout {
 			indexes: []indexDefinition{
 				{name: "status_1_dueAt_1", keys: ascending("status", "dueAt")},
 				{name: "sagaId_1_status_1", keys: ascending("sagaId", "status")},
-				{name: "finishedAt_ttl", keys: ascending("finishedAt"), ttl: duration(settings.DeadlineRetention)},
+				{name: "finishedAt_ttl", keys: ascending("finishedAt"), ttl: duration(settings.DeadlinesRetention)},
 			},
 		},
 		{
 			name: collectionSagaFailures,
 			indexes: []indexDefinition{
 				{name: "sagaType_1_lastFailedAt_1", keys: ascending("sagaType", "lastFailedAt")},
-				{name: "lastFailedAt_ttl", keys: ascending("lastFailedAt"), ttl: duration(settings.FailedRetention)},
+				{name: "lastFailedAt_ttl", keys: ascending("lastFailedAt"), ttl: duration(settings.SagasFailedRetention)},
 			},
 		},
 	}

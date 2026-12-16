@@ -54,12 +54,14 @@ return app.Run(ctx) // Start creates the indexes, or checks them with SNODRA_STO
 
 ### Settings
 
-`mongo.FromEnv()` reads `SNODRA_STORE_MONGO_URI` and `SNODRA_STORE_MONGO_DATABASE` (both required) and the retentions
-in milliseconds, each positive: `SNODRA_OUTBOX_RETENTION_MS` (7 days), `SNODRA_IDEMPOTENCY_RETENTION_MS` (30 days),
+`mongo.FromEnv()` reads `SNODRA_STORE_MONGO_URI` and `SNODRA_STORE_MONGO_DATABASE` (both required) and the retentions,
+each positive: `SNODRA_OUTBOX_RETENTION_MS` (7 days), `SNODRA_IDEMPOTENCY_RETENTION_MS` (30 days),
 `SNODRA_EXTERNAL_CALLS_RETENTION_MS` (30 days), `SNODRA_SAGAS_ENDED_RETENTION_MS` (30 days),
 `SNODRA_SAGAS_DISPATCH_RETENTION_MS` (7 days), `SNODRA_SAGAS_FAILED_RETENTION_MS` (30 days) and
-`SNODRA_DEADLINES_RETENTION_MS` (7 days), each into the `mongo.Config` field of the same meaning. An unset variable
-keeps the default; a value that does not parse makes `New` fail with `snodra.ErrInvalid`, naming the variable. A printed
+`SNODRA_DEADLINES_RETENTION_MS` (7 days), into `mongo.Config`'s `OutboxRetention`, `IdempotencyRetention`,
+`ExternalCallsRetention`, `SagasEndedRetention`, `SagasDispatchRetention`, `SagasFailedRetention` and
+`DeadlinesRetention`. Each also takes its unit form (`SNODRA_OUTBOX_RETENTION=7d`), never both. An unset or blank
+variable keeps the default; a value that does not parse makes `New` fail with `snodra.ErrInvalid`, naming the variable. A printed
 or logged `mongo.Config` shows of its connection string only the scheme. A service that already owns a
 `*mongo.Client` passes it to `mongo.NewWithClient` instead; `Close` then leaves that client open.
 
