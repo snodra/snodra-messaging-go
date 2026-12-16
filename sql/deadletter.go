@@ -96,7 +96,7 @@ func (d sqlDeadLetters) Park(ctx context.Context, letter snodra.DeadLetter) (sno
 				"parked_at, last_attempt_at, expire_at, replay) "+
 				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS %s), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			s.jsonType())
-		if s.driver == Postgres {
+		if s.driver == PostgreSQL {
 			query += " ON CONFLICT (id) DO NOTHING"
 		}
 		execResult, err := tx.ExecContext(ctx, s.bind(query),

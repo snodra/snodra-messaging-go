@@ -58,8 +58,11 @@ func TestNewNamesTheStoreAndFillsTheDefaults(t *testing.T) {
 			t.Fatalf("%s: name %q, want %q", c.url, got, c.name)
 		}
 		settings := store.Settings()
-		if settings.Driver != Driver(c.name) {
-			t.Fatalf("%s: settings driver %q, want %q", c.url, settings.Driver, c.name)
+		if want := map[string]Dialect{NamePostgres: PostgreSQL, NameMySQL: MySQL}[c.name]; settings.Dialect != want {
+			t.Fatalf("%s: settings dialect %q, want %q", c.url, settings.Dialect, want)
+		}
+		if settings.Notify == nil || !*settings.Notify {
+			t.Fatalf("%s: notify is off by default", c.url)
 		}
 		if settings.MaxOpenConns != DefaultMaxOpenConns || settings.MaxIdleConns != DefaultMaxIdleConns {
 			t.Fatalf("%s: pool %d/%d", c.url, settings.MaxOpenConns, settings.MaxIdleConns)
@@ -82,11 +85,11 @@ func TestNewNamesTheStoreAndFillsTheDefaults(t *testing.T) {
 	}
 }
 
-func TestAnExplicitDriverIsHonoured(t *testing.T) {
-	if _, err := New(Config{URL: "mysql://root@127.0.0.1:3306/db", Driver: Postgres}); err == nil {
-		t.Fatal("a MySQL URL with the PostgreSQL driver was accepted")
+func TestAnExplicitDialectIsHonoured(t *testing.T) {
+	if _, err := New(Config{URL: "mysql://root@127.0.0.1:3306/db", Dialect: PostgreSQL}); err == nil {
+		t.Fatal("a MySQL URL with the PostgreSQL dialect was accepted")
 	}
-	store, err := New(Config{URL: "root@tcp(127.0.0.1:3306)/db", Driver: MySQL})
+	store, err := New(Config{URL: "root@tcp(127.0.0.1:3306)/db", Dialect: MySQL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,14 +98,14 @@ func TestAnExplicitDriverIsHonoured(t *testing.T) {
 
 func TestFromEnvReadsTheSQLSettings(t *testing.T) {
 	t.Setenv("SNODRA_STORE_SQL_URL", "postgres://user:password@127.0.0.1:1/db")
-	t.Setenv("SNODRA_STORE_SQL_DRIVER", "postgres")
-	t.Setenv("SNODRA_STORE_SQL_NOTIFY", "false")
+	t.Setenv("SNODRA_STORE_SQL_DIALECT", "PostgreSQL")
+	t.Setenv("SNODRA_STORE_SQL_NOTIFY", "off")
 	t.Setenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "0")
 	config := FromEnv()
-	if config.URL != "postgres://user:password@127.0.0.1:1/db" || config.Driver != Postgres {
+	if config.URL != "postgres://user:password@127.0.0.1:1/db" || config.Dialect != PostgreSQL {
 		t.Fatalf("FromEnv: %+v", config)
 	}
-	if !config.DisableNotify {
+	if config.Notify == nil || *config.Notify {
 		t.Fatal("notify was not turned off")
 	}
 	if config.PurgeInterval >= 0 {
@@ -281,12 +284,12 @@ func TestTheRetentionVariablesAreRead(t *testing.T) {
 	_ = store.Close()
 	for name, want := range map[string]time.Duration{
 		"SNODRA_OUTBOX_RETENTION_MS":         DefaultOutboxRetention,
-		"SNODRA_IDEMPOTENCY_RETENTION_MS":    DefaultProcessedRetention,
-		"SNODRA_EXTERNAL_CALLS_RETENTION_MS": DefaultExternalCallRetention,
-		"SNODRA_SAGAS_ENDED_RETENTION_MS":    DefaultSagaEndedRetention,
-		"SNODRA_SAGAS_DISPATCH_RETENTION_MS": DefaultSagaDispatchRetention,
-		"SNODRA_SAGAS_FAILED_RETENTION_MS":   DefaultFailedRetention,
-		"SNODRA_DEADLINES_RETENTION_MS":      DefaultDeadlineRetention,
+		"SNODRA_IDEMPOTENCY_RETENTION_MS":    DefaultIdempotencyRetention,
+		"SNODRA_EXTERNAL_CALLS_RETENTION_MS": DefaultExternalCallsRetention,
+		"SNODRA_SAGAS_ENDED_RETENTION_MS":    DefaultSagasEndedRetention,
+		"SNODRA_SAGAS_DISPATCH_RETENTION_MS": DefaultSagasDispatchRetention,
+		"SNODRA_SAGAS_FAILED_RETENTION_MS":   DefaultSagasFailedRetention,
+		"SNODRA_DEADLINES_RETENTION_MS":      DefaultDeadlinesRetention,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if defaults[name] != want {
@@ -318,7 +321,8 @@ func TestTheRetentionVariablesAreRead(t *testing.T) {
 func TestFromEnvRefusesWhatItCannotRead(t *testing.T) {
 	t.Setenv("SNODRA_STORE_SQL_URL", "postgres://user:password@127.0.0.1:1/db")
 	for name, values := range map[string][]string{
-		"SNODRA_STORE_SQL_DRIVER":            {"oracle"},
+		"SNODRA_STORE_SQL_DIALECT":           {"oracle", "postgres"},
+		"SNODRA_STORE_SQL_PURGE_INTERVAL":    {"PT1M", "1.5s"},
 		"SNODRA_STORE_SQL_NOTIFY":            {"maybe"},
 		"SNODRA_STORE_SQL_PURGE_INTERVAL_MS": {"soon", "-1"},
 	} {
@@ -334,7 +338,7 @@ func TestFromEnvRefusesWhatItCannotRead(t *testing.T) {
 	t.Setenv("SNODRA_STORE_SQL_NOTIFY", "yes")
 	t.Setenv("SNODRA_STORE_SQL_PURGE_INTERVAL_MS", "0")
 	config := FromEnv()
-	if config.DisableNotify || config.PurgeInterval >= 0 {
+	if config.Notify == nil || !*config.Notify || config.PurgeInterval >= 0 {
 		t.Fatalf("notify on and the purge off: %v", config)
 	}
 }
@@ -378,4 +382,59 @@ func TestAConfigNeverShowsWhatTheURLCouldHide(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The old SNODRA_STORE_SQL_DRIVER is refused naming its replacement, alone or beside it; a
+// duration in both forms is refused naming both; the unit form is read; a blank variable is unset.
+func TestTheSQLVariablesFollowTheSharedRules(t *testing.T) {
+	t.Setenv("SNODRA_STORE_SQL_URL", "postgres://user:password@127.0.0.1:1/db")
+	t.Setenv("SNODRA_STORE_SQL_DRIVER", "postgres")
+	wantEnvRefused(t, "SNODRA_STORE_SQL_DRIVER", "SNODRA_STORE_SQL_DIALECT")
+	t.Setenv("SNODRA_STORE_SQL_DIALECT", "postgresql")
+	wantEnvRefused(t, "SNODRA_STORE_SQL_DRIVER", "SNODRA_STORE_SQL_DIALECT")
+	t.Setenv("SNODRA_STORE_SQL_DRIVER", "")
+
+	t.Setenv("SNODRA_STORE_SQL_PURGE_INTERVAL", "2m")
+	t.Setenv("SNODRA_OUTBOX_RETENTION", "3d")
+	t.Setenv("SNODRA_STORE_SQL_NOTIFY", " ")
+	config := FromEnv()
+	if config.PurgeInterval != 2*time.Minute || config.OutboxRetention != 72*time.Hour || config.Notify != nil {
+		t.Fatalf("FromEnv: %v %v %v", config.PurgeInterval, config.OutboxRetention, config.Notify)
+	}
+	t.Setenv("SNODRA_OUTBOX_RETENTION_MS", "259200000")
+	wantEnvRefused(t, "SNODRA_OUTBOX_RETENTION_MS", "SNODRA_OUTBOX_RETENTION ")
+}
+
+// wantEnvRefused asserts that New(FromEnv()) fails with ErrInvalid naming every one of names.
+func wantEnvRefused(t *testing.T, names ...string) {
+	t.Helper()
+	_, err := New(FromEnv())
+	if !errors.Is(err, snodra.ErrInvalid) {
+		t.Fatalf("got %v, want ErrInvalid", err)
+	}
+	for _, name := range names {
+		if !strings.Contains(err.Error(), name) {
+			t.Fatalf("got %v, want it to name %s", err, name)
+		}
+	}
+}
+
+// Notify is on unless the code turns it off: a Config without it notifies.
+func TestNotifyIsOnByDefault(t *testing.T) {
+	store, err := New(Config{URL: "postgres://user:password@127.0.0.1:1/db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.notifier == nil {
+		t.Fatal("no listener without Notify set")
+	}
+	_ = store.Close()
+	store, err = New(Config{URL: "postgres://user:password@127.0.0.1:1/db", Notify: new(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.notifier != nil {
+		t.Fatal("a listener with Notify off")
+	}
+	_ = store.Close()
 }

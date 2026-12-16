@@ -28,7 +28,7 @@ const (
 // testServer is one database server container for the whole test run; every test gets a fresh,
 // uniquely named database in it and drops it when the test ends.
 type testServer struct {
-	driver    Driver
+	driver    Dialect
 	host      string
 	port      string
 	adminDSN  string
@@ -65,7 +65,7 @@ func terminate(server *testServer) {
 func postgresContainer(t *testing.T) *testServer {
 	t.Helper()
 	postgresOnce.Do(func() {
-		postgresServer, postgresErr = startServer(Postgres, postgresImage, "5432/tcp", map[string]string{
+		postgresServer, postgresErr = startServer(PostgreSQL, postgresImage, "5432/tcp", map[string]string{
 			"POSTGRES_USER":     "postgres",
 			"POSTGRES_PASSWORD": "postgres",
 			"POSTGRES_DB":       "postgres",
@@ -95,7 +95,7 @@ func mysqlContainer(t *testing.T) *testServer {
 // startServer starts one container, waits for its port and for the server to answer, and returns
 // it with the admin DSN (a %s for host:port). A failed start is tried again, twice; a check is
 // never retried.
-func startServer(driver Driver, image, port string, env map[string]string, adminFormat string) (*testServer, error) {
+func startServer(driver Dialect, image, port string, env map[string]string, adminFormat string) (*testServer, error) {
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -166,7 +166,7 @@ func (s *testServer) waitForServer() error {
 
 // driverName is the database/sql driver that reads this server.
 func (s *testServer) driverName() string {
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		return "pgx"
 	}
 	return "mysql"
@@ -174,7 +174,7 @@ func (s *testServer) driverName() string {
 
 // url is the store URL of the named database on this server.
 func (s *testServer) url(database string) string {
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		return fmt.Sprintf("postgres://postgres:postgres@%s/%s?sslmode=disable", net.JoinHostPort(s.host, s.port), database)
 	}
 	return fmt.Sprintf("mysql://root:snodra@%s/%s", net.JoinHostPort(s.host, s.port), database)
@@ -199,7 +199,7 @@ func (s *testServer) database(t *testing.T) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		statement := "DROP DATABASE IF EXISTS " + quoteIdentifier(s.driver, name)
-		if s.driver == Postgres {
+		if s.driver == PostgreSQL {
 			statement += " WITH (FORCE)"
 		}
 		if _, err := drop.ExecContext(ctx, statement); err != nil {

@@ -42,7 +42,7 @@ func (o sqlOutbox) Append(ctx context.Context, entry snodra.OutboxEntry) error {
 	if _, err := exec.ExecContext(ctx, query, entry.ID, entry.Type, key, headers, string(entry.Payload), millis(entry.CreatedAt), entry.Seq, entry.Attempts); err != nil {
 		return finish(storeError(err))
 	}
-	if s.driver == Postgres && s.notifier != nil {
+	if s.driver == PostgreSQL && s.notifier != nil {
 		if _, err := exec.ExecContext(ctx, "SELECT pg_notify('snodra_outbox', '')"); err != nil {
 			return finish(storeError(err))
 		}
@@ -267,7 +267,7 @@ func (p sqlProcessed) Record(ctx context.Context, marker snodra.ProcessedMarker)
 	}
 	columns := "(id_hash, id, type, processed_at, processor, source, segment, position, position_num) " +
 		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		columns += " ON CONFLICT (id_hash) DO NOTHING"
 	}
 	query := s.bind("INSERT INTO snodra_processed_events " + columns)

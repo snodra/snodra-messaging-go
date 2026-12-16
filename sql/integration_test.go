@@ -103,7 +103,7 @@ func TestTheSchemaLockWaitsForItsHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = conn.Close() }()
-		if server.driver == Postgres {
+		if server.driver == PostgreSQL {
 			if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", pgSchemaLockKey); err != nil {
 				t.Fatalf("holding the schema lock: %v", err)
 			}
@@ -121,7 +121,7 @@ func TestTheSchemaLockWaitsForItsHolder(t *testing.T) {
 			t.Fatalf("the startup did not wait for the lock: %v", err)
 		case <-time.After(500 * time.Millisecond):
 		}
-		if server.driver == Postgres {
+		if server.driver == PostgreSQL {
 			if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", pgSchemaLockKey); err != nil {
 				t.Fatalf("releasing the schema lock: %v", err)
 			}

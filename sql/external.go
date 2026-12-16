@@ -28,7 +28,7 @@ func (c sqlExternalCalls) Insert(ctx context.Context, call snodra.ExternalCall) 
 	s := c.store
 	query := s.bind("INSERT INTO snodra_external_calls (id_hash, id, status, reply, error, attempts, updated_at, lease_until, owner) " +
 		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		query += " ON CONFLICT (id_hash) DO NOTHING"
 	}
 	var reply, errText, owner any

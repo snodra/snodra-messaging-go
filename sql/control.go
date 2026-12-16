@@ -135,7 +135,7 @@ func (s *Store) ensureControl(ctx context.Context, tx *stdSQL.Tx, processor stri
 	}
 	query := fmt.Sprintf(
 		"INSERT INTO snodra_processor_control (processor, paused, replay) VALUES (?, FALSE, CAST(? AS %s))", s.jsonType())
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		query += " ON CONFLICT (processor) DO NOTHING"
 	} else {
 		query += " ON DUPLICATE KEY UPDATE processor = snodra_processor_control.processor"

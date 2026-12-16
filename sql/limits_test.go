@@ -190,7 +190,7 @@ func TestDatabaseErrorsBecomeConflictsWhereARetryHelps(t *testing.T) {
 }
 
 func TestOurQueriesGetPostgresNumberedPlaceholders(t *testing.T) {
-	store := &Store{driver: Postgres}
+	store := &Store{driver: PostgreSQL}
 	if got, want := store.bind("SELECT ? , ?"), "SELECT $1 , $2"; got != want {
 		t.Fatalf("bind: %q, want %q", got, want)
 	}

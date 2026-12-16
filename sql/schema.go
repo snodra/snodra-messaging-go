@@ -37,9 +37,9 @@ const (
 )
 
 // schemaFor returns the path and the bytes of driver's schema version 1.
-func schemaFor(driver Driver) (path string, script []byte, err error) {
+func schemaFor(driver Dialect) (path string, script []byte, err error) {
 	switch driver {
-	case Postgres:
+	case PostgreSQL:
 		path = schemaPostgresPath
 	case MySQL:
 		path = schemaMySQLPath
@@ -100,7 +100,7 @@ func (s *Store) verifyServer(ctx context.Context) error {
 	if max := s.db.Stats().MaxOpenConnections; max > 0 && max < 2 {
 		return fmt.Errorf("the SQL message store needs a connection pool of at least 2 (this one has %d): a write that commits on its own inside the service's transaction takes a second connection", max)
 	}
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		var product, num, version string
 		err := s.db.QueryRowContext(ctx,
 			"SELECT version() AS product, current_setting('server_version_num') AS num, current_setting('server_version') AS version").
@@ -238,7 +238,7 @@ func (s *Store) applySchema(ctx context.Context) error {
 	if len(statements) == 0 {
 		return refused(errors.New("the embedded schema holds no statement"))
 	}
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return refused(storeError(err))

@@ -46,7 +46,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net"
 	"net/url"
 	"os"
@@ -61,6 +60,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // the "pgx" database/sql driver
 
 	snodra "github.com/snodra/snodra-messaging-go"
+	"github.com/snodra/snodra-messaging-go/env"
 )
 
 // The names the store reports (snodra.MessageStore.Name).
@@ -71,13 +71,13 @@ const (
 	NameMySQL = "mysql"
 )
 
-// Driver is the database the store runs on.
-type Driver string
+// Dialect is the database the store runs on (SNODRA_STORE_SQL_DIALECT).
+type Dialect string
 
-// The drivers the add-on implements.
+// The dialects the add-on implements.
 const (
-	Postgres Driver = "postgres"
-	MySQL    Driver = "mysql"
+	PostgreSQL Dialect = "postgresql"
+	MySQL      Dialect = "mysql"
 )
 
 // The store's defaults. A Config's zero value takes them; the retentions are the shared layout's
@@ -95,19 +95,19 @@ const (
 	DefaultPurgeInterval = time.Minute
 	// DefaultOutboxRetention keeps sent outbox entries this long.
 	DefaultOutboxRetention = 7 * 24 * time.Hour
-	// DefaultProcessedRetention keeps processed-event markers this long.
-	DefaultProcessedRetention = 30 * 24 * time.Hour
-	// DefaultExternalCallRetention keeps external-call records this long after their last update.
-	DefaultExternalCallRetention = 30 * 24 * time.Hour
-	// DefaultSagaEndedRetention keeps ended sagas this long.
-	DefaultSagaEndedRetention = 30 * 24 * time.Hour
-	// DefaultSagaDispatchRetention keeps dispatched saga entries this long.
-	DefaultSagaDispatchRetention = 7 * 24 * time.Hour
-	// DefaultDeadlineRetention keeps fired or cancelled deadlines this long.
-	DefaultDeadlineRetention = 7 * 24 * time.Hour
-	// DefaultFailedRetention keeps what failed for good this long: entries given up on and
+	// DefaultIdempotencyRetention keeps processed-event markers this long.
+	DefaultIdempotencyRetention = 30 * 24 * time.Hour
+	// DefaultExternalCallsRetention keeps external-call records this long after their last update.
+	DefaultExternalCallsRetention = 30 * 24 * time.Hour
+	// DefaultSagasEndedRetention keeps ended sagas this long.
+	DefaultSagasEndedRetention = 30 * 24 * time.Hour
+	// DefaultSagasDispatchRetention keeps dispatched saga entries this long.
+	DefaultSagasDispatchRetention = 7 * 24 * time.Hour
+	// DefaultDeadlinesRetention keeps fired or cancelled deadlines this long.
+	DefaultDeadlinesRetention = 7 * 24 * time.Hour
+	// DefaultSagasFailedRetention keeps what failed for good this long: entries given up on and
 	// parked saga failures.
-	DefaultFailedRetention = 30 * 24 * time.Hour
+	DefaultSagasFailedRetention = 30 * 24 * time.Hour
 )
 
 // Config is how the store reaches its database and how long it keeps what the retentions let go.
@@ -118,8 +118,8 @@ type Config struct {
 	// postgresql://..., mysql://user:password@host:port/database?params, or a native
 	// go-sql-driver/mysql DSN. It is required.
 	URL string
-	// Driver names the database ("postgres" or "mysql"); empty reads it from URL's scheme.
-	Driver Driver
+	// Dialect names the database (PostgreSQL or MySQL); empty reads it from URL's scheme.
+	Dialect Dialect
 	// MaxOpenConns is the connection pool's size (default 10, at least 2): a write that commits
 	// on its own inside the service's transaction takes a second connection. Each idempotent
 	// event in flight (snodra.IdempotentEventHandler) takes two, so size the pool above the
@@ -129,93 +129,95 @@ type Config struct {
 	MaxIdleConns int
 	// ConnMaxLifetime is how long a pooled connection is reused (default 30 minutes).
 	ConnMaxLifetime time.Duration
-	// DisableNotify turns off the PostgreSQL wake-up (pg_notify/LISTEN): appends then keep no
-	// listener and the relay polls. It has no effect on MySQL, which always polls.
-	DisableNotify bool
+	// Notify is the PostgreSQL wake-up (pg_notify/LISTEN), on when nil (the default): an append
+	// wakes the relays at once. Off (new(false)), appends keep no listener and the relay polls. It
+	// has no effect on MySQL, which always polls.
+	Notify *bool
 	// PurgeInterval is how often the background purge runs (default one minute); a negative
 	// value turns it off and the service purges by other means.
 	PurgeInterval time.Duration
 	// OutboxRetention keeps sent outbox entries this long (default 7 days).
 	OutboxRetention time.Duration
-	// ProcessedRetention keeps processed-event markers this long (default 30 days).
-	ProcessedRetention time.Duration
-	// ExternalCallRetention keeps external-call records this long after their last update
+	// IdempotencyRetention keeps processed-event markers this long (default 30 days).
+	IdempotencyRetention time.Duration
+	// ExternalCallsRetention keeps external-call records this long after their last update
 	// (default 30 days).
-	ExternalCallRetention time.Duration
-	// SagaEndedRetention keeps ended sagas this long (default 30 days).
-	SagaEndedRetention time.Duration
-	// SagaDispatchRetention keeps dispatched saga entries this long (default 7 days).
-	SagaDispatchRetention time.Duration
-	// DeadlineRetention keeps fired or cancelled deadlines this long (default 7 days).
-	DeadlineRetention time.Duration
-	// FailedRetention keeps what failed for good this long (default 30 days): saga entries given
-	// up on and parked saga failures.
-	FailedRetention time.Duration
+	ExternalCallsRetention time.Duration
+	// SagasEndedRetention keeps ended sagas this long (default 30 days).
+	SagasEndedRetention time.Duration
+	// SagasDispatchRetention keeps dispatched saga entries this long (default 7 days).
+	SagasDispatchRetention time.Duration
+	// DeadlinesRetention keeps fired or cancelled deadlines this long (default 7 days).
+	DeadlinesRetention time.Duration
+	// SagasFailedRetention keeps what failed for good this long (default 30 days): saga entries
+	// given up on and parked saga failures.
+	SagasFailedRetention time.Duration
 
 	// envErr is what FromEnv could not read; New fails with it.
 	envErr error
 }
 
-// FromEnv returns a Config from the environment: SNODRA_STORE_SQL_URL (required),
-// SNODRA_STORE_SQL_DRIVER (optional: postgres, postgresql or mysql), SNODRA_STORE_SQL_NOTIFY (true,
-// 1, yes, false, 0 or no; default true),
-// SNODRA_STORE_SQL_PURGE_INTERVAL_MS (milliseconds, default 60000; 0 turns the purge off) and the
-// retentions in milliseconds, each positive: SNODRA_OUTBOX_RETENTION_MS (OutboxRetention),
-// SNODRA_IDEMPOTENCY_RETENTION_MS (ProcessedRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS
-// (ExternalCallRetention), SNODRA_SAGAS_ENDED_RETENTION_MS (SagaEndedRetention),
-// SNODRA_SAGAS_DISPATCH_RETENTION_MS (SagaDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS
-// (FailedRetention) and SNODRA_DEADLINES_RETENTION_MS (DeadlineRetention). A retention variable
-// that is not set keeps the field's default. A value of any of these variables that does not parse
-// makes New fail with snodra.ErrInvalid, naming the variable. The other fields keep their
+// FromEnv returns a Config from the shared variables
+// (https://snodra.damoreira.com/docs/library-authors/configuration/#sql-and-mongodb-add-ons):
+// SNODRA_STORE_SQL_URL (required), SNODRA_STORE_SQL_DIALECT (optional: postgresql or mysql, in any
+// case), SNODRA_STORE_SQL_NOTIFY (a boolean, default true), SNODRA_STORE_SQL_PURGE_INTERVAL_MS
+// (default 60000; 0 turns the purge off) and the retentions, each positive:
+// SNODRA_OUTBOX_RETENTION_MS (OutboxRetention), SNODRA_IDEMPOTENCY_RETENTION_MS
+// (IdempotencyRetention), SNODRA_EXTERNAL_CALLS_RETENTION_MS (ExternalCallsRetention),
+// SNODRA_SAGAS_ENDED_RETENTION_MS (SagasEndedRetention), SNODRA_SAGAS_DISPATCH_RETENTION_MS
+// (SagasDispatchRetention), SNODRA_SAGAS_FAILED_RETENTION_MS (SagasFailedRetention) and
+// SNODRA_DEADLINES_RETENTION_MS (DeadlinesRetention). Every duration also takes its unit form
+// (SNODRA_OUTBOX_RETENTION=7d), never both. A blank variable is unset and keeps the field's
+// default. The old SNODRA_STORE_SQL_DRIVER, a duration in both forms or a value that does not
+// parse makes New fail with snodra.ErrInvalid, naming the variables. The other fields keep their
 // defaults; set them on the returned value.
 func FromEnv() Config {
-	get := func(name string) string { return strings.TrimSpace(os.Getenv(name)) }
-	config := Config{URL: get("SNODRA_STORE_SQL_URL")}
-	fail := func(format string, args ...any) {
-		if config.envErr == nil {
-			config.envErr = invalidf(format, args...)
+	get := env.Lookup(os.Getenv)
+	url, _ := env.Value(get, "SNODRA_STORE_SQL_URL")
+	config := Config{URL: url}
+	fail := func(err error) {
+		if err != nil && config.envErr == nil {
+			config.envErr = fmt.Errorf("%w: %w", snodra.ErrInvalid, err)
 		}
 	}
-	switch value := get("SNODRA_STORE_SQL_DRIVER"); strings.ToLower(value) {
-	case "":
-	case "postgres", "postgresql":
-		config.Driver = Postgres
-	case "mysql":
-		config.Driver = MySQL
-	default:
-		fail("needs SNODRA_STORE_SQL_DRIVER to be %q or %q, got %q", Postgres, MySQL, value)
-	}
-	switch value := get("SNODRA_STORE_SQL_NOTIFY"); strings.ToLower(value) {
-	case "", "true", "1", "yes":
-	case "false", "0", "no":
-		config.DisableNotify = true
-	default:
-		fail("needs SNODRA_STORE_SQL_NOTIFY to be true or false, got %q", value)
-	}
-	if value := get("SNODRA_STORE_SQL_PURGE_INTERVAL_MS"); value != "" {
-		milliseconds, err := strconv.ParseInt(value, 10, 64)
-		switch {
-		case err != nil || milliseconds < 0 || milliseconds > math.MaxInt64/int64(time.Millisecond):
-			fail("needs SNODRA_STORE_SQL_PURGE_INTERVAL_MS to be a number of milliseconds of at least 0 (0 turns the purge off), got %q", value)
-		case milliseconds == 0:
-			config.PurgeInterval = -1
+	fail(env.RefuseOldNames(get, []env.Rename{{Old: "SNODRA_STORE_SQL_DRIVER", New: "SNODRA_STORE_SQL_DIALECT"}}))
+	if value, ok := env.Value(get, "SNODRA_STORE_SQL_DIALECT"); ok {
+		switch Dialect(strings.ToLower(value)) {
+		case PostgreSQL:
+			config.Dialect = PostgreSQL
+		case MySQL:
+			config.Dialect = MySQL
 		default:
-			config.PurgeInterval = time.Duration(milliseconds) * time.Millisecond
+			fail(fmt.Errorf("SNODRA_STORE_SQL_DIALECT is %q: one of %s, %s", value, PostgreSQL, MySQL))
 		}
 	}
-	if err := readRetentions(&config); err != nil && config.envErr == nil {
-		config.envErr = err
+	if on, ok, err := env.Flag(get, "SNODRA_STORE_SQL_NOTIFY"); err != nil {
+		fail(err)
+	} else if ok {
+		config.Notify = &on
 	}
+	if d, ok, err := env.Duration(get, "SNODRA_STORE_SQL_PURGE_INTERVAL_MS"); err != nil {
+		fail(err)
+	} else if ok {
+		if d == 0 {
+			d = -1
+		}
+		config.PurgeInterval = d
+	}
+	fail(readRetentions(get, &config))
 	return config
 }
 
 // Format prints the configuration for every verb that reaches a Formatter: of the URL, only its
 // scheme (redactedURL).
 func (c Config) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(f, "sql.Config{URL: %s, Driver: %s, MaxOpenConns: %d, MaxIdleConns: %d, ConnMaxLifetime: %v, "+
-		"DisableNotify: %t, PurgeInterval: %v}", redactedURL(c.URL), c.Driver, c.MaxOpenConns, c.MaxIdleConns,
-		c.ConnMaxLifetime, c.DisableNotify, c.PurgeInterval)
+	_, _ = fmt.Fprintf(f, "sql.Config{URL: %s, Dialect: %s, MaxOpenConns: %d, MaxIdleConns: %d, ConnMaxLifetime: %v, "+
+		"Notify: %t, PurgeInterval: %v}", redactedURL(c.URL), c.Dialect, c.MaxOpenConns, c.MaxIdleConns,
+		c.ConnMaxLifetime, c.notify(), c.PurgeInterval)
 }
+
+// notify is Notify with its default: on unless set off.
+func (c Config) notify() bool { return c.Notify == nil || *c.Notify }
 
 // LogValue is what log/slog writes for the configuration: its Format text, never a password.
 func (c Config) LogValue() slog.Value { return slog.StringValue(fmt.Sprint(c)) }
@@ -252,12 +254,12 @@ type retention struct {
 func retentionFields(config *Config) []retention {
 	all := []retention{
 		{"OutboxRetention", "SNODRA_OUTBOX_RETENTION_MS", 0, &config.OutboxRetention},
-		{"ProcessedRetention", "SNODRA_IDEMPOTENCY_RETENTION_MS", 0, &config.ProcessedRetention},
-		{"ExternalCallRetention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS", 0, &config.ExternalCallRetention},
-		{"SagaEndedRetention", "SNODRA_SAGAS_ENDED_RETENTION_MS", 0, &config.SagaEndedRetention},
-		{"SagaDispatchRetention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS", 0, &config.SagaDispatchRetention},
-		{"DeadlineRetention", "SNODRA_DEADLINES_RETENTION_MS", 0, &config.DeadlineRetention},
-		{"FailedRetention", "SNODRA_SAGAS_FAILED_RETENTION_MS", 0, &config.FailedRetention},
+		{"IdempotencyRetention", "SNODRA_IDEMPOTENCY_RETENTION_MS", 0, &config.IdempotencyRetention},
+		{"ExternalCallsRetention", "SNODRA_EXTERNAL_CALLS_RETENTION_MS", 0, &config.ExternalCallsRetention},
+		{"SagasEndedRetention", "SNODRA_SAGAS_ENDED_RETENTION_MS", 0, &config.SagasEndedRetention},
+		{"SagasDispatchRetention", "SNODRA_SAGAS_DISPATCH_RETENTION_MS", 0, &config.SagasDispatchRetention},
+		{"DeadlinesRetention", "SNODRA_DEADLINES_RETENTION_MS", 0, &config.DeadlinesRetention},
+		{"SagasFailedRetention", "SNODRA_SAGAS_FAILED_RETENTION_MS", 0, &config.SagasFailedRetention},
 	}
 	for i := range all {
 		all[i].value = *all[i].target
@@ -270,19 +272,20 @@ func retentionVariables(config Config) []retention {
 	return retentionFields(&config)
 }
 
-// readRetentions reads the retention variables that are set into config: each a positive number
-// of milliseconds. A value that does not parse is an error naming its variable.
-func readRetentions(config *Config) error {
+// readRetentions reads the retention variables that are set into config: each a positive
+// duration, in either form. A value that does not parse is an error naming its variable.
+func readRetentions(get env.Lookup, config *Config) error {
 	for _, r := range retentionFields(config) {
-		value := strings.TrimSpace(os.Getenv(r.name))
-		if value == "" {
-			continue
+		d, ok, err := env.Duration(get, r.name)
+		if err != nil {
+			return err
 		}
-		milliseconds, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || milliseconds < 1 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
-			return invalidf("needs %s to be a positive number of milliseconds, got %q", r.name, value)
+		if ok && d <= 0 {
+			return fmt.Errorf("%s must be positive, got %v", r.name, d)
 		}
-		*r.target = time.Duration(milliseconds) * time.Millisecond
+		if ok {
+			*r.target = d
+		}
 	}
 	return nil
 }
@@ -290,7 +293,7 @@ func readRetentions(config *Config) error {
 // Store is the SQL message store. Construct it with New. Every reference to one Store is that
 // store; do not copy the struct.
 type Store struct {
-	driver   Driver
+	driver   Dialect
 	db       *stdSQL.DB
 	dsn      string
 	pgConfig *pgx.ConnConfig
@@ -325,12 +328,12 @@ func New(config Config) (*Store, error) {
 	if url == "" {
 		return nil, invalidf("needs a database URL (Config.URL, SNODRA_STORE_SQL_URL)")
 	}
-	driver := config.Driver
+	driver := config.Dialect
 	if driver == "" {
 		switch {
 		case strings.HasPrefix(strings.ToLower(url), "postgres://"),
 			strings.HasPrefix(strings.ToLower(url), "postgresql://"):
-			driver = Postgres
+			driver = PostgreSQL
 		case strings.HasPrefix(strings.ToLower(url), "mysql://"):
 			driver = MySQL
 		default:
@@ -338,7 +341,7 @@ func New(config Config) (*Store, error) {
 			if parsed, err := mysql.ParseDSN(url); err == nil && parsed.DBName != "" {
 				driver = MySQL
 			} else {
-				return nil, invalidf("cannot tell the database from the URL's scheme; set Config.Driver to %q or %q (SNODRA_STORE_SQL_DRIVER)", Postgres, MySQL)
+				return nil, invalidf("cannot tell the database from the URL's scheme; set Config.Dialect to %q or %q (SNODRA_STORE_SQL_DIALECT)", PostgreSQL, MySQL)
 			}
 		}
 	}
@@ -367,34 +370,36 @@ func New(config Config) (*Store, error) {
 	if settings.OutboxRetention == 0 {
 		settings.OutboxRetention = DefaultOutboxRetention
 	}
-	if settings.ProcessedRetention == 0 {
-		settings.ProcessedRetention = DefaultProcessedRetention
+	if settings.IdempotencyRetention == 0 {
+		settings.IdempotencyRetention = DefaultIdempotencyRetention
 	}
-	if settings.ExternalCallRetention == 0 {
-		settings.ExternalCallRetention = DefaultExternalCallRetention
+	if settings.ExternalCallsRetention == 0 {
+		settings.ExternalCallsRetention = DefaultExternalCallsRetention
 	}
-	if settings.SagaEndedRetention == 0 {
-		settings.SagaEndedRetention = DefaultSagaEndedRetention
+	if settings.SagasEndedRetention == 0 {
+		settings.SagasEndedRetention = DefaultSagasEndedRetention
 	}
-	if settings.SagaDispatchRetention == 0 {
-		settings.SagaDispatchRetention = DefaultSagaDispatchRetention
+	if settings.SagasDispatchRetention == 0 {
+		settings.SagasDispatchRetention = DefaultSagasDispatchRetention
 	}
-	if settings.DeadlineRetention == 0 {
-		settings.DeadlineRetention = DefaultDeadlineRetention
+	if settings.DeadlinesRetention == 0 {
+		settings.DeadlinesRetention = DefaultDeadlinesRetention
 	}
-	if settings.FailedRetention == 0 {
-		settings.FailedRetention = DefaultFailedRetention
+	if settings.SagasFailedRetention == 0 {
+		settings.SagasFailedRetention = DefaultSagasFailedRetention
 	}
 	for _, retention := range retentionVariables(settings) {
 		if retention.value < 0 {
 			return nil, invalidf("needs a %s (%s) of at least 0, has %v", retention.field, retention.name, retention.value)
 		}
 	}
-	settings.Driver = driver
+	settings.Dialect = driver
+	notify := settings.notify()
+	settings.Notify = &notify
 
 	store := &Store{driver: driver, settings: settings}
 	switch driver {
-	case Postgres:
+	case PostgreSQL:
 		pgConfig, err := pgx.ParseConfig(url)
 		if err != nil {
 			return nil, invalidf("cannot read the PostgreSQL URL: %v", err)
@@ -418,13 +423,13 @@ func New(config Config) (*Store, error) {
 		store.db = db
 		store.dsn = dsn
 	default:
-		return nil, invalidf("has an unknown driver %q; it supports %q and %q", driver, Postgres, MySQL)
+		return nil, invalidf("has an unknown dialect %q (Config.Dialect); it supports %q and %q", driver, PostgreSQL, MySQL)
 	}
 	store.db.SetMaxOpenConns(settings.MaxOpenConns)
 	store.db.SetMaxIdleConns(settings.MaxIdleConns)
 	store.db.SetConnMaxLifetime(settings.ConnMaxLifetime)
 	store.clock = time.Now
-	if driver == Postgres && !settings.DisableNotify {
+	if driver == PostgreSQL && notify {
 		store.notifier = newNotifier(store)
 	}
 	return store, nil
@@ -460,7 +465,12 @@ func mysqlDSN(url string) (string, error) {
 }
 
 // Name returns the store's name: "postgres" or "mysql".
-func (s *Store) Name() string { return string(s.driver) }
+func (s *Store) Name() string {
+	if s.driver == PostgreSQL {
+		return NamePostgres
+	}
+	return NameMySQL
+}
 
 // DB is the connection pool the store uses. The service may begin its own transaction on it
 // (BeginTx, at whatever isolation it needs) and bind it with [Store.WithTx]; the store closes the
@@ -700,14 +710,14 @@ func (s *Store) beginOwn(ctx context.Context) (*stdSQL.Tx, error) {
 
 // driverName is the database/sql driver's name.
 func (s *Store) driverName() string {
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		return "pgx"
 	}
 	return "mysql"
 }
 
 // quoteIdentifier quotes a database name for the test helpers and the schema messages.
-func quoteIdentifier(driver Driver, name string) string {
+func quoteIdentifier(driver Dialect, name string) string {
 	if driver == MySQL {
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 	}
@@ -753,7 +763,7 @@ func mysqlURLConfig(raw string) (*mysql.Config, error) {
 // bind turns the store's '?' placeholders into PostgreSQL's numbered ones; MySQL keeps '?
 // placeholders. No statement has a literal question mark.
 func (s *Store) bind(query string) string {
-	if s.driver != Postgres {
+	if s.driver != PostgreSQL {
 		return query
 	}
 	var bound strings.Builder
@@ -773,7 +783,7 @@ func (s *Store) bind(query string) string {
 
 // jsonType is the column type a JSON value is cast to.
 func (s *Store) jsonType() string {
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		return "jsonb"
 	}
 	return "JSON"
@@ -781,7 +791,7 @@ func (s *Store) jsonType() string {
 
 // textType is the type a JSON column is read as text.
 func (s *Store) textType() string {
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		return "TEXT"
 	}
 	return "CHAR"

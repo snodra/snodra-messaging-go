@@ -42,14 +42,14 @@ func (s *Store) purgeExpired(ctx context.Context) (int64, error) {
 		bound     time.Time
 	}{
 		{"snodra_outbox", "id", "sent_at < ?", before(s.settings.OutboxRetention)},
-		{"snodra_processed_events", "id_hash", "processed_at < ?", before(s.settings.ProcessedRetention)},
-		{"snodra_external_calls", "id_hash", "updated_at < ?", before(s.settings.ExternalCallRetention)},
-		{"snodra_sagas", "id", "ended = TRUE AND ended_at < ?", before(s.settings.SagaEndedRetention)},
-		{"snodra_saga_dispatch", "id", "dispatched_at < ?", before(s.settings.SagaDispatchRetention)},
-		{"snodra_saga_dispatch", "id", "failed_at < ?", before(s.settings.FailedRetention)},
+		{"snodra_processed_events", "id_hash", "processed_at < ?", before(s.settings.IdempotencyRetention)},
+		{"snodra_external_calls", "id_hash", "updated_at < ?", before(s.settings.ExternalCallsRetention)},
+		{"snodra_sagas", "id", "ended = TRUE AND ended_at < ?", before(s.settings.SagasEndedRetention)},
+		{"snodra_saga_dispatch", "id", "dispatched_at < ?", before(s.settings.SagasDispatchRetention)},
+		{"snodra_saga_dispatch", "id", "failed_at < ?", before(s.settings.SagasFailedRetention)},
 		{"snodra_saga_dispatch_leases", "saga_id", "lease_until < ?", now},
-		{"snodra_deadlines", "id", "finished_at < ?", before(s.settings.DeadlineRetention)},
-		{"snodra_saga_failures", "id_hash", "last_failed_at < ?", before(s.settings.FailedRetention)},
+		{"snodra_deadlines", "id", "finished_at < ?", before(s.settings.DeadlinesRetention)},
+		{"snodra_saga_failures", "id_hash", "last_failed_at < ?", before(s.settings.SagasFailedRetention)},
 		{"snodra_dead_letters", "id", "expire_at <= ?", now},
 	} {
 		purged, err := s.purgeTable(ctx, step.table, step.key, step.condition, step.bound)
@@ -65,7 +65,7 @@ func (s *Store) purgeExpired(ctx context.Context) (int64, error) {
 // purgeBatch at a time, each batch in a transaction of its own; how many.
 func (s *Store) purgeTable(ctx context.Context, table, key, condition string, before time.Time) (int64, error) {
 	var query string
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		query = fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s LIMIT %d)", table, key, key, table, condition, purgeBatch)
 	} else {
 		query = fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT %d", table, condition, purgeBatch)

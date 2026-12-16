@@ -95,7 +95,7 @@ func (r sqlSagaRepository) Insert(ctx context.Context, saga snodra.Saga) error {
 		return err
 	}
 	live := saga.StartKey != nil && !saga.Ended
-	if live && s.driver == Postgres {
+	if live && s.driver == PostgreSQL {
 		got, err := tryStartLock(ctx, exec, s, *saga.StartKey)
 		if err != nil {
 			return finish(err)
@@ -562,7 +562,7 @@ func (q sqlSagaDispatch) ClaimLease(ctx context.Context, sagaID, owner string, n
 	s := q.store
 	var claimed bool
 	err := s.ownTx(ctx, func(tx *stdSQL.Tx) error {
-		if s.driver == Postgres {
+		if s.driver == PostgreSQL {
 			query := s.bind("INSERT INTO snodra_saga_dispatch_leases (saga_id, owner, lease_until) VALUES (?, ?, ?) " +
 				"ON CONFLICT (saga_id) DO UPDATE SET owner = EXCLUDED.owner, lease_until = EXCLUDED.lease_until " +
 				"WHERE snodra_saga_dispatch_leases.lease_until < ?")
@@ -955,14 +955,14 @@ func (f sqlSagaFailures) Save(ctx context.Context, failure snodra.SagaFailure) e
 		"attempts, first_failed_at, last_failed_at) VALUES (?, ?, ?, ?, ?, ?, CAST(? AS %s), ?, ?, ?, ?)", s.jsonType())
 	set := "id = ?, saga_type = ?, event_id = ?, event_type = ?, payload = ?, headers = CAST(? AS " + s.jsonType() + "), error = ?, attempts = ?, first_failed_at = ?, last_failed_at = ?"
 	switch s.driver {
-	case Postgres:
+	case PostgreSQL:
 		query += " ON CONFLICT (id_hash) DO UPDATE SET " + set
 	case MySQL:
 		query += " ON DUPLICATE KEY UPDATE " + mysqlFailureSet
 	}
 	args := []any{sha256Hex(failure.ID), failure.ID, failure.SagaType, failure.EventID, failure.EventType,
 		failure.Payload, headers, cutFreeText(failure.Error), failure.Attempts, millis(failure.FirstFailedAt), millis(failure.LastFailedAt)}
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		args = append(args, failure.ID, failure.SagaType, failure.EventID, failure.EventType, failure.Payload, headers,
 			cutFreeText(failure.Error), failure.Attempts, millis(failure.FirstFailedAt), millis(failure.LastFailedAt))
 	}
@@ -1102,7 +1102,7 @@ func (m sqlSagaMarkers) Insert(ctx context.Context, id, typeName string, now tim
 		return err
 	}
 	query := s.bind("INSERT INTO snodra_processed_events (id_hash, id, type, processed_at) VALUES (?, ?, ?, ?)")
-	if s.driver == Postgres {
+	if s.driver == PostgreSQL {
 		query += " ON CONFLICT (id_hash) DO NOTHING"
 	}
 	result, err := exec.ExecContext(ctx, query, sha256Hex(id), id, typeName, millis(now))

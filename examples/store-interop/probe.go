@@ -120,9 +120,9 @@ func buildStores(s settings, family string) (snodra.MessageStore, snodra.EventSt
 		if named != database {
 			return nil, nil, "", fmt.Errorf("the %s database %q is not the run's database %q", family, named, database)
 		}
-		config := sql.Config{URL: s.postgresURL, Driver: sql.Postgres}
+		config := sql.Config{URL: s.postgresURL, Dialect: sql.PostgreSQL}
 		if family == familyMySQL {
-			config = sql.Config{URL: s.mysqlURL, Driver: sql.MySQL}
+			config = sql.Config{URL: s.mysqlURL, Dialect: sql.MySQL}
 		}
 		created, err := sql.New(config)
 		if err != nil {

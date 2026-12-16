@@ -52,17 +52,21 @@ return app.Run(ctx) // Start applies schema version 1, or checks it with SNODRA_
 
 ### Settings
 
-`sql.FromEnv()` reads `SNODRA_STORE_SQL_URL` (required), `SNODRA_STORE_SQL_DRIVER`, `SNODRA_STORE_SQL_NOTIFY` and
-`SNODRA_STORE_SQL_PURGE_INTERVAL_MS` (60000; `0` turns the purge off), and the same seven retention variables as the
-MongoDB store (`SNODRA_OUTBOX_RETENTION_MS` and the rest). The URL names the database: `postgres://` or
-`postgresql://` for PostgreSQL, `mysql://` or a native `go-sql-driver/mysql` DSN for MySQL; the driver is read from
-the URL when the variable is empty. A value that does not parse makes `New` fail with `snodra.ErrInvalid`, naming the
-variable. A printed or logged `sql.Config` shows of its URL only the scheme.
+`sql.FromEnv()` reads `SNODRA_STORE_SQL_URL` (required), `SNODRA_STORE_SQL_DIALECT` (`postgresql` or `mysql`),
+`SNODRA_STORE_SQL_NOTIFY` (`Config.Notify`, on by default) and `SNODRA_STORE_SQL_PURGE_INTERVAL_MS` (60000; `0` turns
+the purge off), and the same seven retention variables as the MongoDB store (`SNODRA_OUTBOX_RETENTION_MS` and the
+rest, into `Config.OutboxRetention`, `IdempotencyRetention`, `ExternalCallsRetention`, `SagasEndedRetention`,
+`SagasDispatchRetention`, `SagasFailedRetention` and `DeadlinesRetention`). Every duration also takes its unit form
+(`SNODRA_OUTBOX_RETENTION=7d`), never both; a boolean takes `on`/`off` too; a blank variable is unset. The URL names the
+database: `postgres://` or `postgresql://` for PostgreSQL, `mysql://` or a native `go-sql-driver/mysql` DSN for MySQL;
+the dialect is read from the URL when the variable is empty. The old `SNODRA_STORE_SQL_DRIVER` is refused naming
+`SNODRA_STORE_SQL_DIALECT`, and `postgres` is not a dialect. A value that does not parse makes `New` fail with
+`snodra.ErrInvalid`, naming the variable. A printed or logged `sql.Config` shows of its URL only the scheme.
 
 The store owns its `*sql.DB` (`store.DB()`): ten connections by default (`Config.MaxOpenConns`), at least two, because
 a write that commits on its own inside the service's transaction takes a second one. Each idempotent event in flight
 takes two, so size the pool above the number of processors plus the concurrent `snodra.AcceptExternal` calls.
-`SNODRA_STORE_SQL_NOTIFY=false` turns off the PostgreSQL wake-up; turn it off behind PgBouncer in transaction mode.
+`SNODRA_STORE_SQL_NOTIFY=off` (`Config.Notify: new(false)`) turns off the PostgreSQL wake-up; turn it off behind PgBouncer in transaction mode.
 
 ### The transaction is the service's
 
