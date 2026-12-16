@@ -123,13 +123,13 @@ func (*CancelOrder) MessageType() string { return "orders.CancelOrder" }
 
 // GetOrder is a query with a value receiver.
 type GetOrder struct {
-	OrderID string `json:"orderId"`
+	OrderID string `json:"orderId,omitempty"`
 }
 
 func (GetOrder) MessageType() string { return "orders.GetOrder" }
 
 // Receipt is an answer.
 type Receipt struct {
-	OrderID string `json:"orderId"`
-	Total   int    `json:"total"`
+	OrderID string `json:"orderId,omitempty"`
+	Total   int    `json:"total,omitempty"`
 }

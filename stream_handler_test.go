@@ -15,7 +15,7 @@ import (
 
 // ListOrders is a streaming query: Count order lines, then the error Fail when set.
 type ListOrders struct {
-	Count int    `json:"count"`
+	Count int    `json:"count,omitempty"`
 	Fail  string `json:"fail,omitempty"`
 }
 

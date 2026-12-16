@@ -18,7 +18,7 @@ import (
 // ExternalCharge is the command of the idempotent adapter tests.
 type ExternalCharge struct {
 	ID     string `json:"id"`
-	Amount int    `json:"amount"`
+	Amount int    `json:"amount,omitempty"`
 	Mode   string `json:"mode,omitempty"`
 }
 

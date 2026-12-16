@@ -1,9 +1,6 @@
 package snodra
 
-import (
-	"encoding/json"
-	"reflect"
-)
+import "reflect"
 
 // Message is a typed message of the Snodra messaging suite. Its wire name
 // (for example "orders.PlaceOrder") is the type every handler registers for
@@ -19,11 +16,13 @@ type PayloadCodec interface {
 
 type jsonCodec struct{}
 
-func (jsonCodec) Marshal(v any) ([]byte, error)      { return json.Marshal(v) }
-func (jsonCodec) Unmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
+func (jsonCodec) Marshal(v any) ([]byte, error)      { return strictEncode(v) }
+func (jsonCodec) Unmarshal(data []byte, v any) error { return strictDecode(data, v) }
 
-// JSON is the default payload codec: encoding/json, with unknown fields
-// ignored on read. See https://snodra.damoreira.com/docs/library-authors/messages/.
+// JSON is the default payload codec: encoding/json, by the library authors' case table, which
+// coerces nothing (an integer field takes a whole JSON number only, a fraction is never
+// truncated), refuses a missing or null required field, ignores undeclared fields and writes a
+// timestamp in UTC with Z. See https://snodra.damoreira.com/docs/library-authors/messages/#decoding-a-field.
 var JSON PayloadCodec = jsonCodec{}
 
 // Empty is the result type of a command, which answers without a result. It

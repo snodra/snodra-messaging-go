@@ -129,7 +129,7 @@ func TestPointerMessageTypes(t *testing.T) {
 		}), nil)
 	})
 	s.Send(t, command("r-1", "orders.CancelOrder", `{"id":"o-9"}`))
-	is(t, string(s.RecvReply(t).GetPayload()), `{"orderId":"o-9","total":0}`)
+	is(t, string(s.RecvReply(t).GetPayload()), `{"orderId":"o-9"}`)
 	c := receive(t, got)
 	is(t, c != nil, true)
 	is(t, c.ID, "o-9")

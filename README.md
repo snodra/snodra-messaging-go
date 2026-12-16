@@ -169,7 +169,9 @@ type PlaceOrder struct {
 func (PlaceOrder) MessageType() string { return "orders.PlaceOrder" }
 ```
 
-A message is a Go type with a `MessageType() string` method; its payload is JSON by default (see `snodra.Codec`). An
+A message is a Go type with a `MessageType() string` method; its payload is JSON by default (`snodra.JSON`, which coerces
+nothing, by the library authors' [case table](https://snodra.damoreira.com/docs/library-authors/messages/#decoding-a-field);
+see `snodra.Codec`). An
 optional `MessageVersion() uint32` names the version of its contract (1 by default), and the library generates its
 JSON Schema from the Go type; `JSONSchema()` and `ResponseJSONSchema()` replace a generated document with a checked-in
 one, and a type it cannot describe fails the registration, and so `Start`, before any connection opens. A result type,

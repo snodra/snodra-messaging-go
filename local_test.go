@@ -71,7 +71,7 @@ func TestAQueryThisInstanceHandlesIsAnsweredInProcessUnlessShared(t *testing.T) 
 	}()
 	req := s.RecvRequest(t)
 	is(t, req.GetType(), "orders.ListOrders")
-	s.Send(t, replyTo(req.GetId(), `{}`))
+	s.Send(t, replyTo(req.GetId(), `{"orderId":"o-1","total":0}`))
 	is(t, receive(t, done), nil)
 
 	// A query of a command type, and a command of a query type, are not served here.
@@ -81,7 +81,7 @@ func TestAQueryThisInstanceHandlesIsAnsweredInProcessUnlessShared(t *testing.T) 
 	}()
 	req = s.RecvRequest(t)
 	is(t, req.GetType(), "orders.AuditOrder")
-	s.Send(t, replyTo(req.GetId(), `{}`))
+	s.Send(t, replyTo(req.GetId(), `{"orderId":"o-1","total":0}`))
 	is(t, receive(t, done), nil)
 }
 
@@ -99,7 +99,7 @@ func TestAlwaysRouteThroughHubSendsEveryRequestToTheHub(t *testing.T) {
 		}()
 		req := s.RecvRequest(t)
 		is(t, req.GetType(), m.MessageType())
-		s.Send(t, replyTo(req.GetId(), `{"orderId":"o-1"}`))
+		s.Send(t, replyTo(req.GetId(), `{"orderId":"o-1","total":0}`))
 		is(t, receive(t, done), nil)
 	}
 }

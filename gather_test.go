@@ -14,14 +14,14 @@ import (
 
 // GetStock is a query many services answer.
 type GetStock struct {
-	SKU string `json:"sku"`
+	SKU string `json:"sku,omitempty"`
 }
 
 func (GetStock) MessageType() string { return "orders.GetStock" }
 
 // Stock is an answer to GetStock.
 type Stock struct {
-	Count int `json:"count"`
+	Count int `json:"count,omitempty"`
 }
 
 // partOf is a ReplyPart of gather id from service/instance: a payload, or e when set.

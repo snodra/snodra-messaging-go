@@ -13,7 +13,7 @@ import (
 // OrderPlaced is an event the tests publish.
 type OrderPlaced struct {
 	OrderID string `json:"orderId"`
-	Cents   int64  `json:"cents"`
+	Cents   int64  `json:"cents,omitempty"`
 }
 
 func (OrderPlaced) MessageType() string { return "orders.OrderPlaced" }
