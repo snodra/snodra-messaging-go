@@ -249,27 +249,50 @@ func (s *subscription) storeLoop() {
 // refreshLoop reads the end of each active partition every status refresh, so the lag counts
 // what was published since the last chunk this subscription received, also while it is paused or
 // idle. Each read is the partition's last chunk on a connection of its own to the leader, one
-// tick bounded by the request timeout; a read that fails keeps the head as it was.
+// tick bounded by the request timeout; a read that fails keeps the head as it was. Until every
+// active partition's end was read once the ticks come every 500 ms, unless the last one failed.
 func (s *subscription) refreshLoop() {
-	wait := endsFirst
+	wait := nextRefresh(endsUnread, s.store.config.StatusRefresh)
 	for {
-		timer := time.NewTimer(min(wait, s.store.config.StatusRefresh))
+		timer := time.NewTimer(wait)
 		select {
 		case <-s.done:
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		wait = s.store.config.StatusRefresh
-		if !s.refreshHeads() {
-			wait = endsFirst
-		}
+		wait = nextRefresh(s.refreshHeads(), s.store.config.StatusRefresh)
 	}
 }
 
-// refreshHeads is one tick of refreshLoop; false while an active partition's end was not read
-// since it became active (none active yet counts as not read: an activation is awaited).
-func (s *subscription) refreshHeads() bool {
+// refreshOutcome is what one tick of the status refresh found.
+type refreshOutcome int
+
+const (
+	// endsKnown: every active partition's end was read since it became active.
+	endsKnown refreshOutcome = iota
+	// endsUnread: the tick worked, but an active partition's end is still unread (none active
+	// yet counts here: an activation is awaited).
+	endsUnread
+	// refreshFailed: the tick reached no node, found no leader or could not read an end.
+	refreshFailed
+)
+
+func (o refreshOutcome) String() string {
+	return [...]string{"ends known", "ends unread", "refresh failed"}[o]
+}
+
+// nextRefresh is the wait before the next tick: endsFirst while an end is unread and the tick
+// worked, else the status refresh, so a broker outage is not dialled every 500 ms.
+func nextRefresh(outcome refreshOutcome, statusRefresh time.Duration) time.Duration {
+	if outcome == endsUnread {
+		return min(endsFirst, statusRefresh)
+	}
+	return statusRefresh
+}
+
+// refreshHeads is one tick of refreshLoop.
+func (s *subscription) refreshHeads() refreshOutcome {
 	s.mu.Lock()
 	var active []*part
 	for _, p := range s.parts {
@@ -279,7 +302,7 @@ func (s *subscription) refreshHeads() bool {
 	}
 	s.mu.Unlock()
 	if len(active) == 0 {
-		return false
+		return endsUnread
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.store.config.RequestTimeout)
 	defer cancel()
@@ -292,18 +315,22 @@ func (s *subscription) refreshHeads() bool {
 	}()
 	seed, err := s.store.dialAny(ctx, storeConnection)
 	if err != nil {
-		return false
+		return refreshFailed
 	}
+	failed := false
 	leaders := make(map[*part]string, len(active))
 	for _, p := range active {
 		if address, err := leaderOf(ctx, seed, p.stream); err == nil {
 			leaders[p] = address
+		} else {
+			failed = true
 		}
 	}
 	_ = seed.Close()
 	for p, address := range leaders {
 		header, ok, err := readChunk(ctx, s.store, address, p.stream, streamwire.Last())
 		if err != nil {
+			failed = true
 			continue
 		}
 		if !ok {
@@ -321,14 +348,17 @@ func (s *subscription) refreshHeads() bool {
 		p.endRead = p.endRead || p.active
 		s.mu.Unlock()
 	}
+	if failed {
+		return refreshFailed
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, p := range s.parts {
 		if p.active && !p.endRead {
-			return false
+			return endsUnread
 		}
 	}
-	return true
+	return endsKnown
 }
 
 func (s *subscription) handleDeliver(p *part, frame streamwire.Frame) {
