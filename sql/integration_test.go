@@ -715,3 +715,77 @@ func TestAStatementErrorInsideTheCallersTransactionIsReported(t *testing.T) {
 		}
 	})
 }
+
+// B16, two sessions: session A updates an expired external call (settled again) and holds it
+// uncommitted while the purge has chosen it and waits on A's row lock. Once A commits, the row no
+// longer matches the purge's condition: the purge keeps it.
+func TestThePurgeKeepsARowUpdatedWhileItWaits(t *testing.T) {
+	bothServers(t, func(t *testing.T, server *testServer) {
+		store := server.newStore(t, true)
+		ctx := context.Background()
+		old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		insert := "INSERT INTO snodra_external_calls (id_hash, id, status, attempts, updated_at) VALUES (?, 'print:old', 'SUCCEEDED', 1, ?)"
+		if _, err := store.DB().ExecContext(ctx, store.bind(insert), strings.Repeat("d", 64), old); err != nil {
+			t.Fatal(err)
+		}
+		a, err := store.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Rollback() }()
+		if _, err := a.ExecContext(ctx, store.bind("UPDATE snodra_external_calls SET updated_at = ? WHERE id = 'print:old'"), now); err != nil {
+			t.Fatal(err)
+		}
+		type result struct {
+			n   int64
+			err error
+		}
+		purge := make(chan result, 1)
+		go func() {
+			n, err := store.purgeTable(ctx, "snodra_external_calls", "id_hash", "updated_at < ?", now.Add(-24*time.Hour))
+			purge <- result{n, err}
+		}()
+		waiting := "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+		if store.driver == MySQL {
+			waiting = "SELECT COUNT(*) FROM performance_schema.data_lock_waits"
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			var n int64
+			if err := store.DB().QueryRowContext(ctx, waiting).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n > 0 {
+				break
+			}
+			select {
+			case r := <-purge:
+				t.Fatalf("the purge ended without waiting on the row lock: %d %v", r.n, r.err)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the purge never waited on the row lock")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err := a.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case r := <-purge:
+			if r.err != nil || r.n != 0 {
+				t.Fatalf("the row was updated while the purge waited: purged %d, %v", r.n, r.err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the purge did not end")
+		}
+		var left int
+		if err := store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM snodra_external_calls WHERE id = 'print:old'").Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if left != 1 {
+			t.Fatalf("the row is gone: %d", left)
+		}
+	})
+}

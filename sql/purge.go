@@ -64,20 +64,18 @@ func (s *Store) purgeExpired(ctx context.Context) (int64, error) {
 // purgeTable deletes the rows of table whose key matches condition (one parameter, before),
 // purgeBatch at a time, each batch in a transaction of its own; how many.
 func (s *Store) purgeTable(ctx context.Context, table, key, condition string, before time.Time) (int64, error) {
-	var query string
-	if s.driver == PostgreSQL {
-		query = fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s LIMIT %d)", table, key, key, table, condition, purgeBatch)
-	} else {
-		query = fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT %d", table, condition, purgeBatch)
-	}
-	query = s.bind(query)
+	query := s.bind(purgeQuery(s.driver, table, key, condition))
 	total := int64(0)
 	for {
 		tx, err := s.beginOwn(ctx)
 		if err != nil {
 			return total, err
 		}
-		result, err := tx.ExecContext(ctx, query, before)
+		args := []any{before}
+		if s.driver == PostgreSQL {
+			args = append(args, before) // the condition again, outside the subquery
+		}
+		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			_ = tx.Rollback()
 			return total, storeError(err)
@@ -95,4 +93,16 @@ func (s *Store) purgeTable(ctx context.Context, table, key, condition string, be
 			return total, nil
 		}
 	}
+}
+
+// purgeQuery is one batch of a purge: it deletes a row only if it still matches condition (one
+// parameter) at the moment of the delete. On PostgreSQL the batch is chosen by a subquery, so the
+// condition is repeated outside it (a row updated after the subquery chose it is kept); MySQL's
+// DELETE ... WHERE condition LIMIT n has it already.
+func purgeQuery(dialect Dialect, table, key, condition string) string {
+	if dialect == PostgreSQL {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s LIMIT %d) AND %s",
+			table, key, key, table, condition, purgeBatch, condition)
+	}
+	return fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT %d", table, condition, purgeBatch)
 }

@@ -473,3 +473,19 @@ func TestAnotherImplementationsTransactionIsRefused(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// B16: a PostgreSQL purge batch deletes a row only if it still matches the condition at the
+// moment of the delete: the condition is repeated outside the subquery that chose the batch.
+// MySQL's DELETE ... WHERE condition LIMIT n has it already.
+func TestAPurgeBatchRechecksItsConditionAtDeleteTime(t *testing.T) {
+	is := func(got, want string) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("got  %s\nwant %s", got, want)
+		}
+	}
+	is(purgeQuery(PostgreSQL, "snodra_external_calls", "id_hash", "updated_at < ?"),
+		"DELETE FROM snodra_external_calls WHERE id_hash IN (SELECT id_hash FROM snodra_external_calls WHERE updated_at < ? LIMIT 1000) AND updated_at < ?")
+	is(purgeQuery(MySQL, "snodra_external_calls", "id_hash", "updated_at < ?"),
+		"DELETE FROM snodra_external_calls WHERE updated_at < ? LIMIT 1000")
+}
