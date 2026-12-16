@@ -31,7 +31,7 @@ func (b *boundsReads) source() boundsSource {
 	}
 }
 
-// SG-45: a stream's bounds read its statistics first: no first chunk is empty with no read; a
+// A stream's bounds read its statistics first: no first chunk is empty with no read; a
 // stream found empty is not read again while its statistics are unchanged.
 func TestBoundsReadTheStatisticsFirst(t *testing.T) {
 	cache := newEventlessStreams()

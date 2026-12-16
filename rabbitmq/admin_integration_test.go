@@ -222,7 +222,7 @@ func mustOffset(t *testing.T, position string) uint64 {
 	return offset
 }
 
-// SG-45 on a broker: an empty stream's statistics name no first chunk, so its plan is the
+// On a broker: an empty stream's statistics name no first chunk, so its plan is the
 // stream's start without a read; a stream with events is read and planned to its first offset.
 func TestTheStatisticsOfAnEmptyStreamPlanItWithoutARead(t *testing.T) {
 	broker := rabbitBroker(t)
