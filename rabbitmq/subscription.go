@@ -651,7 +651,8 @@ func (s *subscription) Next(ctx context.Context) (snodra.SubscriptionEvent, erro
 	}
 }
 
-// Ack acknowledges the delivery at position and every earlier one of the segment.
+// Ack acknowledges the delivery at position and every earlier one of the segment; a position at
+// or past the head is snodra.ErrInvalid.
 func (s *subscription) Ack(segment, position string) error {
 	offset, err := parseOffset(position)
 	if err != nil {
@@ -666,6 +667,10 @@ func (s *subscription) Ack(segment, position string) error {
 	if p == nil || !p.active {
 		s.mu.Unlock()
 		return nil
+	}
+	if err := p.belowHead(offset); err != nil {
+		s.mu.Unlock()
+		return err
 	}
 	next := offset + 1
 	if p.hasAcked && p.acked >= next {
@@ -703,7 +708,9 @@ func (s *subscription) Ack(segment, position string) error {
 	return nil
 }
 
-// Redeliver hands out again the deliveries from position on, ahead of the later ones.
+// Redeliver hands out again the deliveries from position on, ahead of the later ones. A
+// redelivery only moves back: the next position changes nothing, one ahead of it is
+// snodra.ErrInvalid, and so is one at or past the head.
 func (s *subscription) Redeliver(segment, position string) error {
 	from, err := parseOffset(position)
 	if err != nil {
@@ -712,6 +719,25 @@ func (s *subscription) Redeliver(segment, position string) error {
 	s.mu.Lock()
 	p := s.part(segment)
 	if p == nil || !p.active {
+		s.mu.Unlock()
+		return nil
+	}
+	if err := p.belowHead(from); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	// A redelivery only moves back: the next position itself changes nothing, one ahead of it
+	// would skip the deliveries between.
+	next := p.next
+	if len(p.ready) > 0 {
+		next, _ = strconv.ParseUint(p.ready[0].Position, 10, 64)
+	}
+	if from > next {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: position %d is ahead of the next position %d of segment %s: a redelivery only moves back",
+			snodra.ErrInvalid, from, next, segment)
+	}
+	if from == next {
 		s.mu.Unlock()
 		return nil
 	}
@@ -858,6 +884,19 @@ func (s *subscription) part(segment string) *part {
 		if p.segment == segment {
 			return p
 		}
+	}
+	return nil
+}
+
+// belowHead is snodra.ErrInvalid when offset is at or past the head as far as this subscription
+// knows it: the larger of the head last read and the next offset.
+func (p *part) belowHead(offset uint64) error {
+	head := p.next
+	if p.hasHead && p.head > head {
+		head = p.head
+	}
+	if offset >= head {
+		return fmt.Errorf("%w: position %d is at or past the head %d of segment %s", snodra.ErrInvalid, offset, head, p.segment)
 	}
 	return nil
 }
