@@ -362,7 +362,8 @@ func TestTheIndexesAreIdempotentAndCheckable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = second.Close(context.Background()) })
-	if err := second.CheckSchema(ctx); err == nil || !strings.Contains(err.Error(), "retentions") {
+	if err := second.CheckSchema(ctx); err == nil || !strings.Contains(err.Error(), `index "sentAt_ttl"`) ||
+		!strings.Contains(err.Error(), "the TTL 7d, but SNODRA_OUTBOX_RETENTION_MS is 1h") {
 		t.Fatalf("another retention: %v, want a TTL error", err)
 	}
 }

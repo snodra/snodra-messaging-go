@@ -11,6 +11,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	snodra "github.com/snodra/snodra-messaging-go"
 )
 
 // The layout's indexes. The names are the ones every Snodra MongoDB add-on has always given them,
@@ -20,6 +22,7 @@ type indexDefinition struct {
 	name    string
 	keys    bson.D
 	ttl     *time.Duration
+	setting string // the retention setting the TTL comes from; "" for a TTL of 0
 	unique  bool
 	partial bson.D
 }
@@ -39,19 +42,19 @@ func layoutIndexes(settings Config) []collectionLayout {
 			name: collectionOutbox,
 			indexes: []indexDefinition{
 				{name: "sentAt_1_createdAt_1_seq_1", keys: ascending("sentAt", "createdAt", "seq")},
-				{name: "sentAt_ttl", keys: ascending("sentAt"), ttl: duration(settings.OutboxRetention)},
+				{name: "sentAt_ttl", keys: ascending("sentAt"), ttl: duration(settings.OutboxRetention), setting: "SNODRA_OUTBOX_RETENTION_MS"},
 			},
 		},
 		{
 			name: collectionProcessed,
 			indexes: []indexDefinition{
-				{name: "processedAt_ttl", keys: ascending("processedAt"), ttl: duration(settings.IdempotencyRetention)},
+				{name: "processedAt_ttl", keys: ascending("processedAt"), ttl: duration(settings.IdempotencyRetention), setting: "SNODRA_IDEMPOTENCY_RETENTION_MS"},
 			},
 		},
 		{
 			name: collectionExternalCalls,
 			indexes: []indexDefinition{
-				{name: "updatedAt_ttl", keys: ascending("updatedAt"), ttl: duration(settings.ExternalCallsRetention)},
+				{name: "updatedAt_ttl", keys: ascending("updatedAt"), ttl: duration(settings.ExternalCallsRetention), setting: "SNODRA_EXTERNAL_CALLS_RETENTION_MS"},
 			},
 		},
 		{
@@ -79,7 +82,7 @@ func layoutIndexes(settings Config) []collectionLayout {
 						{Key: "startKey", Value: bson.D{{Key: "$exists", Value: true}}},
 					},
 				},
-				{name: "endedAt_ttl", keys: ascending("endedAt"), ttl: duration(settings.SagasEndedRetention)},
+				{name: "endedAt_ttl", keys: ascending("endedAt"), ttl: duration(settings.SagasEndedRetention), setting: "SNODRA_SAGAS_ENDED_RETENTION_MS"},
 			},
 		},
 		{
@@ -90,8 +93,8 @@ func layoutIndexes(settings Config) []collectionLayout {
 					name: "dispatchedAt_1_failedAt_1_sagaId_1_seq_1",
 					keys: ascending("dispatchedAt", "failedAt", "sagaId", "seq"),
 				},
-				{name: "dispatchedAt_ttl", keys: ascending("dispatchedAt"), ttl: duration(settings.SagasDispatchRetention)},
-				{name: "failedAt_ttl", keys: ascending("failedAt"), ttl: duration(settings.SagasFailedRetention)},
+				{name: "dispatchedAt_ttl", keys: ascending("dispatchedAt"), ttl: duration(settings.SagasDispatchRetention), setting: "SNODRA_SAGAS_DISPATCH_RETENTION_MS"},
+				{name: "failedAt_ttl", keys: ascending("failedAt"), ttl: duration(settings.SagasFailedRetention), setting: "SNODRA_SAGAS_FAILED_RETENTION_MS"},
 				{
 					name:    "noticePending_noticeNextAt",
 					keys:    ascending("noticeNextAt"),
@@ -110,14 +113,14 @@ func layoutIndexes(settings Config) []collectionLayout {
 			indexes: []indexDefinition{
 				{name: "status_1_dueAt_1", keys: ascending("status", "dueAt")},
 				{name: "sagaId_1_status_1", keys: ascending("sagaId", "status")},
-				{name: "finishedAt_ttl", keys: ascending("finishedAt"), ttl: duration(settings.DeadlinesRetention)},
+				{name: "finishedAt_ttl", keys: ascending("finishedAt"), ttl: duration(settings.DeadlinesRetention), setting: "SNODRA_DEADLINES_RETENTION_MS"},
 			},
 		},
 		{
 			name: collectionSagaFailures,
 			indexes: []indexDefinition{
 				{name: "sagaType_1_lastFailedAt_1", keys: ascending("sagaType", "lastFailedAt")},
-				{name: "lastFailedAt_ttl", keys: ascending("lastFailedAt"), ttl: duration(settings.SagasFailedRetention)},
+				{name: "lastFailedAt_ttl", keys: ascending("lastFailedAt"), ttl: duration(settings.SagasFailedRetention), setting: "SNODRA_SAGAS_FAILED_RETENTION_MS"},
 			},
 		},
 	}
@@ -236,7 +239,7 @@ func (s *Store) checkIndexes(ctx context.Context) error {
 			}
 			if definition.ttl == nil && actual.ExpireAfterSeconds != nil ||
 				definition.ttl != nil && (actual.ExpireAfterSeconds == nil || *actual.ExpireAfterSeconds != wantTTL) {
-				return fmt.Errorf("the MongoDB message store's index %q on %q has the TTL %v, not %v: every instance sharing a database needs the same retentions", definition.name, layout.name, actual.ExpireAfterSeconds, definition.ttl)
+				return ttlMismatch(layout.name, definition, actual.ExpireAfterSeconds, wantTTL)
 			}
 			unique := actual.Unique != nil && *actual.Unique
 			if unique != definition.unique {
@@ -307,4 +310,23 @@ func normalizedValue(value any) any {
 	default:
 		return value
 	}
+}
+
+// ttlMismatch is the schema check's failure for an index whose TTL differs from the layout's:
+// it names the retention setting, both values and the index.
+func ttlMismatch(collection string, definition indexDefinition, actual *int32, want int32) error {
+	has := "no TTL"
+	if actual != nil {
+		has = snodra.DurationText(time.Duration(*actual) * time.Second)
+	}
+	if definition.ttl == nil {
+		return fmt.Errorf("the MongoDB message store's index %q on %q has a TTL (%s) and should have none: drop it and run InitSchema",
+			definition.name, collection, has)
+	}
+	setting := "the layout"
+	if definition.setting != "" {
+		setting = definition.setting
+	}
+	return fmt.Errorf("the MongoDB message store's index %q on %q has the TTL %s, but %s is %s: every instance sharing a database needs the same retentions",
+		definition.name, collection, has, setting, snodra.DurationText(time.Duration(want)*time.Second))
 }
