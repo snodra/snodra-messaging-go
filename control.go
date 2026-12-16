@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/snodra/snodra-messaging-go/internal/hubpb"
 )
@@ -44,6 +45,9 @@ type controlQueue struct {
 type controlCall struct {
 	request *hubpb.ControlRequest
 	ref     *streamRef
+	// arrived is when the request reached this instance: a prepare's bound counts from it, a wait
+	// behind an earlier request included.
+	arrived time.Time
 }
 
 // newControlPlane returns an empty control plane.
@@ -81,10 +85,10 @@ func (c *controlPlane) enqueue(req *hubpb.ControlRequest, ref *streamRef) {
 	queue := c.queues[name]
 	c.mu.Unlock()
 	if queue == nil {
-		go c.answerOn(c.controlContext(), req, ref)
+		go c.answerOn(c.controlContext(), req, ref, time.Now())
 		return
 	}
-	queue.push(controlCall{request: req, ref: ref})
+	queue.push(controlCall{request: req, ref: ref, arrived: time.Now()})
 }
 
 // controlContext is the plane's serving context, or a background one before it started.
@@ -134,13 +138,13 @@ func (c *controlPlane) serve(ctx context.Context, processor string, queue *contr
 		if !ok {
 			return
 		}
-		c.answerOn(ctx, call.request, call.ref)
+		c.answerOn(ctx, call.request, call.ref, call.arrived)
 	}
 }
 
 // answerOn answers one control request: exactly one reply, logged at INFO, on its arrival stream.
-func (c *controlPlane) answerOn(ctx context.Context, req *hubpb.ControlRequest, ref *streamRef) {
-	reply := c.guarded(ctx, req)
+func (c *controlPlane) answerOn(ctx context.Context, req *hubpb.ControlRequest, ref *streamRef, arrived time.Time) {
+	reply := c.guarded(ctx, req, arrived)
 	processor := req.GetProcessor()
 	c.app.log.Info("processor control",
 		"control", req.GetControlId(), "processor", processor,
@@ -156,7 +160,7 @@ func (c *controlPlane) answerOn(ctx context.Context, req *hubpb.ControlRequest, 
 
 // guarded answers req, turning a panic or a missing processor into a refusal: the hub always gets
 // its one reply.
-func (c *controlPlane) guarded(ctx context.Context, req *hubpb.ControlRequest) (reply *hubpb.ControlReply) {
+func (c *controlPlane) guarded(ctx context.Context, req *hubpb.ControlRequest, arrived time.Time) (reply *hubpb.ControlReply) {
 	defer func() {
 		if r := recover(); r != nil {
 			reply = controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
@@ -185,7 +189,7 @@ func (c *controlPlane) guarded(ctx context.Context, req *hubpb.ControlRequest) (
 	case *hubpb.ControlRequest_DeadLetterDiscard:
 		return c.deadLetterDiscard(ctx, req, action.DeadLetterDiscard)
 	case *hubpb.ControlRequest_ResetPrepare:
-		return c.resetPrepare(ctx, req, action.ResetPrepare)
+		return c.resetPrepare(ctx, req, action.ResetPrepare, arrived)
 	case *hubpb.ControlRequest_ResetExecute:
 		return c.resetExecute(ctx, req, action.ResetExecute)
 	case *hubpb.ControlRequest_ResetFinish:

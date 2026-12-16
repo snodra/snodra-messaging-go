@@ -2,6 +2,7 @@ package snodra
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -59,6 +60,8 @@ type processorRuntime struct {
 	// stops the subscription it is reading (a reset prepare leaves the subscription).
 	readDone  chan struct{}
 	subCancel context.CancelFunc
+	// handlersCancel cancels the handler of the record in hand of the current read.
+	handlersCancel context.CancelFunc
 	// wake tells the consumer to look at the lock again.
 	wake chan struct{}
 }
@@ -192,11 +195,12 @@ func (r *processorRuntime) waitRunnable(ctx context.Context) bool {
 }
 
 // beginRead marks a subscription attempt in flight and returns the channel endRead closes.
-func (r *processorRuntime) beginRead(cancel context.CancelFunc) chan struct{} {
+func (r *processorRuntime) beginRead(cancel, cancelHandlers context.CancelFunc) chan struct{} {
 	r.mu.Lock()
 	done := make(chan struct{})
 	r.readDone = done
 	r.subCancel = cancel
+	r.handlersCancel = cancelHandlers
 	r.mu.Unlock()
 	return done
 }
@@ -208,16 +212,20 @@ func (r *processorRuntime) endRead(done chan struct{}) {
 	if r.readDone == done {
 		r.readDone = nil
 		r.subCancel = nil
+		r.handlersCancel = nil
 	}
 	r.mu.Unlock()
 	close(done)
 }
 
 // stopReading stops the subscription being read (or the attempt to build one) and waits until
-// the consumer left it. It returns ctx's error when the consumer did not finish in time.
-func (r *processorRuntime) stopReading(ctx context.Context) error {
+// the consumer left it: the record in hand finishes, and its handler is cancelled at cancelAt (a
+// zero cancelAt never cancels it). It returns errStillRunning when the consumer is still running
+// at until, and ctx's error when ctx ends first. A consumer still running is left behind, already
+// told to stop: it takes no more records, and the processor's next read starts only once it ended.
+func (r *processorRuntime) stopReading(ctx context.Context, until, cancelAt time.Time) error {
 	r.mu.Lock()
-	cancel, done := r.subCancel, r.readDone
+	cancel, cancelHandlers, done := r.subCancel, r.handlersCancel, r.readDone
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -225,13 +233,37 @@ func (r *processorRuntime) stopReading(ctx context.Context) error {
 	if done == nil {
 		return nil
 	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	bound := time.NewTimer(time.Until(until))
+	defer bound.Stop()
+	var cancelling <-chan time.Time
+	if !cancelAt.IsZero() && cancelHandlers != nil {
+		timer := time.NewTimer(time.Until(cancelAt))
+		defer timer.Stop()
+		cancelling = timer.C
+	}
+	for {
+		select {
+		case <-done:
+			return nil
+		case <-cancelling:
+			cancelling = nil
+			cancelHandlers()
+		case <-bound.C:
+			select {
+			case <-done: // it ended as the bound passed
+				return nil
+			default:
+			}
+			return errStillRunning
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
+
+// errStillRunning is a stop whose consumer still runs at its bound: the handler of the record in
+// hand ignores its cancellation.
+var errStillRunning = errors.New("the handler of the record in hand is still running (it ignored its cancellation)")
 
 // markAssigned ends a first assignment or a reassignment.
 func (r *processorRuntime) markAssigned() {

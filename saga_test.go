@@ -1522,7 +1522,7 @@ func TestASagaSkipsAReplay(t *testing.T) {
 	delivery := Delivery{Segment: "0", Position: "0",
 		Headers: map[string]string{HeaderID: "e-1", HeaderType: "orders.OrderPlaced"},
 		Payload: []byte(`{"orderId":"o-1"}`)}
-	if err := app.runSagas(p, delivery, "e-1", "orders.OrderPlaced"); err != nil {
+	if err := app.runSagas(app.handlerCtx, p, delivery, "e-1", "orders.OrderPlaced"); err != nil {
 		t.Fatal(err)
 	}
 	if live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1"); err != nil || len(live) != 0 {
@@ -1531,7 +1531,7 @@ func TestASagaSkipsAReplay(t *testing.T) {
 	// Outside the range the same stage starts it, so the range was the reason.
 	delivery.Position = "1"
 	delivery.Headers[HeaderID] = "e-2"
-	if err := app.runSagas(p, delivery, "e-2", "orders.OrderPlaced"); err != nil {
+	if err := app.runSagas(app.handlerCtx, p, delivery, "e-2", "orders.OrderPlaced"); err != nil {
 		t.Fatal(err)
 	}
 	if live, err := store.Sagas().Sagas.FindLive(context.Background(), "orders", "orderId", "o-1"); err != nil || len(live) != 1 {

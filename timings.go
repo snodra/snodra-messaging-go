@@ -60,9 +60,13 @@ type timings struct {
 	// resetExecuteLimit is how long one reset's execute may run before its lease is treated as
 	// lost (the hub gives up at 120 s).
 	resetExecuteLimit time.Duration
-	// resetStopLimit is how long a reset prepare or a poll waits for a consumer to leave its
-	// subscription (the reference waits 30 s for the record in hand).
-	resetStopLimit time.Duration
+	// prepareBound is how long a reset prepare waits, from its arrival, for the consumer to leave
+	// its subscription (the hub's control timeout is 10 s); every other stop of a consumer under
+	// a processor's control serialization, the control poll's included, is bounded the same way.
+	prepareBound time.Duration
+	// prepareCancelAfter is when, from the same point, the handler of the record in hand is
+	// cancelled.
+	prepareCancelAfter time.Duration
 	// resetLeaseRenew is how often an executing reset renews its lease, at most a third of the
 	// lease (the reference renews every 10 s).
 	resetLeaseRenew time.Duration
@@ -177,7 +181,8 @@ func defaultTimings() timings {
 		sagaGaugesSample:   15 * time.Second,
 		failingWindow:      60 * time.Second,
 		resetExecuteLimit:  120 * time.Second,
-		resetStopLimit:     30 * time.Second,
+		prepareBound:       8 * time.Second,
+		prepareCancelAfter: 5 * time.Second,
 		resetLeaseRenew:    resetLeaseExtension,
 		dnsRefresh:         30 * time.Second,
 	}

@@ -927,20 +927,24 @@ func TestResetTargetFromWire(t *testing.T) {
 	}
 }
 
-// L3-RESET: a prepare whose record in hand does not finish within the stop limit is refused; the
-// lock stays and a later finish releases it.
-func TestAPrepareWhoseHandlerDoesNotFinishIsRefused(t *testing.T) {
+// B9: a prepare whose record in hand still runs at the bound (its handler ignores its
+// cancellation) is refused CONTROL_REFUSAL_FAILED, never ok; the lock stays and a later finish
+// releases it. The bound counts from the prepare's arrival.
+func TestAPrepareWhoseHandlerIgnoresItsCancellationIsRefused(t *testing.T) {
 	hub := fakehub.Start(t)
 	store := NewMemoryMessageStore()
 	events := NewMemoryEventStore()
 	entered := make(chan struct{})
 	gate := make(chan struct{})
 	timings := controlTimings()
-	timings.resetStopLimit = 50 * time.Millisecond
+	timings.prepareBound, timings.prepareCancelAfter = 400*time.Millisecond, 250*time.Millisecond
+	var cancelled atomic.Bool
 	app, s := l3Serving(t, hub, func(app *App) {
-		if err := EventHandler(app, func(context.Context, OrderPlaced) error {
+		if err := EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
 			close(entered)
-			<-gate
+			<-ctx.Done() // cancelled at 250 ms ...
+			cancelled.Store(true)
+			<-gate // ... and goes on regardless
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -948,21 +952,107 @@ func TestAPrepareWhoseHandlerDoesNotFinishIsRefused(t *testing.T) {
 	}, WithStore(store), WithEventStore(events), withTimings(timings))
 	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
 	<-entered
+	started := time.Now()
 	refused := refusedReply(t, sendControl(t, s, resetPrepareControl("prepare-1", DefaultProcessor, "op-1", 30000)),
-		hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED, "a prepare over a running handler")
-	if !strings.Contains(refused.GetMessage(), "did not stop") {
-		t.Fatalf("the refusal says the subscription did not stop: %q", refused.GetMessage())
+		hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED, "a prepare over a handler ignoring its cancellation")
+	within(t, time.Since(started), 350*time.Millisecond, 2*time.Second)
+	is(t, cancelled.Load(), true)
+	if !strings.Contains(refused.GetMessage(), "did not stop within 400ms") || !strings.Contains(refused.GetMessage(), "op-1 keeps the lock") {
+		t.Fatalf("the refusal: %q", refused.GetMessage())
 	}
 	state, err := store.Control().Get(context.Background(), DefaultProcessor)
 	if err != nil || state.Operation == nil || state.Operation.ID != "op-1" {
 		t.Fatalf("the lock after the refused prepare: %+v, %v", state, err)
 	}
+	// A pause is answered meanwhile: nothing waits behind the handler.
+	okReply(t, sendControl(t, s, pauseControl("pause-1", DefaultProcessor)), "a pause while the handler runs")
 	close(gate)
 	waitUntil(t, "the record in hand to finish", func() bool {
 		status := processorStatusOf(t, app, DefaultProcessor)
 		return status.GetState() == hubpb.ProcessorState_PROCESSOR_STOPPED && status.GetOperationId() == "op-1"
 	})
 	okReply(t, sendControl(t, s, resetFinishControl("finish-1", DefaultProcessor, "op-1", true)), "finish aborted")
+}
+
+// B9: a handler that honours its cancellation is cancelled at the cancel point, its transaction
+// rolls back, the record stays unacknowledged, and the prepare answers ok within the bound.
+func TestAPrepareCancelsTheRecordInHandAndAnswersOk(t *testing.T) {
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	entered := make(chan struct{}, 4)
+	timings := controlTimings()
+	timings.prepareBound, timings.prepareCancelAfter = 2*time.Second, 200*time.Millisecond
+	var handled atomic.Int64
+	var block atomic.Bool
+	block.Store(true)
+	_, s := l3Serving(t, hub, func(app *App) {
+		if err := EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
+			if block.Load() {
+				entered <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			handled.Add(1)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}, WithStore(store), WithEventStore(events), withTimings(timings))
+	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
+	<-entered
+	started := time.Now()
+	okReply(t, sendControl(t, s, resetPrepareControl("prepare-1", DefaultProcessor, "op-1", 30000)), "prepare")
+	within(t, time.Since(started), 150*time.Millisecond, 1500*time.Millisecond)
+	if exists, err := store.Processed().Exists(context.Background(), ProcessorMarker(DefaultProcessor, "evt-1")); err != nil || exists {
+		t.Fatalf("the cancelled handler's marker committed: %v %v", exists, err)
+	}
+	block.Store(false)
+	okReply(t, sendControl(t, s, resetFinishControl("finish-1", DefaultProcessor, "op-1", true)), "finish")
+	waitUntil(t, "the unacknowledged record handled again", func() bool { return handled.Load() == 1 })
+}
+
+// B9, another instance's reset: the poll that finds the lock stops the consumer within the same
+// bound, never holding the processor's control requests behind a handler that ignores its
+// cancellation; the reader left behind ends later and the processor starts again once the lock is
+// gone, never beside it.
+func TestAnotherInstancesResetNeverHoldsTheControlBehindAHandler(t *testing.T) {
+	hub := fakehub.Start(t)
+	store := NewMemoryMessageStore()
+	events := NewMemoryEventStore()
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	timings := controlTimings()
+	timings.prepareBound, timings.prepareCancelAfter = 300*time.Millisecond, 150*time.Millisecond
+	var calls atomic.Int64
+	_, s := l3Serving(t, hub, func(app *App) {
+		if err := EventHandler(app, func(ctx context.Context, _ OrderPlaced) error {
+			if calls.Add(1) == 1 {
+				entered <- struct{}{}
+				<-gate // ignores its cancellation
+				return errText("abandoned")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}, WithStore(store), WithEventStore(events), withTimings(timings))
+	publishTestEvent(t, events, "evt-1", "orders.OrderPlaced", nil, nil)
+	<-entered
+	now := time.Now()
+	if outcome, err := store.Control().Lock(context.Background(), DefaultProcessor, "other-op", now.Add(time.Minute), now); err != nil || !outcome.Taken {
+		t.Fatalf("another instance's lock: %+v %v", outcome, err)
+	}
+	time.Sleep(50 * time.Millisecond) // a poll sees the lock
+	started := time.Now()
+	okReply(t, sendControl(t, s, pauseControl("pause-1", DefaultProcessor)), "a pause while another reset holds the lock")
+	within(t, time.Since(started), 0, 2*time.Second)
+	okReply(t, sendControl(t, s, resumeControl("resume-1", DefaultProcessor)), "resume")
+	close(gate)
+	if _, err := store.Control().Release(context.Background(), DefaultProcessor, "other-op", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the record handled again once the lock is gone", func() bool { return calls.Load() >= 2 })
 }
 
 // L3-REPLAY: a dead letter parked during a replay is retried as a replay: the DisallowReplay
@@ -1106,6 +1196,9 @@ type extendFailingControl struct {
 }
 
 func (c *extendFailingControl) Get(ctx context.Context, processor string) (ProcessorControlState, error) {
+	if processor == startupProbe {
+		return c.ProcessorControlStore.Get(ctx, processor)
+	}
 	c.gets.Add(1)
 	return c.ProcessorControlStore.Get(ctx, processor)
 }
@@ -1323,6 +1416,9 @@ type staleReadControl struct {
 }
 
 func (c *staleReadControl) Get(ctx context.Context, processor string) (ProcessorControlState, error) {
+	if processor == startupProbe {
+		return c.ProcessorControlStore.Get(ctx, processor)
+	}
 	read := c.gets.Add(1)
 	state, err := c.ProcessorControlStore.Get(ctx, processor)
 	if c.block.Load() {
@@ -1382,6 +1478,9 @@ type getFailingControl struct {
 }
 
 func (c *getFailingControl) Get(ctx context.Context, processor string) (ProcessorControlState, error) {
+	if processor == startupProbe {
+		return c.ProcessorControlStore.Get(ctx, processor)
+	}
 	if c.fail.Load() {
 		return ProcessorControlState{}, errText("the control store is down")
 	}
@@ -1508,6 +1607,9 @@ type blockingExpireControl struct {
 }
 
 func (c *blockingExpireControl) Get(ctx context.Context, processor string) (ProcessorControlState, error) {
+	if processor == startupProbe {
+		return c.ProcessorControlStore.Get(ctx, processor)
+	}
 	c.gets.Add(1)
 	if c.failGets.Load() {
 		return ProcessorControlState{}, errText("the control store is down")
@@ -1660,6 +1762,9 @@ type settleGateControl struct {
 }
 
 func (c *settleGateControl) Get(ctx context.Context, processor string) (ProcessorControlState, error) {
+	if processor == startupProbe {
+		return c.ProcessorControlStore.Get(ctx, processor)
+	}
 	state, err := c.ProcessorControlStore.Get(ctx, processor)
 	if c.block.Load() {
 		c.once.Do(func() {

@@ -414,6 +414,10 @@ func (a *App) checkSagaPorts() error {
 	return nil
 }
 
+// startupProbe is the processor name the startup's port probes read: no processor has it (its
+// name is not valid), so a probe never stands in for a processor's own read.
+const startupProbe = "snodra:startup-probe"
+
 // probeProcessorPorts refuses, at startup, a message store that lacks a port the processors need:
 // the processor control always, and the dead letters in dead-letter mode collection. A missing
 // port (nil) or one that answers ErrUnsupported fails the startup naming the port and the store;
@@ -436,7 +440,7 @@ func (a *App) probeProcessorPorts(ctx context.Context) error {
 	if isNilValue(control) {
 		return missing("processor-control", controlWhy, nil)
 	}
-	if _, err := control.Get(ctx, a.processors[0].name); errors.Is(err, ErrUnsupported) {
+	if _, err := control.Get(ctx, startupProbe); errors.Is(err, ErrUnsupported) {
 		return missing("processor-control", controlWhy, err)
 	}
 	if a.cfg.events.deadLetterMode != DeadLetterModeCollection {
@@ -447,7 +451,7 @@ func (a *App) probeProcessorPorts(ctx context.Context) error {
 	if isNilValue(letters) {
 		return missing("dead-letter", deadWhy, nil)
 	}
-	if _, err := letters.Count(ctx, a.processors[0].name); errors.Is(err, ErrUnsupported) {
+	if _, err := letters.Count(ctx, startupProbe); errors.Is(err, ErrUnsupported) {
 		return missing("dead-letter", deadWhy, err)
 	}
 	return nil

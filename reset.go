@@ -108,7 +108,7 @@ func (a *App) resetHandlersFor(processor string) []*resetHandler {
 // resetPrepare takes the processor's lock for the operation, stops the consumer and leaves the
 // subscription; the same operation again renews the lease. See
 // https://snodra.damoreira.com/docs/library-authors/protocol/ (Processor control).
-func (c *controlPlane) resetPrepare(ctx context.Context, req *hubpb.ControlRequest, prepare *hubpb.ResetPrepare) *hubpb.ControlReply {
+func (c *controlPlane) resetPrepare(ctx context.Context, req *hubpb.ControlRequest, prepare *hubpb.ResetPrepare, arrived time.Time) *hubpb.ControlReply {
 	a := c.app
 	op := strings.TrimSpace(prepare.GetOperationId())
 	lease := time.Duration(prepare.GetLeaseMs()) * time.Millisecond
@@ -139,9 +139,8 @@ func (c *controlPlane) resetPrepare(ctx context.Context, req *hubpb.ControlReque
 				"lock lost: operation "+op+" no longer holds the lock of processor "+p.name)
 		}
 		run.updateHeldLease(op, lease)
-		if err := a.stopForReset(ctx, p); err != nil {
-			return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
-				"the subscription did not stop: "+err.Error())
+		if err := a.stopBy(ctx, p, arrived); err != nil {
+			return prepareNotStopped(req, a, p, op, err)
 		}
 		return controlOK(req, "lease renewed")
 	}
@@ -160,9 +159,11 @@ func (c *controlPlane) resetPrepare(ctx context.Context, req *hubpb.ControlReque
 			"another operation holds the lock of processor "+p.name)
 	}
 	run.setHeld(op, lease)
-	if err := a.stopForReset(ctx, p); err != nil {
-		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
-			"the subscription did not stop: "+err.Error())
+	// Finishes the record in hand and leaves the subscription, within the bound counted from the
+	// prepare's arrival, or never "prepared": the lock stays taken (the reset's finish or its lease
+	// running out releases it).
+	if err := a.stopBy(ctx, p, arrived); err != nil {
+		return prepareNotStopped(req, a, p, op, err)
 	}
 	a.log.Info("the processor stopped for a reset", "processor", p.name, "operation", op,
 		"subscription", p.subscription.Name)
@@ -560,15 +561,31 @@ func (c *controlPlane) settleAfterFinish(ctx context.Context, p *processor, now 
 	return true, ""
 }
 
-// stopForReset waits for the consumer to leave its subscription, at most the reset stop limit.
+// stopForReset stops the processor's consumer for a reset lock it found: within the prepare's
+// bound from now, cancelling the record in hand's handler at the cancel point. Every stop under a
+// processor's control serialization, and the control poll's, is bounded the same way: no control
+// request waits behind a handler that ignores its cancellation. A reader still running at the
+// bound is left behind, told to stop; the consumer starts again only once it has ended.
 func (a *App) stopForReset(ctx context.Context, p *processor) error {
-	limit := a.cfg.timings.resetStopLimit
-	if limit < time.Millisecond {
-		limit = time.Millisecond
+	return a.stopBy(ctx, p, time.Now())
+}
+
+// stopBy is stopForReset with the bound counted from began.
+func (a *App) stopBy(ctx context.Context, p *processor, began time.Time) error {
+	t := a.cfg.timings
+	return p.run.stopReading(ctx, began.Add(t.prepareBound), began.Add(t.prepareCancelAfter))
+}
+
+// prepareNotStopped is the FAILED refusal of a prepare whose consumer is still running at its
+// bound; the operation keeps the lock.
+func prepareNotStopped(req *hubpb.ControlRequest, a *App, p *processor, op string, err error) *hubpb.ControlReply {
+	if errors.Is(err, errStillRunning) {
+		return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED,
+			fmt.Sprintf("the subscription did not stop within %s: the handler of the record in hand of processor %s "+
+				"is still running (it ignored its cancellation); operation %s keeps the lock",
+				DurationText(a.cfg.timings.prepareBound), p.name, op))
 	}
-	stopCtx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	return p.run.stopReading(stopCtx)
+	return controlRefused(req, hubpb.ControlRefusal_CONTROL_REFUSAL_FAILED, "the subscription did not stop: "+err.Error())
 }
 
 // notPrepared is the NOT_PREPARED refusal, naming the operation that holds the lock when one

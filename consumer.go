@@ -29,6 +29,11 @@ type positionKey struct {
 type processorSession struct {
 	p   *processor
 	sub EventSubscription
+	// handlers is the context the handlers of this read run on: the app's handler context, also
+	// cancelled when a reset prepare or another instance's reset gives up waiting for the record
+	// in hand (the handler is cancelled, its transaction rolls back, the record stays
+	// unacknowledged).
+	handlers context.Context
 	// parkedKeys are the keys with a parked letter on the assigned segments (loaded on
 	// assignment, added on every park); a keyed record of one of them confirms against the store.
 	parkedKeys map[string]struct{}
@@ -40,10 +45,11 @@ type processorSession struct {
 	pending map[positionKey]func(context.Context) error
 }
 
-func newProcessorSession(p *processor, sub EventSubscription) *processorSession {
+func newProcessorSession(p *processor, sub EventSubscription, handlers context.Context) *processorSession {
 	return &processorSession{
 		p:           p,
 		sub:         sub,
+		handlers:    handlers,
 		parkedKeys:  map[string]struct{}{},
 		keysUnknown: map[string]struct{}{},
 		pending:     map[positionKey]func(context.Context) error{},
@@ -79,35 +85,40 @@ func (a *App) consumeProcessor(ctx context.Context, p *processor) {
 		stable := false
 		var failure error
 		subCtx, cancel := context.WithCancel(ctx)
-		done := p.run.beginRead(cancel)
+		handlers, cancelHandlers := context.WithCancel(a.handlerCtx)
+		done := p.run.beginRead(cancel, cancelHandlers)
 		if !p.run.runnableNow() {
 			// A reset took the lock after waitRunnable: do not subscribe at all.
 			cancel()
+			cancelHandlers()
 			p.run.endRead(done)
 			continue
 		}
 		sub, err := a.cfg.eventStore.Subscribe(subCtx, p.subscription)
 		if err != nil {
 			cancel()
+			cancelHandlers()
 			p.run.endRead(done)
 			if ctx.Err() != nil {
 				return
 			}
 			failure = err
 		} else {
-			session := newProcessorSession(p, sub)
+			session := newProcessorSession(p, sub, handlers)
 			p.run.attach(sub)
 			if !p.run.runnableNow() {
 				// A reset took the lock while the subscription was being built: leave it at
 				// once; the reset prepare waits for exactly this.
 				p.run.detachAndClose(sub, func() { closeEventSubscription(sub) })
 				cancel()
+				cancelHandlers()
 				p.run.endRead(done)
 				continue
 			}
 			delivered, readErr := a.readProcessor(subCtx, session)
 			p.run.detachAndClose(sub, func() { closeEventSubscription(sub) })
 			cancel()
+			cancelHandlers()
 			p.run.endRead(done)
 			if ctx.Err() != nil {
 				return
@@ -388,7 +399,7 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 		if stageOne {
 			started := a.tel.now()
 			var done bool
-			done, duplicate, failure = a.handleOnce(ctx, s.p, markerID, typeName, d, scope, replay)
+			done, duplicate, failure = a.handleOnce(s.handlers, s.p, markerID, typeName, d, scope, replay)
 			a.tel.eventHandled(s.p.name, typeName, started)
 			a.log.Debug("an event attempt ended", "processor", s.p.name, "type", typeName, "id", id,
 				"attempt", attempt, "done", done, "duplicate", duplicate, "error", failure)
@@ -402,7 +413,7 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 		}
 		var sagaFailure error
 		if sagas {
-			sagaFailure = a.processSagas(d, id, typeName)
+			sagaFailure = a.processSagas(s.handlers, d, id, typeName)
 		}
 		if failure == nil && sagaFailure == nil {
 			// Nothing ran: a duplicate, unless the sagas of the default processor did.
@@ -419,8 +430,9 @@ func (a *App) attemptRecord(ctx context.Context, s *processorSession, d Delivery
 			// The app is stopping: the record stays unacknowledged for the next subscription.
 			return nil
 		}
-		if a.handlerCtx.Err() != nil {
-			// The hard stop ended the attempt: not acknowledged, handed out again.
+		if s.handlers.Err() != nil {
+			// The hard stop, or a reset that gave up waiting, ended the attempt: not
+			// acknowledged, handed out again.
 			return errors.Join(failure, sagaFailure)
 		}
 		var undecodable *decodeError
@@ -465,11 +477,11 @@ func (a *App) runSagaStage(ctx context.Context, s *processorSession, d Delivery,
 	}
 	settings := a.cfg.events
 	for attempt := 1; ; attempt++ {
-		failure := a.runSagas(s.p, d, id, typeName)
+		failure := a.runSagas(s.handlers, s.p, d, id, typeName)
 		if failure == nil {
 			return nil, nil
 		}
-		if ctx.Err() != nil || a.handlerCtx.Err() != nil {
+		if ctx.Err() != nil || s.handlers.Err() != nil {
 			return nil, failure // stopping: delivered again after the restart or to the new owner
 		}
 		if attempt >= settings.consumerTries {
@@ -642,7 +654,7 @@ func forgetParkedKeys(s *processorSession, segments []string) {
 // existed already (nothing ran and nothing must commit); failure says why the attempt failed.
 func (a *App) handleOnce(ctx context.Context, p *processor, markerID, typeName string, d Delivery, scope *handling, replay bool) (done, duplicate bool, failure error) {
 	store := a.cfg.store
-	txctx, tx, err := store.Begin(a.handlerCtx)
+	txctx, tx, err := store.Begin(ctx)
 	if err != nil {
 		return false, false, fmt.Errorf("begin the event's transaction: %w", err)
 	}
@@ -712,22 +724,22 @@ func (a *App) sagasRun(p *processor, d Delivery, typeName string) bool {
 }
 
 // runSagas runs the saga stage after stage 1, for the default processor's delivery d.
-func (a *App) runSagas(p *processor, d Delivery, id, typeName string) error {
+func (a *App) runSagas(ctx context.Context, p *processor, d Delivery, id, typeName string) error {
 	if !a.sagasRun(p, d, typeName) {
 		return nil
 	}
-	return a.processSagas(d, id, typeName)
+	return a.processSagas(ctx, d, id, typeName)
 }
 
 // processSagas runs the saga stage for d, once sagasRun said it runs.
-func (a *App) processSagas(d Delivery, id, typeName string) error {
+func (a *App) processSagas(ctx context.Context, d Delivery, id, typeName string) error {
 	correlation := d.Headers[HeaderCorrelationID]
 	if correlation == "" {
 		correlation = id
 	}
-	// Stage 1 runs on the app's handler context, cancelled only at the hard stop; stage 2 does
-	// too, so a subscription reset cannot abandon half of one record's work.
-	_, err := a.sagaRuntime.process(a.handlerCtx, sagaMessage{
+	// Stage 2 runs on the read's handler context, as stage 1: cancelled at the hard stop, or
+	// when a reset gives up waiting for the record in hand (then the record is not acknowledged).
+	_, err := a.sagaRuntime.process(ctx, sagaMessage{
 		id: id, typeName: typeName, correlationID: correlation,
 		traceparent: validTraceparent(d.Headers), headers: copyStringMap(d.Headers),
 	}, d.Payload)
