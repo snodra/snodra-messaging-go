@@ -95,7 +95,8 @@ type externalSource struct {
 // by [New] with an error wrapping [ErrInvalid].
 //
 // The name must not be blank, must not hold spaces at its ends, must be unique among the sources,
-// and must not be one of the names "failed", "ingress", "processor" and "saga" (its dedupe ids
+// and neither it nor its first ':'-separated part may be "failed", "ingress", "processor" or
+// "saga" (its dedupe ids
 // would collide with the library's marker families): [New] refuses it, as it refuses a source in
 // a service without a message store ([WithStore]), which keeps the markers. A service whose only
 // events come from partners needs no event store of its own.

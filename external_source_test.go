@@ -443,7 +443,7 @@ func TestAReservedSourceNameIsRefused(t *testing.T) {
 		}
 		return err
 	}
-	for _, name := range []string{"processor", "saga", "ingress", "failed"} {
+	for _, name := range []string{"processor", "saga", "ingress", "failed", "failed:partner"} {
 		err := refused(name, ExternalSource(name, topic, tr.translate))
 		if !strings.Contains(err.Error(), "external source '"+name+"'") || !strings.Contains(err.Error(), "reserved") {
 			t.Fatalf("%s: %v", name, err)

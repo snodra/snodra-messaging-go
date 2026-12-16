@@ -46,8 +46,8 @@ var ErrIngressRefused = fmt.Errorf("%w: an event from outside is refused", ErrIn
 // own markers.
 const IngressMarkerPrefix = "ingress:"
 
-// reservedSourceNames are the source names a dedupe id "<source>:<key>" would make collide with a
-// marker family of the library.
+// reservedSourceNames are the marker families of the library: a source named one of them, or whose
+// first ':'-separated part is one, would make a dedupe id "<source>:<key>" collide with them.
 var reservedSourceNames = []string{"failed", "ingress", "processor", "saga"}
 
 // IngressOption sets an optional part of one [AcceptExternal] call.
@@ -99,8 +99,9 @@ func IngressHeaders(headers map[string]string) IngressOption {
 //
 // A handler failure is returned after the other processors and the sagas ran, and leaves no
 // marker: answer the partner with a server error, its retry is applied then. A blank source or
-// dedupeKey, and the reserved source names "failed", "ingress", "processor" and "saga" (they would
-// collide with the library's marker families), are refused with an error wrapping
+// dedupeKey, and a source named "failed", "ingress", "processor" or "saga", or whose first
+// ':'-separated part is one of them ("failed:x"; it would collide with the library's marker
+// families), are refused with an error wrapping
 // [ErrIngressRefused] before anything runs. It needs a message store ([WithStore]) and a started
 // app. With an error, the result is the zero IngressResult, neither accepted nor duplicate.
 func AcceptExternal[E Message](ctx context.Context, app *App, source, dedupeKey string, event E, opts ...IngressOption) (IngressResult, error) {
@@ -192,7 +193,9 @@ func checkSourceName(source string) error {
 	if strings.TrimSpace(source) == "" {
 		return errors.New("the source must not be blank")
 	}
-	if slices.Contains(reservedSourceNames, source) {
+	// The first ':'-separated part decides: "failed:x" would make markers of the family "failed".
+	family, _, _ := strings.Cut(source, ":")
+	if slices.Contains(reservedSourceNames, family) {
 		return fmt.Errorf("source '%s' is reserved (its markers would collide with the library's marker families %v): choose another name",
 			source, reservedSourceNames)
 	}

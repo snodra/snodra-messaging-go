@@ -251,7 +251,7 @@ func TestAReservedOrBlankSourceIsRefused(t *testing.T) {
 	app, store, handlers := ingressApp(t)
 	start(t, app)
 
-	for _, source := range []string{"processor", "saga", "ingress", "failed"} {
+	for _, source := range []string{"processor", "saga", "ingress", "failed", "failed:x", "saga:orders", "processor:"} {
 		result, err := AcceptExternal(context.Background(), app, source, "k-1", whHook{JobID: "j"})
 		if !errors.Is(err, ErrIngressRefused) || !errors.Is(err, ErrInvalid) ||
 			!strings.Contains(err.Error(), "'"+source+"'") || !strings.Contains(err.Error(), "reserved") {
