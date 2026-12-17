@@ -103,8 +103,8 @@ func newPool(a *App) *pool {
 }
 
 // newConn is a connection of the pool to address; serverName is the name a TLS hub certificate
-// is checked against when the configuration names none (a resolved address's DNS name); https
-// reaches it over TLS even without a TLS configuration (an https:// target).
+// is checked against when the configuration names none (a resolved address's DNS name). The
+// address never turns TLS on: TLS comes only from SNODRA_SERVER_TLS_ENABLED (TLS, FromEnv).
 func (p *pool) newConn(address, serverName string) *hubConn {
 	c := newHubConn(p.app, address)
 	c.pool, c.serverName = p, serverName
