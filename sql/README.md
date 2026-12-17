@@ -26,7 +26,7 @@ the tables of the shared SQL layout version 1 that every Snodra library reads an
 ## Install
 
 ```sh
-go get github.com/snodra/snodra-messaging-go/sql@v0.24.0
+go get github.com/snodra/snodra-messaging-go/sql@v0.24.1
 ```
 
 It needs Go 1.26 or later and depends on the core module of the same version, `pgx` (PostgreSQL) and
