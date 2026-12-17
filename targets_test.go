@@ -55,16 +55,115 @@ func TestParseTargetsTakesAListInOrderWithoutRepeats(t *testing.T) {
 	is(t, got[2], target{address: "hub-3:7100"})
 }
 
-// B13: an address in another form fails the startup naming the setting; no scheme is stripped
-// and none turns TLS on.
+func TestParseTargetsTakesPortBoundsIPv6AndRepeatsByTarget(t *testing.T) {
+	got, err := parseTargets([]string{"static://a:1", "b:65535", "[::1]:7000", "a:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, strings.Join(targetStrings(got), ","), "a:1,b:65535,[::1]:7000")
+	app, err := New(ServiceName("orders-service"), HubAddress("h:7000"), HubAddress("[::1]:7000"))
+	is(t, err, nil)
+	is(t, strings.Join(app.cfg.hubs, ","), "[::1]:7000") // a later option overrides
+}
+
+// B13: an address in another form fails the startup naming HubAddress and SNODRA_SERVER_ADDRESS;
+// no scheme is stripped and none turns TLS on.
 func TestAHubAddressWithAnotherSchemeIsRefusedNamingTheSetting(t *testing.T) {
 	for _, bad := range []string{"http://hub-1:7000", "https://hub-1:7000", "grpc://hub-1:7000", "static://https://hub-1:7000"} {
 		_, err := parseTargets([]string{bad})
-		if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_ADDRESS") || !strings.Contains(err.Error(), bad) {
+		if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_ADDRESS") || !strings.Contains(err.Error(), "HubAddress") || !strings.Contains(err.Error(), bad) {
 			t.Errorf("%q: %v", bad, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "Hubs") || strings.Contains(err.Error(), "hubs")) {
+			t.Errorf("%q: error names old Hubs: %v", bad, err)
 		}
 		if _, err := New(ServiceName("orders-service"), HubAddress(bad)); err == nil {
 			t.Errorf("New took %q", bad)
+		}
+	}
+}
+
+func TestHubAddressRefusesInvalidForms(t *testing.T) {
+	for _, bad := range []string{
+		"h", "h:0", "h:70000", "h:70001", "h:abc", "::1", "[::1]", ":7000", "h:",
+		"h:7000/path", "h:7000?q=1", "h:7000#fragment", "user@h:7000", "h :7000",
+		"static://h", "static://h:0", "static://h:7000/path",
+		"http://h:7000", "https://h:7000", "grpc://h:7000", "static://https://h:7000",
+		"dns:///h", "dns:///h:0", "dns:///h:70000", "dns:///h:abc", "dns:///h/path:7000", "dns://resolver/h:7000",
+	} {
+		_, err := parseTargets([]string{bad})
+		if err == nil {
+			t.Errorf("parseTargets(%q) accepted it", bad)
+			continue
+		}
+		for _, want := range []string{"SNODRA_SERVER_ADDRESS", "HubAddress", bad} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("parseTargets(%q): error %q does not mention %q", bad, err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "Hubs") || strings.Contains(err.Error(), "hubs") {
+			t.Errorf("parseTargets(%q): error names old Hubs: %v", bad, err)
+		}
+		if _, err := New(ServiceName("orders-service"), HubAddress(bad)); err == nil {
+			t.Errorf("New took HubAddress(%q)", bad)
+		}
+	}
+
+	_, err := parseTargets(nil)
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_ADDRESS") || !strings.Contains(err.Error(), "HubAddress") {
+		t.Errorf("empty address: %v", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "Hubs") || strings.Contains(err.Error(), "hubs")) {
+		t.Errorf("empty address: error names old Hubs: %v", err)
+	}
+	_, err = New(ServiceName("orders-service"))
+	if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_ADDRESS") || !strings.Contains(err.Error(), "HubAddress") {
+		t.Errorf("no hub option: %v", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "Hubs") || strings.Contains(err.Error(), "hubs")) {
+		t.Errorf("no hub option: error names old Hubs: %v", err)
+	}
+}
+
+func TestParseTargetsAcceptsValidFormsThroughNewAndEnv(t *testing.T) {
+	for _, tc := range []struct{ address, want string }{
+		{"h:7000", "h:7000"},
+		{"static://a:1,b:65535", "a:1,b:65535"},
+		{"dns:///h:7000", "dns:///h:7000"},
+		{"[::1]:7000", "[::1]:7000"},
+	} {
+		clearEnv(t)
+		t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+		t.Setenv("SNODRA_SERVER_ADDRESS", tc.address)
+		app, err := New(FromEnv())
+		if err != nil {
+			t.Errorf("FromEnv address %q: %v", tc.address, err)
+			continue
+		}
+		is(t, strings.Join(app.cfg.hubs, ","), tc.want)
+	}
+}
+
+func TestFromEnvRefusesInvalidHubAddressesNamingHubAddressAndSetting(t *testing.T) {
+	for _, bad := range []string{
+		"h", "h:0", "h:70000", "h:abc", "::1", "[::1]:0", "h:7000/path", "h:7000?q=1",
+		"static://h", "static://h:0", "http://h:7000", "grpc://h:7000", "dns:///h", "dns:///h:0",
+	} {
+		clearEnv(t)
+		t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+		t.Setenv("SNODRA_SERVER_ADDRESS", bad)
+		_, err := New(FromEnv())
+		if err == nil {
+			t.Errorf("FromEnv accepted SNODRA_SERVER_ADDRESS=%q", bad)
+			continue
+		}
+		for _, want := range []string{"SNODRA_SERVER_ADDRESS", "HubAddress", bad} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("SNODRA_SERVER_ADDRESS=%q: error %q does not mention %q", bad, err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "Hubs") || strings.Contains(err.Error(), "hubs") {
+			t.Errorf("SNODRA_SERVER_ADDRESS=%q: error names old Hubs: %v", bad, err)
 		}
 	}
 }

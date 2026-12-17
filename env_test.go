@@ -125,6 +125,45 @@ func TestFromEnvRefusesBadValues(t *testing.T) {
 	}
 }
 
+func TestDecimalNumberParsing(t *testing.T) {
+	for text, want := range map[string]float64{
+		"2.0": 2, "1e2": 100, "+2": 2, ".5": 0.5, "2.": 2, "-1.5e-2": -0.015, "0": 0,
+	} {
+		got, ok := parseDecimal(text)
+		if !ok || got != want {
+			t.Errorf("parseDecimal(%q) = %v, %v; want %v, true", text, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"1_0", "0x1p3", "0x10", "0b10", "nan", "NaN", "inf", "Infinity", "1e999", "two", "1,5", ""} {
+		if got, ok := parseDecimal(bad); ok {
+			t.Errorf("parseDecimal(%q) = %v, accepted", bad, got)
+		}
+	}
+}
+
+func TestFromEnvRetryMultiplierIsADecimalNumber(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")
+	t.Setenv("SNODRA_SERVER_RETRY_ENABLED", "true")
+	for text, want := range map[string]float64{"2.0": 2, "1e2": 100, "+2": 2, "2.": 2} {
+		t.Setenv("SNODRA_SERVER_RETRY_MULTIPLIER", text)
+		app, err := New(FromEnv())
+		if err != nil {
+			t.Fatalf("SNODRA_SERVER_RETRY_MULTIPLIER=%q: %v", text, err)
+		}
+		if app.cfg.retry == nil || app.cfg.retry.Multiplier != want {
+			t.Errorf("SNODRA_SERVER_RETRY_MULTIPLIER=%q: retry %+v, want multiplier %v", text, app.cfg.retry, want)
+		}
+	}
+	for _, bad := range []string{"1_0", "0x1p3", "0x10", "nan", "Infinity", "1e999"} {
+		t.Setenv("SNODRA_SERVER_RETRY_MULTIPLIER", bad)
+		_, err := New(FromEnv())
+		if err == nil || !strings.Contains(err.Error(), "SNODRA_SERVER_RETRY_MULTIPLIER") {
+			t.Errorf("SNODRA_SERVER_RETRY_MULTIPLIER=%q: got %v, want an error naming the variable", bad, err)
+		}
+	}
+}
+
 func TestFromEnvSendSettings(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("SNODRA_SERVICE_NAME", "orders-service")

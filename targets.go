@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,10 +34,28 @@ func (t target) hostPort() (host, port string) {
 
 const dnsScheme = "dns:///"
 
+// hostPortPattern is one static or DNS entry: a host name or IPv4 address, or an IPv6 literal
+// in brackets, then a port of up to five digits; no scheme, path, query or credential.
+var hostPortPattern = regexp.MustCompile(`^(\[[0-9A-Za-z:.%]+\]|[^\s:/\[\]@?#]+):([0-9]{1,5})$`)
+
+// splitHostPort splits a validated host:port entry, checking the port is from 1 to 65535.
+func splitHostPort(s string) (host, port string, ok bool) {
+	m := hostPortPattern.FindStringSubmatch(s)
+	if m == nil {
+		return "", "", false
+	}
+	n, err := strconv.ParseUint(m[2], 10, 16)
+	if err != nil || n == 0 {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
 // parseTargets reads the hub addresses ([HubAddress], SNODRA_SERVER_ADDRESS): a list of host:port (a
-// static:// prefix optional), in order, repeats removed; or exactly one dns:///name:port. It fails
-// when they name no hub, when a DNS target is not alone, when an entry lacks a host or a port, and
-// for any other scheme (http://, https://, grpc://, ...): an address never turns TLS on.
+// static:// prefix optional; an IPv6 literal in brackets), in order, repeats removed; or exactly one
+// dns:///name:port. Each entry needs a non-empty host and a port from 1 to 65535. It fails when they
+// name no hub, when a DNS target is not alone, when an entry is not host:port, and for any other
+// scheme (http://, https://, grpc://, ...): an address never turns TLS on.
 func parseTargets(addresses []string) ([]target, error) {
 	var entries []string
 	for _, a := range addresses {
@@ -45,11 +64,11 @@ func parseTargets(addresses []string) ([]target, error) {
 		}
 	}
 	if len(entries) == 0 {
-		return nil, fmt.Errorf("snodra: the hub addresses (Hubs, SNODRA_SERVER_ADDRESS) name no hub")
+		return nil, fmt.Errorf("snodra: the hub address (HubAddress, SNODRA_SERVER_ADDRESS) names no hub")
 	}
 	if slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, "dns:") }) {
 		if len(entries) > 1 {
-			return nil, fmt.Errorf("snodra: hub addresses %q (Hubs, SNODRA_SERVER_ADDRESS): a dns:/// target must be the only one", entries)
+			return nil, fmt.Errorf("snodra: hub addresses %q (HubAddress, SNODRA_SERVER_ADDRESS): a dns:/// target must be the only one", entries)
 		}
 		t, err := parseDNSTarget(entries[0])
 		if err != nil {
@@ -61,12 +80,11 @@ func parseTargets(addresses []string) ([]target, error) {
 	for _, e := range entries {
 		hostport := strings.TrimPrefix(e, "static://")
 		if strings.Contains(hostport, "://") {
-			return nil, fmt.Errorf("snodra: hub address %q (Hubs, SNODRA_SERVER_ADDRESS) has a scheme other than static:// or dns:///; "+
+			return nil, fmt.Errorf("snodra: hub address %q (HubAddress, SNODRA_SERVER_ADDRESS) has a scheme other than static:// or dns:///; "+
 				"TLS comes only from SNODRA_SERVER_TLS_ENABLED", e)
 		}
-		host, port, err := net.SplitHostPort(hostport)
-		if err != nil || host == "" || port == "" {
-			return nil, fmt.Errorf("snodra: hub address %q (Hubs, SNODRA_SERVER_ADDRESS) is not host:port", e)
+		if _, _, ok := splitHostPort(hostport); !ok {
+			return nil, fmt.Errorf("snodra: hub address %q (HubAddress, SNODRA_SERVER_ADDRESS) is not host:port with a port from 1 to 65535", e)
 		}
 		t := target{address: hostport}
 		if !slices.Contains(out, t) {
@@ -77,30 +95,20 @@ func parseTargets(addresses []string) ([]target, error) {
 }
 
 // parseDNSTarget reads dns:///name:port, with these rules: no DNS server
-// authority, a name without a path, a port from 1 to 65535.
+// authority, a name without a path or query, a port from 1 to 65535.
 func parseDNSTarget(entry string) (target, error) {
 	bad := func(why string) error {
-		return fmt.Errorf("snodra: hub address %q (Hubs, SNODRA_SERVER_ADDRESS): %s", entry, why)
+		return fmt.Errorf("snodra: hub address %q (HubAddress, SNODRA_SERVER_ADDRESS): %s", entry, why)
 	}
 	name, ok := strings.CutPrefix(entry, dnsScheme)
 	if !ok {
 		return target{}, bad("only dns:///name:port is supported (no DNS server authority)")
 	}
-	i := strings.LastIndexByte(name, ':')
-	if i < 0 {
-		return target{}, bad("dns:///name:port needs a port")
+	host, port, ok := splitHostPort(name)
+	if !ok {
+		return target{}, bad("dns:///name:port needs a host name and a port from 1 to 65535, with no path or query")
 	}
-	host, port := name[:i], name[i+1:]
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return target{}, bad("dns:///name:port needs a port from 1 to 65535")
-	}
-	switch {
-	case host == "":
-		return target{}, bad("dns:///name:port needs a name")
-	case strings.Contains(host, "/"):
-		return target{}, bad("dns:///name:port takes a host name, not a path")
-	}
-	return target{address: name, dns: true}, nil
+	return target{address: host + ":" + port, dns: true}, nil
 }
 
 // hubIDOf is the id of a hub: its RegisterAck.hub_id, or, when that is empty (a real hub always

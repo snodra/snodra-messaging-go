@@ -109,12 +109,17 @@ func InstanceID(id string) Option {
 	}
 }
 
-// HubAddress is the hubs to connect to: each "host:port" (a "static://", "http://" or "https://"
-// prefix is accepted; an "https://" hub is reached over TLS with the system's roots even
-// without [TLS]), or one "dns:///name:port" whose every address is a hub, resolved again every
-// 30 s (an address that leaves the answer is drained and closed, a new one connected). The
-// instance opens one stream to every hub, each with the identical registration, and knows a hub
-// by its RegisterAck.hub_id: a second address answering an id already served is closed and
+// HubAddress is the hubs to connect to: each argument is one "host:port" entry (a "static://"
+// prefix is accepted; repeats are dropped), or a single argument is "dns:///name:port" whose
+// every address is a hub, resolved again every 30 s (an address that leaves the answer is drained
+// and closed, a new one connected). A "host:port" needs a non-empty host (an IPv6 literal in
+// brackets) and a port from 1 to 65535; any other form, including another scheme ("http://",
+// "https://", "grpc://"), a path or a query, is refused at startup naming HubAddress and
+// SNODRA_SERVER_ADDRESS. An address never turns TLS on or off: TLS comes only from
+// SNODRA_SERVER_TLS_ENABLED ([TLS], [FromEnv]).
+//
+// The instance opens one stream to every hub, each with the identical registration, and knows a
+// hub by its RegisterAck.hub_id: a second address answering an id already served is closed and
 // parked until that hub has no other address. See
 // https://snodra.damoreira.com/docs/library-authors/protocol/ (Several hubs). Required (or
 // SNODRA_SERVER_ADDRESS with [FromEnv]).
@@ -561,7 +566,7 @@ func (c *config) validate() error {
 		return errors.New("snodra: no service name: set it with Service or SNODRA_SERVICE_NAME")
 	}
 	if len(c.hubs) == 0 && !c.withoutHubs {
-		return errors.New("snodra: no hub: set it with Hubs or SNODRA_SERVER_ADDRESS")
+		return errors.New("snodra: no hub: set it with HubAddress or SNODRA_SERVER_ADDRESS")
 	}
 	if c.withoutHubs && c.alwaysRouteThroughHub {
 		return errors.New("snodra: a service without a hub (HubDisabled, SNODRA_SERVER_ENABLED=false) cannot route " +

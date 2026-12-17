@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,23 @@ import (
 
 // defaultHubAddress is the hub of SNODRA_SERVER_ADDRESS when the variable is not set.
 const defaultHubAddress = "static://snodra-server:7000"
+
+// decimalPattern is the shared number format: a decimal number with an optional sign, fraction
+// and exponent; no hexadecimal, binary, underscores, NaN or infinity.
+var decimalPattern = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// parseDecimal reads a decimal number, refusing what strconv.ParseFloat alone would accept
+// (hexadecimal floats, underscores, NaN and infinity) and overflow to infinity.
+func parseDecimal(text string) (float64, bool) {
+	if !decimalPattern.MatchString(text) {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
 
 // oldVariables are the old and removed names every Snodra library refuses at startup, each with
 // its replacement (https://snodra.damoreira.com/docs/library-authors/configuration/#old-names).
@@ -49,9 +67,9 @@ var oldVariables = []env.Rename{
 //
 //   - SNODRA_SERVICE_NAME: [ServiceName]
 //   - SNODRA_INSTANCE_ID: [InstanceID] (default: a fresh random UUID)
-//   - SNODRA_SERVER_ADDRESS: [HubAddress], a comma-separated list of host:port ("static://" optional),
-//     or one dns:///name:port (default "static://snodra-server:7000" when no hub is configured
-//     yet)
+//   - SNODRA_SERVER_ADDRESS: [HubAddress], a comma-separated list of host:port ("static://" optional;
+//     an IPv6 literal in brackets), or one dns:///name:port (default "static://snodra-server:7000"
+//     when no hub is configured yet)
 //   - SNODRA_SERVER_ENABLED: [HubEnabled] (default true)
 //   - SNODRA_SERVER_STATUS_INTERVAL_MS: [StatusInterval], at least 1 ms (default 5 s)
 //   - SNODRA_SERVER_MAX_CONCURRENT_HANDLERS: [MaxConcurrentHandlers] (default 256)
@@ -67,7 +85,7 @@ var oldVariables = []env.Rename{
 //   - SNODRA_SERVER_RETRY_ENABLED: true sets [Retry] to the policy of
 //     SNODRA_SERVER_RETRY_MAX_ATTEMPTS (default 3, at least 1),
 //     SNODRA_SERVER_RETRY_INITIAL_BACKOFF_MS (100 ms), SNODRA_SERVER_RETRY_MULTIPLIER (2, a finite
-//     number of at least 1) and SNODRA_SERVER_RETRY_MAX_BACKOFF_MS (2 s); default false. The
+//     decimal number of at least 1) and SNODRA_SERVER_RETRY_MAX_BACKOFF_MS (2 s); default false. The
 //     policy variables are checked even when retry is off.
 //   - SNODRA_JWKS_URL, SNODRA_ISSUER: [JWKS] (the issuer is required with the URL; without a URL
 //     no token is an identity, and a guarded handler cannot be registered)
@@ -434,9 +452,9 @@ func (c *config) applySendEnv(r reader) error {
 		return err
 	}
 	if v, ok := r.value("SNODRA_SERVER_RETRY_MULTIPLIER"); ok {
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 1 {
-			return fmt.Errorf("snodra: SNODRA_SERVER_RETRY_MULTIPLIER must be a finite number of at least 1, got %q", v)
+		f, valid := parseDecimal(v)
+		if !valid || f < 1 {
+			return fmt.Errorf("snodra: SNODRA_SERVER_RETRY_MULTIPLIER must be a finite decimal number of at least 1, got %q", v)
 		}
 		p.Multiplier = f
 	}
