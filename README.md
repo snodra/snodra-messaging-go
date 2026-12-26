@@ -282,7 +282,10 @@ app, err := snodra.New(
 	snodra.FromEnv(),
 	snodra.OnNotice(func(n snodra.Notice) {
 		if n.Kind == snodra.NoticeDeprecated {
-			fmt.Printf("%s v%d is deprecated: %s (retires %v)\n", n.Type, n.PayloadVersion, n.Message, n.RetireAt)
+			fmt.Printf("%s v%d is deprecated: %s\n", n.Type, n.PayloadVersion, n.Message)
+			if !n.RetireAt.IsZero() { // the zero time: no retirement date
+				fmt.Printf("it retires at %s\n", n.RetireAt.Format(time.RFC3339))
+			}
 		}
 	}),
 )
@@ -291,6 +294,10 @@ app, err := snodra.New(
 Callbacks run one notice at a time on a goroutine of their own, never on the stream's read loop; one that panics is
 logged with its stack and the stream goes on. `App.Shutdown` waits at most 1 s for the notices still queued, then drops
 them. A notice never stops the instance: it keeps working. `snodratest.Hub.Notify` sends one in a test.
+
+For an `Instrumentation` of your own: the interface gained `NoticeReceived(kind, typ string)` in v0.25.0. An
+implementation that embeds `snodra.NopInstrumentation` (as the interface's documentation asks) keeps compiling and
+counts nothing until it implements the method; one that does not embed it must add the method.
 
 ## Documentation
 

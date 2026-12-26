@@ -292,7 +292,10 @@ func Example_notices() {
 		snodra.FromEnv(),
 		snodra.OnNotice(func(n snodra.Notice) {
 			if n.Kind == snodra.NoticeDeprecated {
-				fmt.Printf("%s v%d is deprecated: %s (retires %v)\n", n.Type, n.PayloadVersion, n.Message, n.RetireAt)
+				fmt.Printf("%s v%d is deprecated: %s\n", n.Type, n.PayloadVersion, n.Message)
+				if !n.RetireAt.IsZero() { // the zero time: no retirement date
+					fmt.Printf("it retires at %s\n", n.RetireAt.Format(time.RFC3339))
+				}
 			}
 		}),
 	)
