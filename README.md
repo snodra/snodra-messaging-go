@@ -130,14 +130,14 @@ streams, permits, retries and timeouts.
 ## Install
 
 ```sh
-go get github.com/snodra/snodra-messaging-go@v0.25.1
-go get github.com/snodra/snodra-messaging-go/observability@v0.25.1   # optional: OpenTelemetry
+go get github.com/snodra/snodra-messaging-go@v0.25.2
+go get github.com/snodra/snodra-messaging-go/observability@v0.25.2   # optional: OpenTelemetry
 
 # One event store and one message store, when the service publishes or handles events:
-go get github.com/snodra/snodra-messaging-go/kafka@v0.25.1           # Kafka event store, and partner topics
-go get github.com/snodra/snodra-messaging-go/rabbitmq@v0.25.1        # RabbitMQ Streams event store
-go get github.com/snodra/snodra-messaging-go/mongo@v0.25.1           # MongoDB message store
-go get github.com/snodra/snodra-messaging-go/sql@v0.25.1             # SQL message store (PostgreSQL, MySQL)
+go get github.com/snodra/snodra-messaging-go/kafka@v0.25.2           # Kafka event store, and partner topics
+go get github.com/snodra/snodra-messaging-go/rabbitmq@v0.25.2        # RabbitMQ Streams event store
+go get github.com/snodra/snodra-messaging-go/mongo@v0.25.2           # MongoDB message store
+go get github.com/snodra/snodra-messaging-go/sql@v0.25.2             # SQL message store (PostgreSQL, MySQL)
 ```
 
 The modules are on the Go module proxy and need Go 1.26 or later; the core depends only on gRPC and protobuf. The
