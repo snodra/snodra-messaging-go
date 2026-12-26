@@ -301,7 +301,7 @@ counts nothing until it implements the method; one that does not embed it must a
 
 ## Documentation
 
-The hub must be Snodra Server 0.8 or later: the library speaks the `hub.proto` of 0.10.0 (CI tests against 0.10.0),
+The hub must be Snodra Server 0.8 or later: the library speaks the `hub.proto` of 0.10.0 (CI tests against 0.11.1),
 whose additions since 0.8 an older hub never sends, and a 0.7 hub
 reports a dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and
 refuses a `Register` without contracts (this library declares them). Go generates its own schemas and the generators
