@@ -86,12 +86,17 @@ type Notice struct {
 	Event bool
 	// Message is the hub's human-readable text.
 	Message string
-	// RetireAt is when the contract is retired; the zero time without a retirement date.
+	// RetireAt is when the contract is retired; the zero time without a retirement date (a
+	// retire_at_ms of 0 or less, or past 9999-12-31T23:59:59.999Z, maxRetireAtMs).
 	RetireAt time.Time
 	// HubID is the hub that sent it: its RegisterAck.hub_id, or its address (host:port) before
 	// the stream's RegisterAck.
 	HubID string
 }
+
+// maxRetireAtMs is 9999-12-31T23:59:59.999Z in epoch milliseconds: a later retire_at_ms is no
+// retirement date, as in every library.
+const maxRetireAtMs = 253_402_300_799_999
 
 func noticeOf(n *hubpb.Notice, hubID string) Notice {
 	out := Notice{
@@ -103,7 +108,7 @@ func noticeOf(n *hubpb.Notice, hubID string) Notice {
 		Message:         n.GetMessage(),
 		HubID:           hubID,
 	}
-	if ms := n.GetRetireAtMs(); ms > 0 {
+	if ms := n.GetRetireAtMs(); ms > 0 && ms <= maxRetireAtMs {
 		out.RetireAt = time.UnixMilli(ms).UTC()
 	}
 	return out

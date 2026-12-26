@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -349,4 +350,16 @@ func TestShutdownStopsTheNoticeCallbacks(t *testing.T) {
 	within(t, time.Since(start), noticeDrainTimeout, noticeDrainTimeout+time.Second)
 	time.Sleep(100 * ms)
 	is(t, calls.Load(), int32(1))
+}
+
+func TestNoticeRetiringPastYear9999HasNoDate(t *testing.T) {
+	at := func(ms int64) time.Time { return noticeOf(&hubpb.Notice{RetireAtMs: ms}, "hub-1").RetireAt }
+	for _, ms := range []int64{253402300800000, math.MaxInt64, 0, -5} {
+		if got := at(ms); !got.IsZero() {
+			t.Errorf("retire_at_ms %d: want no date, got %v", ms, got)
+		}
+	}
+	if got, want := at(253402300799999), time.Date(9999, 12, 31, 23, 59, 59, 999_000_000, time.UTC); !got.Equal(want) {
+		t.Errorf("retire_at_ms 253402300799999: got %v, want %v", got, want)
+	}
 }
