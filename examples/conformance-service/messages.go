@@ -7,7 +7,7 @@ import (
 )
 
 // schemas are the shared schema files of the conformance contract (contract/overrides/ of
-// snodra-conformance, runner v0.6.0), byte for byte: the service declares them as its schemas.
+// snodra-conformance, runner v0.10.0), byte for byte: the service declares them as its schemas.
 //
 //go:embed schemas/*.schema.json
 var schemas embed.FS

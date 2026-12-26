@@ -124,7 +124,7 @@ streams, permits, retries and timeouts.
   `snodra.saga.command.failures`), their deadlines (`snodra.deadlines.fired`, `.due`) and the idempotent handlers'
   calls (`snodra.external.calls`), the hubs' notices (`snodra.hub.client.notices`); a handled request's server span, whose trace context the requests and events it
   sends carry.
-- **Checked by tests anyone can run**: the 39 checks of the conformance runner, the event-store and message-store
+- **Checked by tests anyone can run**: the 40 checks of the conformance runner, the event-store and message-store
   kits on every add-on, and an interop run in which one saga continues across services on shared stores.
 
 ## Install
