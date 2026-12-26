@@ -281,6 +281,36 @@ func TestShutdownWaitsForTheQueuedNoticesWithinTheBound(t *testing.T) {
 	is(t, started.Load(), atReturn)
 }
 
+// A callback the lane committed to just before the shutdown's wait ran out has started by the
+// time close returns: it counts as running, never as one starting after the shutdown.
+func TestACallbackCommittedBeforeTheStopStartsBeforeCloseReturns(t *testing.T) {
+	logs := &logRecorder{}
+	var started atomic.Int32
+	l := newNoticeLane([]func(Notice){func(Notice) { started.Add(1) }}, slog.New(logs))
+	gap := make(chan struct{})
+	l.beforeCall = func() {
+		close(gap)
+		time.Sleep(300 * ms) // close times out in here
+	}
+	l.received(Notice{Type: "t.Gap"})
+	<-gap
+	start := time.Now()
+	l.close(context.Background(), 50*ms)
+	// close waited for the committed callback to be entered (past the 300 ms gap), so it did not
+	// start after close returned.
+	within(t, time.Since(start), 250*ms, 2*s)
+	poll(t, func() bool { return started.Load() == 1 })
+	logs.mu.Lock()
+	for _, r := range logs.records {
+		if r.Message == noticesDropped {
+			is(t, attrOf(r, "running"), "1")
+			is(t, attrOf(r, "notices"), "0")
+		}
+	}
+	logs.mu.Unlock()
+	is(t, logs.count(slog.LevelDebug, noticesDropped), 1)
+}
+
 func TestShutdownDeliversTheQueuedNoticesWithinTheBound(t *testing.T) {
 	var finished atomic.Int32
 	l := newNoticeLane([]func(Notice){func(Notice) {

@@ -173,15 +173,25 @@ type noticeLane struct {
 
 	mu      sync.Mutex
 	queue   []Notice
-	running bool          // the goroutine was started
-	closed  bool          // nothing is queued any more
-	stopped bool          // no callback starts any more
-	wake    chan struct{} // a notice was queued, or the lane was closed (buffered)
-	done    chan struct{} // closed when the goroutine returned
+	running bool // the goroutine was started
+	closed  bool // nothing is queued any more
+	stopped bool // no callback starts any more
+	// inCall is set, under mu, by the same lock that found stopped false, and cleared when the
+	// callback returned; entered is set (and entering broadcast) right before the callback is
+	// called. A callback the lane committed to before close set stopped counts as running: close
+	// waits until it has entered (no user code runs in between), so none starts after close.
+	inCall, entered bool
+	entering        *sync.Cond // on mu
+	// beforeCall, when set (tests), runs between the commitment to a callback and its call.
+	beforeCall func()
+	wake       chan struct{} // a notice was queued, or the lane was closed (buffered)
+	done       chan struct{} // closed when the goroutine returned
 }
 
 func newNoticeLane(callbacks []func(Notice), log *slog.Logger) *noticeLane {
-	return &noticeLane{callbacks: callbacks, log: log, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	l := &noticeLane{callbacks: callbacks, log: log, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	l.entering = sync.NewCond(&l.mu)
+	return l
 }
 
 func (l *noticeLane) signal() {
@@ -232,12 +242,23 @@ func (l *noticeLane) deliver() {
 		l.mu.Unlock()
 		for i, f := range l.callbacks {
 			l.mu.Lock()
-			stopped := l.stopped
-			l.mu.Unlock()
-			if stopped {
+			if l.stopped {
+				l.mu.Unlock()
 				return
 			}
+			l.inCall = true
+			l.mu.Unlock()
+			if l.beforeCall != nil {
+				l.beforeCall()
+			}
+			l.mu.Lock()
+			l.entered = true
+			l.entering.Broadcast()
+			l.mu.Unlock()
 			l.call(i, f, n)
+			l.mu.Lock()
+			l.inCall, l.entered = false, false
+			l.mu.Unlock()
 		}
 	}
 }
@@ -257,7 +278,9 @@ func (l *noticeLane) call(i int, f func(Notice), n Notice) {
 // close queues nothing more and gives the queued notices at most bound (less when ctx ends
 // first) to be delivered: past it the lane starts no callback any more (one already running is
 // not interrupted) and drops the rest, logged at debug with their count. Once it returns, no
-// callback starts.
+// callback starts: the stop is decided under the lock the lane takes before each callback, so a
+// callback is either committed to before it, and then entered before close returns (counted as
+// running, "running" in the log), or never called.
 func (l *noticeLane) close(ctx context.Context, bound time.Duration) {
 	l.mu.Lock()
 	l.closed = true
@@ -277,8 +300,14 @@ func (l *noticeLane) close(ctx context.Context, bound time.Duration) {
 	}
 	l.mu.Lock()
 	l.stopped = true
-	left := len(l.queue)
+	left, busy := len(l.queue), 0
+	if l.inCall {
+		busy = 1
+	}
+	for l.inCall && !l.entered {
+		l.entering.Wait()
+	}
 	l.queue = nil
 	l.mu.Unlock()
-	l.log.Debug(noticesDropped, "notices", left, "waited", DurationText(bound))
+	l.log.Debug(noticesDropped, "notices", left, "running", busy, "waited", DurationText(bound))
 }
