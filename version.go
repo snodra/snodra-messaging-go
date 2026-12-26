@@ -1,7 +1,7 @@
 package snodra
 
 // Version is the version of this library.
-const Version = "0.24.1"
+const Version = "0.25.0"
 
 // clientVersion is the identity the library announces to the hub.
 func clientVersion() string { return "snodra-messaging-go/" + Version }
