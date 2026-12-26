@@ -586,6 +586,9 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 	var rollCheck <-chan time.Time
 	var rollUntil time.Time
 	rolling := false
+	// The notices logged on this stream, and the hub they name: its address until the ack.
+	noticesLogged := map[noticeKey]struct{}{}
+	noticeHub := c.address
 
 	for {
 		select {
@@ -620,6 +623,7 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 						watchSilence, lastEcho, unanswered = true, ackedAt, 0
 					}
 					c.wentLive(ref, k.RegisterAck, interval, sr.identity)
+					noticeHub = hubIDOf(k.RegisterAck.GetHubId(), c.address)
 					if p := c.app.tokens; p != nil { // a token published since the Register
 						tok, _ := p.follow()
 						c.followToken(ref, true, tok)
@@ -643,6 +647,9 @@ func (c *hubConn) serve(sr *streamRun) (reached bool, err error) {
 			case *hubpb.ServerMessage_Control:
 				// Off this read loop, one at a time per processor; the reply goes back on ref.
 				c.app.control.enqueue(k.Control, ref)
+			case *hubpb.ServerMessage_Notice:
+				// Before the ack as after it; the callbacks run off this read loop.
+				c.notice(k.Notice, noticeHub, noticesLogged)
 			default:
 				c.app.route(m)
 			}

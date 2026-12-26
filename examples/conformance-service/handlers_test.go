@@ -30,11 +30,12 @@ func started(t *testing.T, e env) (*snodra.App, *fakehub.Hub, *fakehub.Stream) {
 	t.Helper()
 	hub := fakehub.Start(t)
 	e.hubs = []string{hub.Addr()}
-	app, err := snodra.New(append(e.options(), snodra.ReconnectBackoff(50*time.Millisecond, 200*time.Millisecond))...)
+	n := newNotices()
+	app, err := snodra.New(append(e.options(), snodra.ReconnectBackoff(50*time.Millisecond, 200*time.Millisecond), snodra.OnNotice(n.keep))...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registerHandlers(app, e); err != nil {
+	if err := registerHandlers(app, e, n); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {
@@ -171,6 +172,44 @@ func TestViewExposesTheLastRejection(t *testing.T) {
 	v := decode(t, call(t, s, hubpb.RequestKind_QUERY, "conformance.View", `{}`, nil))
 	if v["lastRejection"] != "PERMISSION_DENIED: conformance refusal 4: permission denied" || v["retry"] != false {
 		t.Fatalf("View %v", v)
+	}
+}
+
+// View lists the hub notices received: oldest first, at most 16, kind in lower case.
+func TestViewListsNotices(t *testing.T) {
+	app, _, s := started(t, env{service: "conformance-go", instance: "i-1", capacity: 4})
+	s.Ack(t, fakehub.Ack("hub-1"))
+	ready(t, app)
+	const qry = hubpb.RequestKind_QUERY
+	if v := decode(t, call(t, s, qry, "conformance.View", `{}`, nil)); fmt.Sprint(v["notices"]) != "[]" {
+		t.Fatalf("View without a notice %v", v)
+	}
+	kinds := []hubpb.NoticeKind{hubpb.NoticeKind_NOTICE_KIND_DEPRECATED, hubpb.NoticeKind_NOTICE_KIND_INCOMPATIBLE, 9}
+	for n := 1; n <= 18; n++ {
+		s.Send(t, &hubpb.ServerMessage{Message: &hubpb.ServerMessage_Notice{Notice: &hubpb.Notice{
+			Kind: kinds[n%3], Type: fmt.Sprintf("conformance.T%d", n), PayloadVersion: uint32(n),
+			ResponseVersion: uint32(n % 2), Event: n%2 == 0, Message: fmt.Sprintf("notice %d", n), RetireAtMs: int64(n)}}})
+	}
+	var notices []any
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		v := decode(t, call(t, s, qry, "conformance.View", `{}`, nil))
+		notices, _ = v["notices"].([]any)
+		if len(notices) == 16 && notices[15].(map[string]any)["type"] == "conformance.T18" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("View %v", v)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	got, _ := json.Marshal(notices[:3])
+	// Keys sorted: the answer was decoded into maps.
+	want := `[{"event":false,"kind":"deprecated","message":"notice 3","payloadVersion":3,"responseVersion":1,"type":"conformance.T3"},` +
+		`{"event":true,"kind":"incompatible","message":"notice 4","payloadVersion":4,"responseVersion":0,"type":"conformance.T4"},` +
+		`{"event":false,"kind":"unknown","message":"notice 5","payloadVersion":5,"responseVersion":1,"type":"conformance.T5"}]`
+	if string(got) != want {
+		t.Fatalf("notices\n%s\nwant\n%s", got, want)
 	}
 }
 

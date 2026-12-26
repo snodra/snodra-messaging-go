@@ -221,6 +221,7 @@ func TestEveryDescriptionIsRusts(t *testing.T) {
 	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
 	i.RequestDone("command", "t", "ok", time.Millisecond)
 	i.ObserveGauges(func() snodra.Gauges { return snodra.Gauges{} })
+	i.NoticeReceived("deprecated", "t")
 	got := collect(t, reader)
 	for name, want := range map[string]string{
 		"snodra.hub.client.request.duration":           "Commands and queries sent through the hub, from the call to its result (retries included), per kind, type and outcome",
@@ -229,6 +230,7 @@ func TestEveryDescriptionIsRusts(t *testing.T) {
 		"snodra.hub.client.token.fetches":              "Access token fetches by result",
 		"snodra.hub.client.certificate.rotations":      "Client certificate pairs adopted from the files",
 		"snodra.hub.client.credentials.refreshes.sent": "ClientMessage.credentials written to the hubs",
+		"snodra.hub.client.notices":                    "Notices received from the hubs about a contract this instance uses, per kind (deprecated, incompatible, unknown) and type",
 	} {
 		is(t, got[name].Description, want)
 	}
@@ -612,4 +614,27 @@ func TestTheInstrumentationAsksForTheSagaCount(t *testing.T) {
 	c, ok := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider())).(snodra.SagaCounter)
 	is(t, ok, true)
 	is(t, c.CountsSagas(), true)
+}
+
+// snodra.hub.client.notices counts the hub notices by kind and type; its series start with their
+// first notice (type is a contract this instance uses, unknown in advance).
+func TestNoticesAreCountedByKindAndType(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	i := observability.New(observability.WithMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))))
+	if m, ok := collect(t, reader)["snodra.hub.client.notices"]; ok && len(attributeSets(m)) > 0 {
+		t.Fatal("snodra.hub.client.notices has a series before its first notice")
+	}
+	i.NoticeReceived("deprecated", "orders.PlaceOrder")
+	i.NoticeReceived("deprecated", "orders.PlaceOrder")
+	i.NoticeReceived("incompatible", "orders.OrderPlaced")
+	i.NoticeReceived("unknown", "orders.PlaceOrder")
+	m := collect(t, reader)["snodra.hub.client.notices"]
+	is(t, m.Unit, "")
+	is(t, m.Data.(metricdata.Sum[int64]).IsMonotonic, true)
+	is(t, keys(t, attributeSets(m)), "kind,type")
+	points := sumPoints(t, m)
+	is(t, len(points), 3)
+	is(t, points[distinct("kind", "deprecated", "type", "orders.PlaceOrder")], 2)
+	is(t, points[distinct("kind", "incompatible", "type", "orders.OrderPlaced")], 1)
+	is(t, points[distinct("kind", "unknown", "type", "orders.PlaceOrder")], 1)
 }

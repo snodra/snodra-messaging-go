@@ -16,12 +16,13 @@ type service struct {
 	env     env
 	ops     *operations                         // the asynchronous conformance.Send calls
 	watches *snodra.Updates[Watch, WatchUpdate] // the conformance.Watch subscriptions served here
+	notices *notices                            // the hub notices received (snodra.OnNotice)
 }
 
 // registerHandlers registers every type of the conformance contract the service handles so
-// far, as an application would.
-func registerHandlers(app *snodra.App, e env) error {
-	s := &service{app: app, env: e, ops: newOperations()}
+// far, as an application would; n holds the notices the app hands to its OnNotice callback.
+func registerHandlers(app *snodra.App, e env, n *notices) error {
+	s := &service{app: app, env: e, ops: newOperations(), notices: n}
 	watches, err := snodra.SubscriptionQueryHandler[Watch, WatchInitial, WatchUpdate](app, func(_ context.Context, m Watch) (WatchInitial, error) {
 		return WatchInitial{Topic: m.Topic, Value: 0, InstanceID: e.instance}, nil
 	})
@@ -163,6 +164,7 @@ func (s *service) view(context.Context, View) (ViewAnswer, error) {
 		HubIDs:              s.app.HubIDs(),
 		SubscriptionsServed: s.app.SubscriptionsServed(),
 		Retry:               s.env.retry != nil,
+		Notices:             s.notices.view(),
 	}
 	if a.HubIDs == nil {
 		a.HubIDs = []string{}

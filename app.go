@@ -102,6 +102,7 @@ type App struct {
 	identity    *identityResolver
 	tokens      *tokenProvider // the access tokens towards the hubs; nil without JWT
 	tel         *telemetry     // what the library reports; never nil
+	notices     *noticeLane    // the hub notices' callbacks
 	gaugesEnded atomic.Bool    // Shutdown finished: the gauges read zeros
 	certMu      sync.Mutex
 	certSeen    map[string]struct{} // the client certificates any hub presented, for the rotation count
@@ -202,6 +203,7 @@ func New(opts ...Option) (*App, error) {
 		tokens:         tokens,
 		deadLetterKick: make(chan struct{}, 1),
 		certCurrent:    cfg.certAtNew,
+		notices:        newNoticeLane(cfg.noticeCallbacks, log),
 	}
 	app.control = newControlPlane(app)
 	return app, nil
@@ -812,6 +814,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 	// Every wait of a connection also watches killed, so they end at once; the grace only
 	// keeps a defect there from holding Shutdown past its deadline.
 	_ = waitAll(context.Background(), killGrace, dones(conns))
+	// The streams are gone: no notice comes any more.
+	a.notices.close(ctx, noticeDrainTimeout)
 	a.mu.Lock()
 	a.stopErr = err
 	a.mu.Unlock()

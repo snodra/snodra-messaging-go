@@ -190,6 +190,23 @@ func (r *Router) Control(ctx context.Context, instanceID string, req *hubpb.Cont
 	}
 }
 
+// Notify writes n to the live stream of instanceID.
+func (r *Router) Notify(instanceID string, n *hubpb.Notice) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var target *session
+	for _, s := range r.sessions {
+		if s.registered && s.instance == instanceID {
+			target = s
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("no live stream of instance %s", instanceID)
+	}
+	target.out.push(&hubpb.ServerMessage{Message: &hubpb.ServerMessage_Notice{Notice: n}})
+	return nil
+}
+
 type controlWait struct {
 	s     *session
 	reply chan *hubpb.ControlReply

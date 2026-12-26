@@ -106,6 +106,10 @@ type Instrumentation interface {
 	// "FAILED", "UNKNOWN_OUTCOME" or "EXHAUSTED"); also a saga's event the outbox refused, under
 	// the event's type with the reason "INVALID".
 	SagaCommandFailure(commandType, reason string)
+	// NoticeReceived records one notice a hub sent about a contract this instance uses (see
+	// [OnNotice]): kind is "deprecated", "incompatible" or "unknown" (a kind a later hub added),
+	// typ the contract's message type.
+	NoticeReceived(kind, typ string)
 }
 
 // A GaugesStopper is an Instrumentation that wants to know when the gauges it was given by
@@ -222,6 +226,7 @@ func (NopInstrumentation) SagaEvent(string, string)                   {}
 func (NopInstrumentation) DeadlineFired(string)                       {}
 func (NopInstrumentation) ExternalCall(string, string)                {}
 func (NopInstrumentation) SagaCommandFailure(string, string)          {}
+func (NopInstrumentation) NoticeReceived(string, string)              {}
 
 // Telemetry reports what the library does to i, for example the one of the observability module of this
 // repository. See [Instrumentation]. A nil i is the default, [NopInstrumentation].
@@ -531,6 +536,15 @@ func (t *telemetry) sagaCommandFailure(commandType string, reason FailureReason)
 	}
 	defer t.guard("SagaCommandFailure")
 	t.i.SagaCommandFailure(commandType, string(reason))
+}
+
+// noticeReceived reports a hub notice of kind about the contract of typ.
+func (t *telemetry) noticeReceived(kind, typ string) {
+	if !t.enabled() {
+		return
+	}
+	defer t.guard("NoticeReceived")
+	t.i.NoticeReceived(kind, typ)
 }
 
 // refusedOrCancelled is true for an error that records no call: the caller's own cancellation,

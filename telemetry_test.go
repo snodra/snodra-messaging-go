@@ -410,6 +410,7 @@ func (panicking) SagaEvent(string, string)          { panic("SagaEvent") }
 func (panicking) DeadlineFired(string)              { panic("DeadlineFired") }
 func (panicking) ExternalCall(string, string)       { panic("ExternalCall") }
 func (panicking) SagaCommandFailure(string, string) { panic("SagaCommandFailure") }
+func (panicking) NoticeReceived(string, string)     { panic("NoticeReceived") }
 
 func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	logs := &logRecorder{}
@@ -433,6 +434,7 @@ func TestAPanickingImplementationIsRecoveredAndLoggedOnce(t *testing.T) {
 	app.tel.deadlineFired("timeout")
 	app.tel.externalCall("orders.Charge", externalSucceeded)
 	app.tel.sagaCommandFailure("orders.ResolveOrder", FailureDenied)
+	app.tel.noticeReceived("deprecated", "orders.PlaceOrder")
 	// A direct call has no peer to answer: it is sent, its record panics, the call returns.
 	sent := async(func() (Empty, error) { return Send[Empty](ctxWithin(t, 5*time.Second), app.Commands(), PlaceOrder{}) })
 	s.Send(t, replyTo(s.RecvRequest(t).GetId(), `{}`))

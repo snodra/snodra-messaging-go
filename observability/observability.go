@@ -30,6 +30,7 @@ const (
 	tokenFetches         = "snodra.hub.client.token.fetches"
 	certificateRotations = "snodra.hub.client.certificate.rotations"
 	credentialsRefreshes = "snodra.hub.client.credentials.refreshes.sent"
+	notices              = "snodra.hub.client.notices"
 	outboxPublished      = "snodra.outbox.published"
 	outboxPending        = "snodra.outbox.pending"
 	outboxOldestAge      = "snodra.outbox.oldest.age"
@@ -97,6 +98,7 @@ type instrumentation struct {
 	tokens    metric.Int64Counter
 	rotations metric.Int64Counter
 	refreshes metric.Int64Counter
+	notices   metric.Int64Counter
 	published metric.Int64Counter
 	consumed  metric.Int64Counter
 	handled   metric.Float64Histogram
@@ -126,10 +128,11 @@ type lagKey struct{ processor, segment string }
 // that off, pass WithPropagator(propagation.NewCompositeTextMapPropagator()), which is used as
 // given.
 //
-// The hub-client counter series exist at 0 from the start, and both outcomes of
-// snodra.outbox.published from the relay's first count of the outbox, so a rate or increase sees
-// the first event. A snodra.events.consumed series starts with its first record, a saga counter's
-// series with its first count.
+// The hub-client counter series exist at 0 from the start (but snodra.hub.client.notices, whose
+// series start with their first notice), and both outcomes of snodra.outbox.published from the
+// relay's first count of the outbox, so a rate or increase sees the first event. A
+// snodra.events.consumed series starts with its first record, a saga counter's series with its
+// first count.
 func New(opts ...Option) snodra.Instrumentation {
 	var o options
 	for _, opt := range opts {
@@ -160,6 +163,8 @@ func New(opts ...Option) snodra.Instrumentation {
 		metric.WithDescription("Client certificate pairs adopted from the files"))
 	i.refreshes, _ = i.meter.Int64Counter(credentialsRefreshes,
 		metric.WithDescription("ClientMessage.credentials written to the hubs"))
+	i.notices, _ = i.meter.Int64Counter(notices,
+		metric.WithDescription("Notices received from the hubs about a contract this instance uses, per kind (deprecated, incompatible, unknown) and type"))
 	i.published, _ = i.meter.Int64Counter(outboxPublished,
 		metric.WithDescription("Outbox send attempts by outcome"))
 	i.consumed, _ = i.meter.Int64Counter(eventsConsumed,
@@ -263,6 +268,12 @@ func (i *instrumentation) SagaCommandFailure(commandType, reason string) {
 	i.failures.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
 		attribute.String("type", commandType),
 		attribute.String("reason", reason))))
+}
+
+func (i *instrumentation) NoticeReceived(kind, typ string) {
+	i.notices.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("kind", kind),
+		attribute.String("type", typ))))
 }
 
 // gauges are the observable instruments, all read by one callback.

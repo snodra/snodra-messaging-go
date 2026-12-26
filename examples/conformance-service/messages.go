@@ -451,4 +451,17 @@ type ViewAnswer struct {
 	LastRejection       *string  `json:"lastRejection"`
 	SubscriptionsServed int      `json:"subscriptionsServed"`
 	Retry               bool     `json:"retry"`
+	// Notices are the hub notices received, oldest first, at most 16.
+	Notices []NoticeView `json:"notices"`
+}
+
+// NoticeView is one hub notice in the answer of View; Kind is "deprecated", "incompatible" or
+// "unknown".
+type NoticeView struct {
+	Kind            string `json:"kind"`
+	Type            string `json:"type"`
+	PayloadVersion  uint32 `json:"payloadVersion"`
+	ResponseVersion uint32 `json:"responseVersion"`
+	Event           bool   `json:"event"`
+	Message         string `json:"message"`
 }

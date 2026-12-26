@@ -100,14 +100,15 @@ streams, permits, retries and timeouts.
   expected and what it found; `snodratest.NewInMemory` runs the service's app on the in-memory stores without a hub,
   publishes events to it and reads back what it published, its dead letters and its processed markers;
   `snodratest.NewHub` is an in-process hub on a loopback port that routes commands and queries (point,
-  scatter-gather, streaming, subscription) between the services connected to it, with `Registered` and `Control`
-  (a processor control request to one instance), so services are tested against each other without a container.
+  scatter-gather, streaming, subscription) between the services connected to it, with `Registered`, `Control`
+  (a processor control request to one instance) and `Notify` (a hub notice), so services are tested against each other without a container.
 - **Settings**: every setting is an option and a `SNODRA_*` variable that `FromEnv` reads, with the shared defaults:
   the hub connection, the events (`SubscriptionPrefix`, the outbox relay, the consumer, the dead letters), the sagas
   (`SagasEnabled`, `SagasMaxAttempts`, `SagasRelay`), the deadlines (`Deadlines`) and the idempotent calls
   (`ExternalCallsLease`). Each add-on's `FromEnv` reads its connection and, for the message stores, the retentions;
   the RabbitMQ Streams one also a password file, a load balancer and the CA files (TLS needs one).
-- **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown.
+- **The hub connection**: registration, heartbeats, reconnects, flow control, several hubs and an ordered shutdown;
+  the hubs' notices about a deprecated or incompatible contract are logged, counted and passed to `OnNotice`.
   `App.Ready` waits until every hub acknowledged the registration and fails at once with a
   `RegistrationRejectedError` when one refuses it; `App.HandlersInFlight` and `App.AwaitHandlersIdle` tell the
   requests being served.
@@ -121,7 +122,7 @@ streams, permits, retries and timeouts.
   (`snodra.processor.state`, `snodra.processor.lag`), the dead letters (`snodra.dead.letters`), the sagas
   (`snodra.sagas.started`, `.ended`, `.active`, `snodra.saga.events`, `snodra.saga.dispatch.pending`,
   `snodra.saga.command.failures`), their deadlines (`snodra.deadlines.fired`, `.due`) and the idempotent handlers'
-  calls (`snodra.external.calls`); a handled request's server span, whose trace context the requests and events it
+  calls (`snodra.external.calls`), the hubs' notices (`snodra.hub.client.notices`); a handled request's server span, whose trace context the requests and events it
   sends carry.
 - **Checked by tests anyone can run**: the 39 checks of the conformance runner, the event-store and message-store
   kits on every add-on, and an interop run in which one saga continues across services on shared stores.
@@ -266,9 +267,35 @@ The service's own code works the dead letters and the pause as the hub's dashboa
 every instance. It also works the parked saga events, which the dashboard does not: `app.SagaFailures().Retry(ctx, id)`
 applies a parked saga event once.
 
+## Hub notices
+
+A hub with the `snodra-catalog` add-on tells an instance when a contract it sends, serves or consumes is deprecated or
+breaks its type's compatibility policy (`ServerMessage.notice`). The library logs each one at WARN, once per (kind, type,
+payload version, response version, event) per stream session, naming the hub, the contract and the hub's message; counts it
+with `Instrumentation.NoticeReceived`, which the `observability` module exports as `snodra.hub.client.notices{kind,type}`
+(`kind` = `deprecated`, `incompatible`, or `unknown` for a kind a later hub added); and hands it to every `OnNotice`
+callback:
+
+```go
+app, err := snodra.New(
+	snodra.ServiceName("orders-service"),
+	snodra.FromEnv(),
+	snodra.OnNotice(func(n snodra.Notice) {
+		if n.Kind == snodra.NoticeDeprecated {
+			fmt.Printf("%s v%d is deprecated: %s (retires %v)\n", n.Type, n.PayloadVersion, n.Message, n.RetireAt)
+		}
+	}),
+)
+```
+
+Callbacks run one notice at a time on a goroutine of their own, never on the stream's read loop; one that panics is
+logged with its stack and the stream goes on. `App.Shutdown` waits at most 1 s for the notices still queued, then drops
+them. A notice never stops the instance: it keeps working. `snodratest.Hub.Notify` sends one in a test.
+
 ## Documentation
 
-The hub must be Snodra Server 0.8 or later: the library speaks its `hub.proto` (CI tests against 0.8.0), and a 0.7 hub
+The hub must be Snodra Server 0.8 or later: the library speaks the `hub.proto` of 0.10.0 (CI tests against 0.10.0),
+whose additions since 0.8 an older hub never sends, and a 0.7 hub
 reports a dead-letter retry the library answers `Skipped` as a failure. The hub's schema catalogue is on by default and
 refuses a `Register` without contracts (this library declares them). Go generates its own schemas and the generators
 of the libraries differ, so a service in another language that serves the same type must declare the same

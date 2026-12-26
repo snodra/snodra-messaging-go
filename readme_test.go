@@ -25,7 +25,7 @@ var readmeModules = []string{"observability", "kafka", "rabbitmq", "mongo", "sql
 
 var readmeSections = []string{
 	"What it is", "Install", "Add-ons", "A message type", "A handler", "An event",
-	"Documentation", "Contributing", "Releases", "License",
+	"Hub notices", "Documentation", "Contributing", "Releases", "License",
 }
 
 var moduleReadmeSections = []string{"What it is", "Install", "Usage", "Documentation", "Contributing", "Releases", "License"}

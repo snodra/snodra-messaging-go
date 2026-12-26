@@ -28,6 +28,7 @@ type config struct {
 	codec            PayloadCodec
 	timings          timings
 	telemetry        Instrumentation // nil: nothing is reported
+	noticeCallbacks  []func(Notice)  // the OnNotice callbacks, in order
 
 	defaultTimeout time.Duration    // the sends' timeout when a call chooses none; 0: none
 	retry          *RetryPolicy     // the sends' retry policy; nil: no retry

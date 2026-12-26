@@ -26,7 +26,7 @@ import (
 // request names one, at most 60 s); a handler that leaves fails what it held with
 // HANDLER_DISCONNECTED. Routing keys are not hashed (a keyed command goes round-robin like any
 // other); there is no access control, no eviction on missed heartbeats and no owner grace period.
-// [Hub.Control] sends a processor control request to one instance.
+// [Hub.Control] sends a processor control request to one instance, [Hub.Notify] a hub notice.
 //
 // The hub stops when the test ends (t.Cleanup): the apps connected to it lose their streams.
 type Hub struct {
@@ -60,6 +60,34 @@ func (h *Hub) Control(ctx context.Context, instanceID string, request ControlReq
 		return ControlResponse{}, fmt.Errorf("snodratest: control: %w", err)
 	}
 	return responseOf(reply), nil
+}
+
+// Notify sends n to the instance instanceID, as a hub with the snodra-catalog add-on does when a
+// contract the instance uses is deprecated or incompatible (see snodra.OnNotice); the hub sends
+// none by itself. n.HubID is ignored (the instance names this hub), a zero n.RetireAt is no
+// retirement date and snodra.NoticeUnknown is sent as NOTICE_KIND_UNSPECIFIED. It fails when the
+// instance is not connected.
+func (h *Hub) Notify(instanceID string, n snodra.Notice) error {
+	wire := &hubpb.Notice{
+		Type:            n.Type,
+		PayloadVersion:  n.PayloadVersion,
+		ResponseVersion: n.ResponseVersion,
+		Event:           n.Event,
+		Message:         n.Message,
+	}
+	switch n.Kind {
+	case snodra.NoticeDeprecated:
+		wire.Kind = hubpb.NoticeKind_NOTICE_KIND_DEPRECATED
+	case snodra.NoticeIncompatible:
+		wire.Kind = hubpb.NoticeKind_NOTICE_KIND_INCOMPATIBLE
+	}
+	if !n.RetireAt.IsZero() {
+		wire.RetireAtMs = n.RetireAt.UnixMilli()
+	}
+	if err := h.r.Notify(instanceID, wire); err != nil {
+		return fmt.Errorf("snodratest: notify: %w", err)
+	}
+	return nil
 }
 
 // ControlAction is what a [ControlRequest] asks of a processor.

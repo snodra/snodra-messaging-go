@@ -24,7 +24,7 @@ func TestTheDeclaredContractsAreTheSharedSchemaFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registerHandlers(app, e); err != nil {
+	if err := registerHandlers(app, e, newNotices()); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.Start(context.Background()); err != nil {

@@ -456,6 +456,164 @@ func (ErrorCode) EnumDescriptor() ([]byte, []int) {
 	return file_hub_proto_rawDescGZIP(), []int{5}
 }
 
+type CatalogChangeOp int32
+
+const (
+	CatalogChangeOp_CATALOG_CHANGE_OP_UNSPECIFIED CatalogChangeOp = 0
+	CatalogChangeOp_CATALOG_CHANGE_OP_ADDED       CatalogChangeOp = 1
+	// The last instance serving it left.
+	CatalogChangeOp_CATALOG_CHANGE_OP_REMOVED CatalogChangeOp = 2
+	// Services, instances or lifecycle changed.
+	CatalogChangeOp_CATALOG_CHANGE_OP_CHANGED CatalogChangeOp = 3
+	// The initial snapshot is complete; no subject.
+	CatalogChangeOp_CATALOG_CHANGE_OP_SYNCED CatalogChangeOp = 4
+)
+
+// Enum value maps for CatalogChangeOp.
+var (
+	CatalogChangeOp_name = map[int32]string{
+		0: "CATALOG_CHANGE_OP_UNSPECIFIED",
+		1: "CATALOG_CHANGE_OP_ADDED",
+		2: "CATALOG_CHANGE_OP_REMOVED",
+		3: "CATALOG_CHANGE_OP_CHANGED",
+		4: "CATALOG_CHANGE_OP_SYNCED",
+	}
+	CatalogChangeOp_value = map[string]int32{
+		"CATALOG_CHANGE_OP_UNSPECIFIED": 0,
+		"CATALOG_CHANGE_OP_ADDED":       1,
+		"CATALOG_CHANGE_OP_REMOVED":     2,
+		"CATALOG_CHANGE_OP_CHANGED":     3,
+		"CATALOG_CHANGE_OP_SYNCED":      4,
+	}
+)
+
+func (x CatalogChangeOp) Enum() *CatalogChangeOp {
+	p := new(CatalogChangeOp)
+	*p = x
+	return p
+}
+
+func (x CatalogChangeOp) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CatalogChangeOp) Descriptor() protoreflect.EnumDescriptor {
+	return file_hub_proto_enumTypes[6].Descriptor()
+}
+
+func (CatalogChangeOp) Type() protoreflect.EnumType {
+	return &file_hub_proto_enumTypes[6]
+}
+
+func (x CatalogChangeOp) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CatalogChangeOp.Descriptor instead.
+func (CatalogChangeOp) EnumDescriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{6}
+}
+
+type ContractLifecycle int32
+
+const (
+	ContractLifecycle_CONTRACT_LIFECYCLE_ACTIVE     ContractLifecycle = 0
+	ContractLifecycle_CONTRACT_LIFECYCLE_DEPRECATED ContractLifecycle = 1
+	ContractLifecycle_CONTRACT_LIFECYCLE_RETIRED    ContractLifecycle = 2
+)
+
+// Enum value maps for ContractLifecycle.
+var (
+	ContractLifecycle_name = map[int32]string{
+		0: "CONTRACT_LIFECYCLE_ACTIVE",
+		1: "CONTRACT_LIFECYCLE_DEPRECATED",
+		2: "CONTRACT_LIFECYCLE_RETIRED",
+	}
+	ContractLifecycle_value = map[string]int32{
+		"CONTRACT_LIFECYCLE_ACTIVE":     0,
+		"CONTRACT_LIFECYCLE_DEPRECATED": 1,
+		"CONTRACT_LIFECYCLE_RETIRED":    2,
+	}
+)
+
+func (x ContractLifecycle) Enum() *ContractLifecycle {
+	p := new(ContractLifecycle)
+	*p = x
+	return p
+}
+
+func (x ContractLifecycle) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ContractLifecycle) Descriptor() protoreflect.EnumDescriptor {
+	return file_hub_proto_enumTypes[7].Descriptor()
+}
+
+func (ContractLifecycle) Type() protoreflect.EnumType {
+	return &file_hub_proto_enumTypes[7]
+}
+
+func (x ContractLifecycle) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ContractLifecycle.Descriptor instead.
+func (ContractLifecycle) EnumDescriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{7}
+}
+
+type NoticeKind int32
+
+const (
+	NoticeKind_NOTICE_KIND_UNSPECIFIED NoticeKind = 0
+	// A contract this instance sends or serves is deprecated.
+	NoticeKind_NOTICE_KIND_DEPRECATED NoticeKind = 1
+	// A contract this instance registered breaks its type's compatibility policy.
+	NoticeKind_NOTICE_KIND_INCOMPATIBLE NoticeKind = 2
+)
+
+// Enum value maps for NoticeKind.
+var (
+	NoticeKind_name = map[int32]string{
+		0: "NOTICE_KIND_UNSPECIFIED",
+		1: "NOTICE_KIND_DEPRECATED",
+		2: "NOTICE_KIND_INCOMPATIBLE",
+	}
+	NoticeKind_value = map[string]int32{
+		"NOTICE_KIND_UNSPECIFIED":  0,
+		"NOTICE_KIND_DEPRECATED":   1,
+		"NOTICE_KIND_INCOMPATIBLE": 2,
+	}
+)
+
+func (x NoticeKind) Enum() *NoticeKind {
+	p := new(NoticeKind)
+	*p = x
+	return p
+}
+
+func (x NoticeKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (NoticeKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_hub_proto_enumTypes[8].Descriptor()
+}
+
+func (NoticeKind) Type() protoreflect.EnumType {
+	return &file_hub_proto_enumTypes[8]
+}
+
+func (x NoticeKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use NoticeKind.Descriptor instead.
+func (NoticeKind) EnumDescriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{8}
+}
+
 // Everything a service instance can send to the hub.
 type ClientMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -723,6 +881,7 @@ type ServerMessage struct {
 	//	*ServerMessage_Flow
 	//	*ServerMessage_Cancel
 	//	*ServerMessage_Control
+	//	*ServerMessage_Notice
 	Message       isServerMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -855,6 +1014,15 @@ func (x *ServerMessage) GetControl() *ControlRequest {
 	return nil
 }
 
+func (x *ServerMessage) GetNotice() *Notice {
+	if x != nil {
+		if x, ok := x.Message.(*ServerMessage_Notice); ok {
+			return x.Notice
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Message interface {
 	isServerMessage_Message()
 }
@@ -909,6 +1077,11 @@ type ServerMessage_Control struct {
 	Control *ControlRequest `protobuf:"bytes,10,opt,name=control,proto3,oneof"`
 }
 
+type ServerMessage_Notice struct {
+	// Something about a contract this instance uses (see Notice). Informational.
+	Notice *Notice `protobuf:"bytes,11,opt,name=notice,proto3,oneof"`
+}
+
 func (*ServerMessage_Request) isServerMessage_Message() {}
 
 func (*ServerMessage_Reply) isServerMessage_Message() {}
@@ -928,6 +1101,8 @@ func (*ServerMessage_Flow) isServerMessage_Message() {}
 func (*ServerMessage_Cancel) isServerMessage_Message() {}
 
 func (*ServerMessage_Control) isServerMessage_Message() {}
+
+func (*ServerMessage_Notice) isServerMessage_Message() {}
 
 // Announces what this instance handles. Must be the first message on the stream. A later
 // Register on the same stream replaces the previous registration (used when handlers are added
@@ -4773,7 +4948,16 @@ type CatalogEntry struct {
 	// Every service serving this contract, sorted.
 	Services []string `protobuf:"bytes,7,rep,name=services,proto3" json:"services,omitempty"`
 	// Every instance serving this contract, sorted.
-	Instances     []string `protobuf:"bytes,8,rep,name=instances,proto3" json:"instances,omitempty"`
+	Instances []string `protobuf:"bytes,8,rep,name=instances,proto3" json:"instances,omitempty"`
+	// Requests routed by this hub since the contract became live here.
+	RequestsRouted uint64 `protobuf:"varint,9,opt,name=requests_routed,json=requestsRouted,proto3" json:"requests_routed,omitempty"`
+	// Unix ms of the last one; 0 when none.
+	LastRoutedAtMs int64 `protobuf:"varint,10,opt,name=last_routed_at_ms,json=lastRoutedAtMs,proto3" json:"last_routed_at_ms,omitempty"`
+	// From the snodra-catalog add-on; ACTIVE without it.
+	Lifecycle          ContractLifecycle `protobuf:"varint,11,opt,name=lifecycle,proto3,enum=snodra.hub.v1.ContractLifecycle" json:"lifecycle,omitempty"`
+	DeprecationMessage string            `protobuf:"bytes,12,opt,name=deprecation_message,json=deprecationMessage,proto3" json:"deprecation_message,omitempty"`
+	// 0: no retirement date.
+	RetireAtMs    int64 `protobuf:"varint,13,opt,name=retire_at_ms,json=retireAtMs,proto3" json:"retire_at_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4864,6 +5048,41 @@ func (x *CatalogEntry) GetInstances() []string {
 	return nil
 }
 
+func (x *CatalogEntry) GetRequestsRouted() uint64 {
+	if x != nil {
+		return x.RequestsRouted
+	}
+	return 0
+}
+
+func (x *CatalogEntry) GetLastRoutedAtMs() int64 {
+	if x != nil {
+		return x.LastRoutedAtMs
+	}
+	return 0
+}
+
+func (x *CatalogEntry) GetLifecycle() ContractLifecycle {
+	if x != nil {
+		return x.Lifecycle
+	}
+	return ContractLifecycle_CONTRACT_LIFECYCLE_ACTIVE
+}
+
+func (x *CatalogEntry) GetDeprecationMessage() string {
+	if x != nil {
+		return x.DeprecationMessage
+	}
+	return ""
+}
+
+func (x *CatalogEntry) GetRetireAtMs() int64 {
+	if x != nil {
+		return x.RetireAtMs
+	}
+	return 0
+}
+
 // Request for the whole live catalogue. Carries no parameters.
 type ListCatalogRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -4901,8 +5120,8 @@ func (*ListCatalogRequest) Descriptor() ([]byte, []int) {
 	return file_hub_proto_rawDescGZIP(), []int{48}
 }
 
-// Every live command and query contract; empty when the catalogue is switched off. Events are not
-// part of the Catalog service; the dashboard shows them.
+// Every live command and query contract; empty when the catalogue is switched off. List and Get
+// carry commands and queries only; Watch also streams the live event contracts.
 type ListCatalogResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Every live contract, sorted by type name, then payload version, then response version.
@@ -5012,6 +5231,338 @@ func (x *GetCatalogRequest) GetResponseVersion() uint32 {
 	return 0
 }
 
+// Request for the live catalogue and its changes. Carries no parameters.
+type WatchCatalogRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchCatalogRequest) Reset() {
+	*x = WatchCatalogRequest{}
+	mi := &file_hub_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchCatalogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchCatalogRequest) ProtoMessage() {}
+
+func (x *WatchCatalogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchCatalogRequest.ProtoReflect.Descriptor instead.
+func (*WatchCatalogRequest) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{51}
+}
+
+// One message of Catalog.Watch: a contract or an event contract that was added, removed or
+// changed, or the SYNCED marker.
+type CatalogChange struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Op    CatalogChangeOp        `protobuf:"varint,1,opt,name=op,proto3,enum=snodra.hub.v1.CatalogChangeOp" json:"op,omitempty"`
+	// Types that are valid to be assigned to Subject:
+	//
+	//	*CatalogChange_Entry
+	//	*CatalogChange_Event
+	Subject       isCatalogChange_Subject `protobuf_oneof:"subject"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CatalogChange) Reset() {
+	*x = CatalogChange{}
+	mi := &file_hub_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CatalogChange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CatalogChange) ProtoMessage() {}
+
+func (x *CatalogChange) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CatalogChange.ProtoReflect.Descriptor instead.
+func (*CatalogChange) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *CatalogChange) GetOp() CatalogChangeOp {
+	if x != nil {
+		return x.Op
+	}
+	return CatalogChangeOp_CATALOG_CHANGE_OP_UNSPECIFIED
+}
+
+func (x *CatalogChange) GetSubject() isCatalogChange_Subject {
+	if x != nil {
+		return x.Subject
+	}
+	return nil
+}
+
+func (x *CatalogChange) GetEntry() *CatalogEntry {
+	if x != nil {
+		if x, ok := x.Subject.(*CatalogChange_Entry); ok {
+			return x.Entry
+		}
+	}
+	return nil
+}
+
+func (x *CatalogChange) GetEvent() *EventCatalogEntry {
+	if x != nil {
+		if x, ok := x.Subject.(*CatalogChange_Event); ok {
+			return x.Event
+		}
+	}
+	return nil
+}
+
+type isCatalogChange_Subject interface {
+	isCatalogChange_Subject()
+}
+
+type CatalogChange_Entry struct {
+	Entry *CatalogEntry `protobuf:"bytes,2,opt,name=entry,proto3,oneof"`
+}
+
+type CatalogChange_Event struct {
+	Event *EventCatalogEntry `protobuf:"bytes,3,opt,name=event,proto3,oneof"`
+}
+
+func (*CatalogChange_Entry) isCatalogChange_Subject() {}
+
+func (*CatalogChange_Event) isCatalogChange_Subject() {}
+
+// One live event contract, as the catalogue shows it.
+type EventCatalogEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Fully qualified event type name.
+	Type           string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	PayloadVersion uint32 `protobuf:"varint,2,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	// JSON Schema of the event payload, UTF-8.
+	PayloadSchema []byte `protobuf:"bytes,3,opt,name=payload_schema,json=payloadSchema,proto3" json:"payload_schema,omitempty"`
+	// Consuming services, sorted.
+	Services []string `protobuf:"bytes,4,rep,name=services,proto3" json:"services,omitempty"`
+	// Sorted.
+	Instances          []string          `protobuf:"bytes,5,rep,name=instances,proto3" json:"instances,omitempty"`
+	Lifecycle          ContractLifecycle `protobuf:"varint,6,opt,name=lifecycle,proto3,enum=snodra.hub.v1.ContractLifecycle" json:"lifecycle,omitempty"`
+	DeprecationMessage string            `protobuf:"bytes,7,opt,name=deprecation_message,json=deprecationMessage,proto3" json:"deprecation_message,omitempty"`
+	// 0: no retirement date.
+	RetireAtMs    int64 `protobuf:"varint,8,opt,name=retire_at_ms,json=retireAtMs,proto3" json:"retire_at_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventCatalogEntry) Reset() {
+	*x = EventCatalogEntry{}
+	mi := &file_hub_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventCatalogEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventCatalogEntry) ProtoMessage() {}
+
+func (x *EventCatalogEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventCatalogEntry.ProtoReflect.Descriptor instead.
+func (*EventCatalogEntry) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *EventCatalogEntry) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *EventCatalogEntry) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *EventCatalogEntry) GetPayloadSchema() []byte {
+	if x != nil {
+		return x.PayloadSchema
+	}
+	return nil
+}
+
+func (x *EventCatalogEntry) GetServices() []string {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+func (x *EventCatalogEntry) GetInstances() []string {
+	if x != nil {
+		return x.Instances
+	}
+	return nil
+}
+
+func (x *EventCatalogEntry) GetLifecycle() ContractLifecycle {
+	if x != nil {
+		return x.Lifecycle
+	}
+	return ContractLifecycle_CONTRACT_LIFECYCLE_ACTIVE
+}
+
+func (x *EventCatalogEntry) GetDeprecationMessage() string {
+	if x != nil {
+		return x.DeprecationMessage
+	}
+	return ""
+}
+
+func (x *EventCatalogEntry) GetRetireAtMs() int64 {
+	if x != nil {
+		return x.RetireAtMs
+	}
+	return 0
+}
+
+// The hub tells the instance something about a contract it uses. Informational: the instance logs
+// it, counts it and keeps working. The hub sends one at most once per contract per session per hour.
+type Notice struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Kind           NoticeKind             `protobuf:"varint,1,opt,name=kind,proto3,enum=snodra.hub.v1.NoticeKind" json:"kind,omitempty"`
+	Type           string                 `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
+	PayloadVersion uint32                 `protobuf:"varint,3,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	// 0 for an event contract.
+	ResponseVersion uint32 `protobuf:"varint,4,opt,name=response_version,json=responseVersion,proto3" json:"response_version,omitempty"`
+	Event           bool   `protobuf:"varint,5,opt,name=event,proto3" json:"event,omitempty"`
+	// Human-readable, at most 1024 bytes.
+	Message string `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
+	// 0: none.
+	RetireAtMs    int64 `protobuf:"varint,7,opt,name=retire_at_ms,json=retireAtMs,proto3" json:"retire_at_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Notice) Reset() {
+	*x = Notice{}
+	mi := &file_hub_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Notice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Notice) ProtoMessage() {}
+
+func (x *Notice) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Notice.ProtoReflect.Descriptor instead.
+func (*Notice) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *Notice) GetKind() NoticeKind {
+	if x != nil {
+		return x.Kind
+	}
+	return NoticeKind_NOTICE_KIND_UNSPECIFIED
+}
+
+func (x *Notice) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *Notice) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *Notice) GetResponseVersion() uint32 {
+	if x != nil {
+		return x.ResponseVersion
+	}
+	return 0
+}
+
+func (x *Notice) GetEvent() bool {
+	if x != nil {
+		return x.Event
+	}
+	return false
+}
+
+func (x *Notice) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *Notice) GetRetireAtMs() int64 {
+	if x != nil {
+		return x.RetireAtMs
+	}
+	return 0
+}
+
 var File_hub_proto protoreflect.FileDescriptor
 
 const file_hub_proto_rawDesc = "" +
@@ -5031,7 +5582,7 @@ const file_hub_proto_rawDesc = "" +
 	" \x01(\v2\x1d.snodra.hub.v1.InstanceStatusH\x00R\x06status\x12>\n" +
 	"\vcredentials\x18\v \x01(\v2\x1a.snodra.hub.v1.CredentialsH\x00R\vcredentials\x12B\n" +
 	"\rcontrol_reply\x18\f \x01(\v2\x1b.snodra.hub.v1.ControlReplyH\x00R\fcontrolReplyB\t\n" +
-	"\amessage\"\x99\x04\n" +
+	"\amessage\"\xca\x04\n" +
 	"\rServerMessage\x122\n" +
 	"\arequest\x18\x01 \x01(\v2\x16.snodra.hub.v1.RequestH\x00R\arequest\x12,\n" +
 	"\x05reply\x18\x02 \x01(\v2\x14.snodra.hub.v1.ReplyH\x00R\x05reply\x12,\n" +
@@ -5043,7 +5594,8 @@ const file_hub_proto_rawDesc = "" +
 	"\x04flow\x18\b \x01(\v2\x13.snodra.hub.v1.FlowH\x00R\x04flow\x12/\n" +
 	"\x06cancel\x18\t \x01(\v2\x15.snodra.hub.v1.CancelH\x00R\x06cancel\x129\n" +
 	"\acontrol\x18\n" +
-	" \x01(\v2\x1d.snodra.hub.v1.ControlRequestH\x00R\acontrolB\t\n" +
+	" \x01(\v2\x1d.snodra.hub.v1.ControlRequestH\x00R\acontrol\x12/\n" +
+	"\x06notice\x18\v \x01(\v2\x15.snodra.hub.v1.NoticeH\x00R\x06noticeB\t\n" +
 	"\amessage\"\xac\x05\n" +
 	"\bRegister\x12!\n" +
 	"\fservice_name\x18\x01 \x01(\tR\vserviceName\x12\x1f\n" +
@@ -5343,7 +5895,7 @@ const file_hub_proto_rawDesc = "" +
 	"\vquery_types\x18\x04 \x01(\rR\n" +
 	"queryTypes\x12\x1b\n" +
 	"\tin_flight\x18\x05 \x01(\rR\binFlight\x12\x16\n" +
-	"\x06queued\x18\x06 \x01(\rR\x06queued\"\xb1\x02\n" +
+	"\x06queued\x18\x06 \x01(\rR\x06queued\"\x98\x04\n" +
 	"\fCatalogEntry\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12/\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1b.snodra.hub.v1.ContractKindR\x04kind\x12'\n" +
@@ -5352,14 +5904,46 @@ const file_hub_proto_rawDesc = "" +
 	"\x0epayload_schema\x18\x05 \x01(\fR\rpayloadSchema\x12'\n" +
 	"\x0fresponse_schema\x18\x06 \x01(\fR\x0eresponseSchema\x12\x1a\n" +
 	"\bservices\x18\a \x03(\tR\bservices\x12\x1c\n" +
-	"\tinstances\x18\b \x03(\tR\tinstances\"\x14\n" +
+	"\tinstances\x18\b \x03(\tR\tinstances\x12'\n" +
+	"\x0frequests_routed\x18\t \x01(\x04R\x0erequestsRouted\x12)\n" +
+	"\x11last_routed_at_ms\x18\n" +
+	" \x01(\x03R\x0elastRoutedAtMs\x12>\n" +
+	"\tlifecycle\x18\v \x01(\x0e2 .snodra.hub.v1.ContractLifecycleR\tlifecycle\x12/\n" +
+	"\x13deprecation_message\x18\f \x01(\tR\x12deprecationMessage\x12 \n" +
+	"\fretire_at_ms\x18\r \x01(\x03R\n" +
+	"retireAtMs\"\x14\n" +
 	"\x12ListCatalogRequest\"L\n" +
 	"\x13ListCatalogResponse\x125\n" +
 	"\aentries\x18\x01 \x03(\v2\x1b.snodra.hub.v1.CatalogEntryR\aentries\"{\n" +
 	"\x11GetCatalogRequest\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
 	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\x12)\n" +
-	"\x10response_version\x18\x03 \x01(\rR\x0fresponseVersion*a\n" +
+	"\x10response_version\x18\x03 \x01(\rR\x0fresponseVersion\"\x15\n" +
+	"\x13WatchCatalogRequest\"\xb9\x01\n" +
+	"\rCatalogChange\x12.\n" +
+	"\x02op\x18\x01 \x01(\x0e2\x1e.snodra.hub.v1.CatalogChangeOpR\x02op\x123\n" +
+	"\x05entry\x18\x02 \x01(\v2\x1b.snodra.hub.v1.CatalogEntryH\x00R\x05entry\x128\n" +
+	"\x05event\x18\x03 \x01(\v2 .snodra.hub.v1.EventCatalogEntryH\x00R\x05eventB\t\n" +
+	"\asubject\"\xc4\x02\n" +
+	"\x11EventCatalogEntry\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
+	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\x12%\n" +
+	"\x0epayload_schema\x18\x03 \x01(\fR\rpayloadSchema\x12\x1a\n" +
+	"\bservices\x18\x04 \x03(\tR\bservices\x12\x1c\n" +
+	"\tinstances\x18\x05 \x03(\tR\tinstances\x12>\n" +
+	"\tlifecycle\x18\x06 \x01(\x0e2 .snodra.hub.v1.ContractLifecycleR\tlifecycle\x12/\n" +
+	"\x13deprecation_message\x18\a \x01(\tR\x12deprecationMessage\x12 \n" +
+	"\fretire_at_ms\x18\b \x01(\x03R\n" +
+	"retireAtMs\"\xf1\x01\n" +
+	"\x06Notice\x12-\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x19.snodra.hub.v1.NoticeKindR\x04kind\x12\x12\n" +
+	"\x04type\x18\x02 \x01(\tR\x04type\x12'\n" +
+	"\x0fpayload_version\x18\x03 \x01(\rR\x0epayloadVersion\x12)\n" +
+	"\x10response_version\x18\x04 \x01(\rR\x0fresponseVersion\x12\x14\n" +
+	"\x05event\x18\x05 \x01(\bR\x05event\x12\x18\n" +
+	"\amessage\x18\x06 \x01(\tR\amessage\x12 \n" +
+	"\fretire_at_ms\x18\a \x01(\x03R\n" +
+	"retireAtMs*a\n" +
 	"\fContractKind\x12\x1d\n" +
 	"\x19CONTRACT_KIND_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15CONTRACT_KIND_COMMAND\x10\x01\x12\x17\n" +
@@ -5402,13 +5986,29 @@ const file_hub_proto_rawDesc = "" +
 	"\x0fINVALID_REQUEST\x10\x06\x12\x15\n" +
 	"\x11PERMISSION_DENIED\x10\a\x12\x16\n" +
 	"\x12RESOURCE_EXHAUSTED\x10\b\x12\r\n" +
-	"\tCANCELLED\x10\t2\x9d\x01\n" +
+	"\tCANCELLED\x10\t*\xad\x01\n" +
+	"\x0fCatalogChangeOp\x12!\n" +
+	"\x1dCATALOG_CHANGE_OP_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17CATALOG_CHANGE_OP_ADDED\x10\x01\x12\x1d\n" +
+	"\x19CATALOG_CHANGE_OP_REMOVED\x10\x02\x12\x1d\n" +
+	"\x19CATALOG_CHANGE_OP_CHANGED\x10\x03\x12\x1c\n" +
+	"\x18CATALOG_CHANGE_OP_SYNCED\x10\x04*u\n" +
+	"\x11ContractLifecycle\x12\x1d\n" +
+	"\x19CONTRACT_LIFECYCLE_ACTIVE\x10\x00\x12!\n" +
+	"\x1dCONTRACT_LIFECYCLE_DEPRECATED\x10\x01\x12\x1e\n" +
+	"\x1aCONTRACT_LIFECYCLE_RETIRED\x10\x02*c\n" +
+	"\n" +
+	"NoticeKind\x12\x1b\n" +
+	"\x17NOTICE_KIND_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16NOTICE_KIND_DEPRECATED\x10\x01\x12\x1c\n" +
+	"\x18NOTICE_KIND_INCOMPATIBLE\x10\x022\x9d\x01\n" +
 	"\x03Hub\x12I\n" +
 	"\aConnect\x12\x1c.snodra.hub.v1.ClientMessage\x1a\x1c.snodra.hub.v1.ServerMessage(\x010\x01\x12K\n" +
-	"\bTopology\x12\x1e.snodra.hub.v1.TopologyRequest\x1a\x1f.snodra.hub.v1.TopologyResponse2\x9e\x01\n" +
+	"\bTopology\x12\x1e.snodra.hub.v1.TopologyRequest\x1a\x1f.snodra.hub.v1.TopologyResponse2\xeb\x01\n" +
 	"\aCatalog\x12M\n" +
 	"\x04List\x12!.snodra.hub.v1.ListCatalogRequest\x1a\".snodra.hub.v1.ListCatalogResponse\x12D\n" +
-	"\x03Get\x12 .snodra.hub.v1.GetCatalogRequest\x1a\x1b.snodra.hub.v1.CatalogEntryB\"\n" +
+	"\x03Get\x12 .snodra.hub.v1.GetCatalogRequest\x1a\x1b.snodra.hub.v1.CatalogEntry\x12K\n" +
+	"\x05Watch\x12\".snodra.hub.v1.WatchCatalogRequest\x1a\x1c.snodra.hub.v1.CatalogChange0\x01B\"\n" +
 	"\x1ecom.damoreira.snodra.server.v1P\x01b\x06proto3"
 
 var (
@@ -5423,8 +6023,8 @@ func file_hub_proto_rawDescGZIP() []byte {
 	return file_hub_proto_rawDescData
 }
 
-var file_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
+var file_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 59)
 var file_hub_proto_goTypes = []any{
 	(ContractKind)(0),                 // 0: snodra.hub.v1.ContractKind
 	(ProcessorState)(0),               // 1: snodra.hub.v1.ProcessorState
@@ -5432,144 +6032,160 @@ var file_hub_proto_goTypes = []any{
 	(RequestMode)(0),                  // 3: snodra.hub.v1.RequestMode
 	(RequestKind)(0),                  // 4: snodra.hub.v1.RequestKind
 	(ErrorCode)(0),                    // 5: snodra.hub.v1.ErrorCode
-	(*ClientMessage)(nil),             // 6: snodra.hub.v1.ClientMessage
-	(*ServerMessage)(nil),             // 7: snodra.hub.v1.ServerMessage
-	(*Register)(nil),                  // 8: snodra.hub.v1.Register
-	(*MessageContract)(nil),           // 9: snodra.hub.v1.MessageContract
-	(*EventContract)(nil),             // 10: snodra.hub.v1.EventContract
-	(*Permits)(nil),                   // 11: snodra.hub.v1.Permits
-	(*InstanceStatus)(nil),            // 12: snodra.hub.v1.InstanceStatus
-	(*ProcessorStatus)(nil),           // 13: snodra.hub.v1.ProcessorStatus
-	(*SegmentStatus)(nil),             // 14: snodra.hub.v1.SegmentStatus
-	(*ControlRequest)(nil),            // 15: snodra.hub.v1.ControlRequest
-	(*ProcessorPause)(nil),            // 16: snodra.hub.v1.ProcessorPause
-	(*ProcessorResume)(nil),           // 17: snodra.hub.v1.ProcessorResume
-	(*ResetPrepare)(nil),              // 18: snodra.hub.v1.ResetPrepare
-	(*ResetExecute)(nil),              // 19: snodra.hub.v1.ResetExecute
-	(*ResetFinish)(nil),               // 20: snodra.hub.v1.ResetFinish
-	(*ResetTarget)(nil),               // 21: snodra.hub.v1.ResetTarget
-	(*SegmentPositions)(nil),          // 22: snodra.hub.v1.SegmentPositions
-	(*SegmentPosition)(nil),           // 23: snodra.hub.v1.SegmentPosition
-	(*DeadLetterList)(nil),            // 24: snodra.hub.v1.DeadLetterList
-	(*DeadLetterRetry)(nil),           // 25: snodra.hub.v1.DeadLetterRetry
-	(*DeadLetterRetryAll)(nil),        // 26: snodra.hub.v1.DeadLetterRetryAll
-	(*DeadLetterDiscard)(nil),         // 27: snodra.hub.v1.DeadLetterDiscard
-	(*ControlReply)(nil),              // 28: snodra.hub.v1.ControlReply
-	(*ControlOk)(nil),                 // 29: snodra.hub.v1.ControlOk
-	(*ControlRefused)(nil),            // 30: snodra.hub.v1.ControlRefused
-	(*ResetOutcome)(nil),              // 31: snodra.hub.v1.ResetOutcome
-	(*ReplayRange)(nil),               // 32: snodra.hub.v1.ReplayRange
-	(*DeadLetterPage)(nil),            // 33: snodra.hub.v1.DeadLetterPage
-	(*DeadLetterSummary)(nil),         // 34: snodra.hub.v1.DeadLetterSummary
-	(*DeadLetterRetryOutcome)(nil),    // 35: snodra.hub.v1.DeadLetterRetryOutcome
-	(*DeadLetterRetryAllOutcome)(nil), // 36: snodra.hub.v1.DeadLetterRetryAllOutcome
-	(*Credentials)(nil),               // 37: snodra.hub.v1.Credentials
-	(*RegisterAck)(nil),               // 38: snodra.hub.v1.RegisterAck
-	(*Request)(nil),                   // 39: snodra.hub.v1.Request
-	(*Reply)(nil),                     // 40: snodra.hub.v1.Reply
-	(*Error)(nil),                     // 41: snodra.hub.v1.Error
-	(*ReplyPart)(nil),                 // 42: snodra.hub.v1.ReplyPart
-	(*ReplyEnd)(nil),                  // 43: snodra.hub.v1.ReplyEnd
-	(*Flow)(nil),                      // 44: snodra.hub.v1.Flow
-	(*Cancel)(nil),                    // 45: snodra.hub.v1.Cancel
-	(*Heartbeat)(nil),                 // 46: snodra.hub.v1.Heartbeat
-	(*TopologyRequest)(nil),           // 47: snodra.hub.v1.TopologyRequest
-	(*TopologyResponse)(nil),          // 48: snodra.hub.v1.TopologyResponse
-	(*ServiceTopology)(nil),           // 49: snodra.hub.v1.ServiceTopology
-	(*InstanceTopology)(nil),          // 50: snodra.hub.v1.InstanceTopology
-	(*TypeOwnership)(nil),             // 51: snodra.hub.v1.TypeOwnership
-	(*TopologyTotals)(nil),            // 52: snodra.hub.v1.TopologyTotals
-	(*CatalogEntry)(nil),              // 53: snodra.hub.v1.CatalogEntry
-	(*ListCatalogRequest)(nil),        // 54: snodra.hub.v1.ListCatalogRequest
-	(*ListCatalogResponse)(nil),       // 55: snodra.hub.v1.ListCatalogResponse
-	(*GetCatalogRequest)(nil),         // 56: snodra.hub.v1.GetCatalogRequest
-	nil,                               // 57: snodra.hub.v1.Register.TagsEntry
-	nil,                               // 58: snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
-	nil,                               // 59: snodra.hub.v1.Request.HeadersEntry
-	nil,                               // 60: snodra.hub.v1.InstanceTopology.TagsEntry
+	(CatalogChangeOp)(0),              // 6: snodra.hub.v1.CatalogChangeOp
+	(ContractLifecycle)(0),            // 7: snodra.hub.v1.ContractLifecycle
+	(NoticeKind)(0),                   // 8: snodra.hub.v1.NoticeKind
+	(*ClientMessage)(nil),             // 9: snodra.hub.v1.ClientMessage
+	(*ServerMessage)(nil),             // 10: snodra.hub.v1.ServerMessage
+	(*Register)(nil),                  // 11: snodra.hub.v1.Register
+	(*MessageContract)(nil),           // 12: snodra.hub.v1.MessageContract
+	(*EventContract)(nil),             // 13: snodra.hub.v1.EventContract
+	(*Permits)(nil),                   // 14: snodra.hub.v1.Permits
+	(*InstanceStatus)(nil),            // 15: snodra.hub.v1.InstanceStatus
+	(*ProcessorStatus)(nil),           // 16: snodra.hub.v1.ProcessorStatus
+	(*SegmentStatus)(nil),             // 17: snodra.hub.v1.SegmentStatus
+	(*ControlRequest)(nil),            // 18: snodra.hub.v1.ControlRequest
+	(*ProcessorPause)(nil),            // 19: snodra.hub.v1.ProcessorPause
+	(*ProcessorResume)(nil),           // 20: snodra.hub.v1.ProcessorResume
+	(*ResetPrepare)(nil),              // 21: snodra.hub.v1.ResetPrepare
+	(*ResetExecute)(nil),              // 22: snodra.hub.v1.ResetExecute
+	(*ResetFinish)(nil),               // 23: snodra.hub.v1.ResetFinish
+	(*ResetTarget)(nil),               // 24: snodra.hub.v1.ResetTarget
+	(*SegmentPositions)(nil),          // 25: snodra.hub.v1.SegmentPositions
+	(*SegmentPosition)(nil),           // 26: snodra.hub.v1.SegmentPosition
+	(*DeadLetterList)(nil),            // 27: snodra.hub.v1.DeadLetterList
+	(*DeadLetterRetry)(nil),           // 28: snodra.hub.v1.DeadLetterRetry
+	(*DeadLetterRetryAll)(nil),        // 29: snodra.hub.v1.DeadLetterRetryAll
+	(*DeadLetterDiscard)(nil),         // 30: snodra.hub.v1.DeadLetterDiscard
+	(*ControlReply)(nil),              // 31: snodra.hub.v1.ControlReply
+	(*ControlOk)(nil),                 // 32: snodra.hub.v1.ControlOk
+	(*ControlRefused)(nil),            // 33: snodra.hub.v1.ControlRefused
+	(*ResetOutcome)(nil),              // 34: snodra.hub.v1.ResetOutcome
+	(*ReplayRange)(nil),               // 35: snodra.hub.v1.ReplayRange
+	(*DeadLetterPage)(nil),            // 36: snodra.hub.v1.DeadLetterPage
+	(*DeadLetterSummary)(nil),         // 37: snodra.hub.v1.DeadLetterSummary
+	(*DeadLetterRetryOutcome)(nil),    // 38: snodra.hub.v1.DeadLetterRetryOutcome
+	(*DeadLetterRetryAllOutcome)(nil), // 39: snodra.hub.v1.DeadLetterRetryAllOutcome
+	(*Credentials)(nil),               // 40: snodra.hub.v1.Credentials
+	(*RegisterAck)(nil),               // 41: snodra.hub.v1.RegisterAck
+	(*Request)(nil),                   // 42: snodra.hub.v1.Request
+	(*Reply)(nil),                     // 43: snodra.hub.v1.Reply
+	(*Error)(nil),                     // 44: snodra.hub.v1.Error
+	(*ReplyPart)(nil),                 // 45: snodra.hub.v1.ReplyPart
+	(*ReplyEnd)(nil),                  // 46: snodra.hub.v1.ReplyEnd
+	(*Flow)(nil),                      // 47: snodra.hub.v1.Flow
+	(*Cancel)(nil),                    // 48: snodra.hub.v1.Cancel
+	(*Heartbeat)(nil),                 // 49: snodra.hub.v1.Heartbeat
+	(*TopologyRequest)(nil),           // 50: snodra.hub.v1.TopologyRequest
+	(*TopologyResponse)(nil),          // 51: snodra.hub.v1.TopologyResponse
+	(*ServiceTopology)(nil),           // 52: snodra.hub.v1.ServiceTopology
+	(*InstanceTopology)(nil),          // 53: snodra.hub.v1.InstanceTopology
+	(*TypeOwnership)(nil),             // 54: snodra.hub.v1.TypeOwnership
+	(*TopologyTotals)(nil),            // 55: snodra.hub.v1.TopologyTotals
+	(*CatalogEntry)(nil),              // 56: snodra.hub.v1.CatalogEntry
+	(*ListCatalogRequest)(nil),        // 57: snodra.hub.v1.ListCatalogRequest
+	(*ListCatalogResponse)(nil),       // 58: snodra.hub.v1.ListCatalogResponse
+	(*GetCatalogRequest)(nil),         // 59: snodra.hub.v1.GetCatalogRequest
+	(*WatchCatalogRequest)(nil),       // 60: snodra.hub.v1.WatchCatalogRequest
+	(*CatalogChange)(nil),             // 61: snodra.hub.v1.CatalogChange
+	(*EventCatalogEntry)(nil),         // 62: snodra.hub.v1.EventCatalogEntry
+	(*Notice)(nil),                    // 63: snodra.hub.v1.Notice
+	nil,                               // 64: snodra.hub.v1.Register.TagsEntry
+	nil,                               // 65: snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
+	nil,                               // 66: snodra.hub.v1.Request.HeadersEntry
+	nil,                               // 67: snodra.hub.v1.InstanceTopology.TagsEntry
 }
 var file_hub_proto_depIdxs = []int32{
-	8,  // 0: snodra.hub.v1.ClientMessage.register:type_name -> snodra.hub.v1.Register
-	39, // 1: snodra.hub.v1.ClientMessage.request:type_name -> snodra.hub.v1.Request
-	40, // 2: snodra.hub.v1.ClientMessage.reply:type_name -> snodra.hub.v1.Reply
-	46, // 3: snodra.hub.v1.ClientMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
-	11, // 4: snodra.hub.v1.ClientMessage.permits:type_name -> snodra.hub.v1.Permits
-	42, // 5: snodra.hub.v1.ClientMessage.part:type_name -> snodra.hub.v1.ReplyPart
-	43, // 6: snodra.hub.v1.ClientMessage.end:type_name -> snodra.hub.v1.ReplyEnd
-	44, // 7: snodra.hub.v1.ClientMessage.flow:type_name -> snodra.hub.v1.Flow
-	45, // 8: snodra.hub.v1.ClientMessage.cancel:type_name -> snodra.hub.v1.Cancel
-	12, // 9: snodra.hub.v1.ClientMessage.status:type_name -> snodra.hub.v1.InstanceStatus
-	37, // 10: snodra.hub.v1.ClientMessage.credentials:type_name -> snodra.hub.v1.Credentials
-	28, // 11: snodra.hub.v1.ClientMessage.control_reply:type_name -> snodra.hub.v1.ControlReply
-	39, // 12: snodra.hub.v1.ServerMessage.request:type_name -> snodra.hub.v1.Request
-	40, // 13: snodra.hub.v1.ServerMessage.reply:type_name -> snodra.hub.v1.Reply
-	41, // 14: snodra.hub.v1.ServerMessage.error:type_name -> snodra.hub.v1.Error
-	46, // 15: snodra.hub.v1.ServerMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
-	38, // 16: snodra.hub.v1.ServerMessage.register_ack:type_name -> snodra.hub.v1.RegisterAck
-	42, // 17: snodra.hub.v1.ServerMessage.part:type_name -> snodra.hub.v1.ReplyPart
-	43, // 18: snodra.hub.v1.ServerMessage.end:type_name -> snodra.hub.v1.ReplyEnd
-	44, // 19: snodra.hub.v1.ServerMessage.flow:type_name -> snodra.hub.v1.Flow
-	45, // 20: snodra.hub.v1.ServerMessage.cancel:type_name -> snodra.hub.v1.Cancel
-	15, // 21: snodra.hub.v1.ServerMessage.control:type_name -> snodra.hub.v1.ControlRequest
-	37, // 22: snodra.hub.v1.Register.credentials:type_name -> snodra.hub.v1.Credentials
-	57, // 23: snodra.hub.v1.Register.tags:type_name -> snodra.hub.v1.Register.TagsEntry
-	9,  // 24: snodra.hub.v1.Register.contracts:type_name -> snodra.hub.v1.MessageContract
-	10, // 25: snodra.hub.v1.Register.event_contracts:type_name -> snodra.hub.v1.EventContract
-	0,  // 26: snodra.hub.v1.MessageContract.kind:type_name -> snodra.hub.v1.ContractKind
-	13, // 27: snodra.hub.v1.InstanceStatus.processors:type_name -> snodra.hub.v1.ProcessorStatus
-	1,  // 28: snodra.hub.v1.ProcessorStatus.state:type_name -> snodra.hub.v1.ProcessorState
-	14, // 29: snodra.hub.v1.ProcessorStatus.segments:type_name -> snodra.hub.v1.SegmentStatus
-	16, // 30: snodra.hub.v1.ControlRequest.pause:type_name -> snodra.hub.v1.ProcessorPause
-	17, // 31: snodra.hub.v1.ControlRequest.resume:type_name -> snodra.hub.v1.ProcessorResume
-	18, // 32: snodra.hub.v1.ControlRequest.reset_prepare:type_name -> snodra.hub.v1.ResetPrepare
-	19, // 33: snodra.hub.v1.ControlRequest.reset_execute:type_name -> snodra.hub.v1.ResetExecute
-	20, // 34: snodra.hub.v1.ControlRequest.reset_finish:type_name -> snodra.hub.v1.ResetFinish
-	24, // 35: snodra.hub.v1.ControlRequest.dead_letter_list:type_name -> snodra.hub.v1.DeadLetterList
-	25, // 36: snodra.hub.v1.ControlRequest.dead_letter_retry:type_name -> snodra.hub.v1.DeadLetterRetry
-	26, // 37: snodra.hub.v1.ControlRequest.dead_letter_retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAll
-	27, // 38: snodra.hub.v1.ControlRequest.dead_letter_discard:type_name -> snodra.hub.v1.DeadLetterDiscard
-	21, // 39: snodra.hub.v1.ResetExecute.target:type_name -> snodra.hub.v1.ResetTarget
-	22, // 40: snodra.hub.v1.ResetTarget.positions:type_name -> snodra.hub.v1.SegmentPositions
-	23, // 41: snodra.hub.v1.SegmentPositions.positions:type_name -> snodra.hub.v1.SegmentPosition
-	29, // 42: snodra.hub.v1.ControlReply.ok:type_name -> snodra.hub.v1.ControlOk
-	30, // 43: snodra.hub.v1.ControlReply.refused:type_name -> snodra.hub.v1.ControlRefused
-	31, // 44: snodra.hub.v1.ControlReply.reset:type_name -> snodra.hub.v1.ResetOutcome
-	33, // 45: snodra.hub.v1.ControlReply.dead_letters:type_name -> snodra.hub.v1.DeadLetterPage
-	35, // 46: snodra.hub.v1.ControlReply.retry:type_name -> snodra.hub.v1.DeadLetterRetryOutcome
-	36, // 47: snodra.hub.v1.ControlReply.retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAllOutcome
-	2,  // 48: snodra.hub.v1.ControlRefused.code:type_name -> snodra.hub.v1.ControlRefusal
-	32, // 49: snodra.hub.v1.ResetOutcome.ranges:type_name -> snodra.hub.v1.ReplayRange
-	34, // 50: snodra.hub.v1.DeadLetterPage.letters:type_name -> snodra.hub.v1.DeadLetterSummary
-	58, // 51: snodra.hub.v1.RegisterAck.type_timeouts_ms:type_name -> snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
-	4,  // 52: snodra.hub.v1.Request.kind:type_name -> snodra.hub.v1.RequestKind
-	59, // 53: snodra.hub.v1.Request.headers:type_name -> snodra.hub.v1.Request.HeadersEntry
-	3,  // 54: snodra.hub.v1.Request.mode:type_name -> snodra.hub.v1.RequestMode
-	41, // 55: snodra.hub.v1.Reply.error:type_name -> snodra.hub.v1.Error
-	5,  // 56: snodra.hub.v1.Error.code:type_name -> snodra.hub.v1.ErrorCode
-	41, // 57: snodra.hub.v1.ReplyPart.error:type_name -> snodra.hub.v1.Error
-	41, // 58: snodra.hub.v1.ReplyEnd.error:type_name -> snodra.hub.v1.Error
-	49, // 59: snodra.hub.v1.TopologyResponse.services:type_name -> snodra.hub.v1.ServiceTopology
-	51, // 60: snodra.hub.v1.TopologyResponse.types:type_name -> snodra.hub.v1.TypeOwnership
-	52, // 61: snodra.hub.v1.TopologyResponse.totals:type_name -> snodra.hub.v1.TopologyTotals
-	50, // 62: snodra.hub.v1.ServiceTopology.instances:type_name -> snodra.hub.v1.InstanceTopology
-	60, // 63: snodra.hub.v1.InstanceTopology.tags:type_name -> snodra.hub.v1.InstanceTopology.TagsEntry
-	13, // 64: snodra.hub.v1.InstanceTopology.processors:type_name -> snodra.hub.v1.ProcessorStatus
-	4,  // 65: snodra.hub.v1.TypeOwnership.kind:type_name -> snodra.hub.v1.RequestKind
-	0,  // 66: snodra.hub.v1.CatalogEntry.kind:type_name -> snodra.hub.v1.ContractKind
-	53, // 67: snodra.hub.v1.ListCatalogResponse.entries:type_name -> snodra.hub.v1.CatalogEntry
-	6,  // 68: snodra.hub.v1.Hub.Connect:input_type -> snodra.hub.v1.ClientMessage
-	47, // 69: snodra.hub.v1.Hub.Topology:input_type -> snodra.hub.v1.TopologyRequest
-	54, // 70: snodra.hub.v1.Catalog.List:input_type -> snodra.hub.v1.ListCatalogRequest
-	56, // 71: snodra.hub.v1.Catalog.Get:input_type -> snodra.hub.v1.GetCatalogRequest
-	7,  // 72: snodra.hub.v1.Hub.Connect:output_type -> snodra.hub.v1.ServerMessage
-	48, // 73: snodra.hub.v1.Hub.Topology:output_type -> snodra.hub.v1.TopologyResponse
-	55, // 74: snodra.hub.v1.Catalog.List:output_type -> snodra.hub.v1.ListCatalogResponse
-	53, // 75: snodra.hub.v1.Catalog.Get:output_type -> snodra.hub.v1.CatalogEntry
-	72, // [72:76] is the sub-list for method output_type
-	68, // [68:72] is the sub-list for method input_type
-	68, // [68:68] is the sub-list for extension type_name
-	68, // [68:68] is the sub-list for extension extendee
-	0,  // [0:68] is the sub-list for field type_name
+	11, // 0: snodra.hub.v1.ClientMessage.register:type_name -> snodra.hub.v1.Register
+	42, // 1: snodra.hub.v1.ClientMessage.request:type_name -> snodra.hub.v1.Request
+	43, // 2: snodra.hub.v1.ClientMessage.reply:type_name -> snodra.hub.v1.Reply
+	49, // 3: snodra.hub.v1.ClientMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
+	14, // 4: snodra.hub.v1.ClientMessage.permits:type_name -> snodra.hub.v1.Permits
+	45, // 5: snodra.hub.v1.ClientMessage.part:type_name -> snodra.hub.v1.ReplyPart
+	46, // 6: snodra.hub.v1.ClientMessage.end:type_name -> snodra.hub.v1.ReplyEnd
+	47, // 7: snodra.hub.v1.ClientMessage.flow:type_name -> snodra.hub.v1.Flow
+	48, // 8: snodra.hub.v1.ClientMessage.cancel:type_name -> snodra.hub.v1.Cancel
+	15, // 9: snodra.hub.v1.ClientMessage.status:type_name -> snodra.hub.v1.InstanceStatus
+	40, // 10: snodra.hub.v1.ClientMessage.credentials:type_name -> snodra.hub.v1.Credentials
+	31, // 11: snodra.hub.v1.ClientMessage.control_reply:type_name -> snodra.hub.v1.ControlReply
+	42, // 12: snodra.hub.v1.ServerMessage.request:type_name -> snodra.hub.v1.Request
+	43, // 13: snodra.hub.v1.ServerMessage.reply:type_name -> snodra.hub.v1.Reply
+	44, // 14: snodra.hub.v1.ServerMessage.error:type_name -> snodra.hub.v1.Error
+	49, // 15: snodra.hub.v1.ServerMessage.heartbeat:type_name -> snodra.hub.v1.Heartbeat
+	41, // 16: snodra.hub.v1.ServerMessage.register_ack:type_name -> snodra.hub.v1.RegisterAck
+	45, // 17: snodra.hub.v1.ServerMessage.part:type_name -> snodra.hub.v1.ReplyPart
+	46, // 18: snodra.hub.v1.ServerMessage.end:type_name -> snodra.hub.v1.ReplyEnd
+	47, // 19: snodra.hub.v1.ServerMessage.flow:type_name -> snodra.hub.v1.Flow
+	48, // 20: snodra.hub.v1.ServerMessage.cancel:type_name -> snodra.hub.v1.Cancel
+	18, // 21: snodra.hub.v1.ServerMessage.control:type_name -> snodra.hub.v1.ControlRequest
+	63, // 22: snodra.hub.v1.ServerMessage.notice:type_name -> snodra.hub.v1.Notice
+	40, // 23: snodra.hub.v1.Register.credentials:type_name -> snodra.hub.v1.Credentials
+	64, // 24: snodra.hub.v1.Register.tags:type_name -> snodra.hub.v1.Register.TagsEntry
+	12, // 25: snodra.hub.v1.Register.contracts:type_name -> snodra.hub.v1.MessageContract
+	13, // 26: snodra.hub.v1.Register.event_contracts:type_name -> snodra.hub.v1.EventContract
+	0,  // 27: snodra.hub.v1.MessageContract.kind:type_name -> snodra.hub.v1.ContractKind
+	16, // 28: snodra.hub.v1.InstanceStatus.processors:type_name -> snodra.hub.v1.ProcessorStatus
+	1,  // 29: snodra.hub.v1.ProcessorStatus.state:type_name -> snodra.hub.v1.ProcessorState
+	17, // 30: snodra.hub.v1.ProcessorStatus.segments:type_name -> snodra.hub.v1.SegmentStatus
+	19, // 31: snodra.hub.v1.ControlRequest.pause:type_name -> snodra.hub.v1.ProcessorPause
+	20, // 32: snodra.hub.v1.ControlRequest.resume:type_name -> snodra.hub.v1.ProcessorResume
+	21, // 33: snodra.hub.v1.ControlRequest.reset_prepare:type_name -> snodra.hub.v1.ResetPrepare
+	22, // 34: snodra.hub.v1.ControlRequest.reset_execute:type_name -> snodra.hub.v1.ResetExecute
+	23, // 35: snodra.hub.v1.ControlRequest.reset_finish:type_name -> snodra.hub.v1.ResetFinish
+	27, // 36: snodra.hub.v1.ControlRequest.dead_letter_list:type_name -> snodra.hub.v1.DeadLetterList
+	28, // 37: snodra.hub.v1.ControlRequest.dead_letter_retry:type_name -> snodra.hub.v1.DeadLetterRetry
+	29, // 38: snodra.hub.v1.ControlRequest.dead_letter_retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAll
+	30, // 39: snodra.hub.v1.ControlRequest.dead_letter_discard:type_name -> snodra.hub.v1.DeadLetterDiscard
+	24, // 40: snodra.hub.v1.ResetExecute.target:type_name -> snodra.hub.v1.ResetTarget
+	25, // 41: snodra.hub.v1.ResetTarget.positions:type_name -> snodra.hub.v1.SegmentPositions
+	26, // 42: snodra.hub.v1.SegmentPositions.positions:type_name -> snodra.hub.v1.SegmentPosition
+	32, // 43: snodra.hub.v1.ControlReply.ok:type_name -> snodra.hub.v1.ControlOk
+	33, // 44: snodra.hub.v1.ControlReply.refused:type_name -> snodra.hub.v1.ControlRefused
+	34, // 45: snodra.hub.v1.ControlReply.reset:type_name -> snodra.hub.v1.ResetOutcome
+	36, // 46: snodra.hub.v1.ControlReply.dead_letters:type_name -> snodra.hub.v1.DeadLetterPage
+	38, // 47: snodra.hub.v1.ControlReply.retry:type_name -> snodra.hub.v1.DeadLetterRetryOutcome
+	39, // 48: snodra.hub.v1.ControlReply.retry_all:type_name -> snodra.hub.v1.DeadLetterRetryAllOutcome
+	2,  // 49: snodra.hub.v1.ControlRefused.code:type_name -> snodra.hub.v1.ControlRefusal
+	35, // 50: snodra.hub.v1.ResetOutcome.ranges:type_name -> snodra.hub.v1.ReplayRange
+	37, // 51: snodra.hub.v1.DeadLetterPage.letters:type_name -> snodra.hub.v1.DeadLetterSummary
+	65, // 52: snodra.hub.v1.RegisterAck.type_timeouts_ms:type_name -> snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
+	4,  // 53: snodra.hub.v1.Request.kind:type_name -> snodra.hub.v1.RequestKind
+	66, // 54: snodra.hub.v1.Request.headers:type_name -> snodra.hub.v1.Request.HeadersEntry
+	3,  // 55: snodra.hub.v1.Request.mode:type_name -> snodra.hub.v1.RequestMode
+	44, // 56: snodra.hub.v1.Reply.error:type_name -> snodra.hub.v1.Error
+	5,  // 57: snodra.hub.v1.Error.code:type_name -> snodra.hub.v1.ErrorCode
+	44, // 58: snodra.hub.v1.ReplyPart.error:type_name -> snodra.hub.v1.Error
+	44, // 59: snodra.hub.v1.ReplyEnd.error:type_name -> snodra.hub.v1.Error
+	52, // 60: snodra.hub.v1.TopologyResponse.services:type_name -> snodra.hub.v1.ServiceTopology
+	54, // 61: snodra.hub.v1.TopologyResponse.types:type_name -> snodra.hub.v1.TypeOwnership
+	55, // 62: snodra.hub.v1.TopologyResponse.totals:type_name -> snodra.hub.v1.TopologyTotals
+	53, // 63: snodra.hub.v1.ServiceTopology.instances:type_name -> snodra.hub.v1.InstanceTopology
+	67, // 64: snodra.hub.v1.InstanceTopology.tags:type_name -> snodra.hub.v1.InstanceTopology.TagsEntry
+	16, // 65: snodra.hub.v1.InstanceTopology.processors:type_name -> snodra.hub.v1.ProcessorStatus
+	4,  // 66: snodra.hub.v1.TypeOwnership.kind:type_name -> snodra.hub.v1.RequestKind
+	0,  // 67: snodra.hub.v1.CatalogEntry.kind:type_name -> snodra.hub.v1.ContractKind
+	7,  // 68: snodra.hub.v1.CatalogEntry.lifecycle:type_name -> snodra.hub.v1.ContractLifecycle
+	56, // 69: snodra.hub.v1.ListCatalogResponse.entries:type_name -> snodra.hub.v1.CatalogEntry
+	6,  // 70: snodra.hub.v1.CatalogChange.op:type_name -> snodra.hub.v1.CatalogChangeOp
+	56, // 71: snodra.hub.v1.CatalogChange.entry:type_name -> snodra.hub.v1.CatalogEntry
+	62, // 72: snodra.hub.v1.CatalogChange.event:type_name -> snodra.hub.v1.EventCatalogEntry
+	7,  // 73: snodra.hub.v1.EventCatalogEntry.lifecycle:type_name -> snodra.hub.v1.ContractLifecycle
+	8,  // 74: snodra.hub.v1.Notice.kind:type_name -> snodra.hub.v1.NoticeKind
+	9,  // 75: snodra.hub.v1.Hub.Connect:input_type -> snodra.hub.v1.ClientMessage
+	50, // 76: snodra.hub.v1.Hub.Topology:input_type -> snodra.hub.v1.TopologyRequest
+	57, // 77: snodra.hub.v1.Catalog.List:input_type -> snodra.hub.v1.ListCatalogRequest
+	59, // 78: snodra.hub.v1.Catalog.Get:input_type -> snodra.hub.v1.GetCatalogRequest
+	60, // 79: snodra.hub.v1.Catalog.Watch:input_type -> snodra.hub.v1.WatchCatalogRequest
+	10, // 80: snodra.hub.v1.Hub.Connect:output_type -> snodra.hub.v1.ServerMessage
+	51, // 81: snodra.hub.v1.Hub.Topology:output_type -> snodra.hub.v1.TopologyResponse
+	58, // 82: snodra.hub.v1.Catalog.List:output_type -> snodra.hub.v1.ListCatalogResponse
+	56, // 83: snodra.hub.v1.Catalog.Get:output_type -> snodra.hub.v1.CatalogEntry
+	61, // 84: snodra.hub.v1.Catalog.Watch:output_type -> snodra.hub.v1.CatalogChange
+	80, // [80:85] is the sub-list for method output_type
+	75, // [75:80] is the sub-list for method input_type
+	75, // [75:75] is the sub-list for extension type_name
+	75, // [75:75] is the sub-list for extension extendee
+	0,  // [0:75] is the sub-list for field type_name
 }
 
 func init() { file_hub_proto_init() }
@@ -5602,6 +6218,7 @@ func file_hub_proto_init() {
 		(*ServerMessage_Flow)(nil),
 		(*ServerMessage_Cancel)(nil),
 		(*ServerMessage_Control)(nil),
+		(*ServerMessage_Notice)(nil),
 	}
 	file_hub_proto_msgTypes[9].OneofWrappers = []any{
 		(*ControlRequest_Pause)(nil),
@@ -5636,13 +6253,17 @@ func file_hub_proto_init() {
 		(*Reply_Payload)(nil),
 		(*Reply_Error)(nil),
 	}
+	file_hub_proto_msgTypes[52].OneofWrappers = []any{
+		(*CatalogChange_Entry)(nil),
+		(*CatalogChange_Event)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_proto_rawDesc), len(file_hub_proto_rawDesc)),
-			NumEnums:      6,
-			NumMessages:   55,
+			NumEnums:      9,
+			NumMessages:   59,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

@@ -285,6 +285,21 @@ func Example_credentials() {
 	_, _ = app, err
 }
 
+func Example_notices() {
+	// snippet:begin notices
+	app, err := snodra.New(
+		snodra.ServiceName("orders-service"),
+		snodra.FromEnv(),
+		snodra.OnNotice(func(n snodra.Notice) {
+			if n.Kind == snodra.NoticeDeprecated {
+				fmt.Printf("%s v%d is deprecated: %s (retires %v)\n", n.Type, n.PayloadVersion, n.Message, n.RetireAt)
+			}
+		}),
+	)
+	// snippet:end
+	_, _ = app, err
+}
+
 func Example_settings() {
 	// snippet:begin settings
 	app, err := snodra.New(

@@ -253,3 +253,26 @@ func TestAProcessorControlReachesItsInstance(t *testing.T) {
 		t.Fatal("a control of an instance that is not connected succeeded")
 	}
 }
+
+func TestANoticeReachesTheInstancesCallback(t *testing.T) {
+	hub := snodratest.NewHub(t)
+	heard := make(chan snodra.Notice, 1)
+	hubApp(t, hub, "orders-service", "orders-1", nil, snodra.OnNotice(func(n snodra.Notice) { heard <- n }))
+	retire := time.UnixMilli(1_800_000_000_000)
+	err := hub.Notify("orders-1", snodra.Notice{Kind: snodra.NoticeDeprecated, Type: "orders.PlaceOrder",
+		PayloadVersion: 1, ResponseVersion: 1, Message: "use v2", RetireAt: retire})
+	if err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	select {
+	case n := <-heard:
+		if n.Kind != snodra.NoticeDeprecated || n.Type != "orders.PlaceOrder" || n.Message != "use v2" || !n.RetireAt.Equal(retire) || n.HubID == "" {
+			t.Fatalf("notice %+v", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callback heard nothing")
+	}
+	if err := hub.Notify("nobody", snodra.Notice{Type: "orders.PlaceOrder"}); err == nil {
+		t.Fatal("a notice to an instance that is not connected succeeded")
+	}
+}

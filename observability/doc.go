@@ -32,6 +32,10 @@
 //     after the first.
 //   - snodra.hub.client.credentials.refreshes.sent (counter): credential refreshes written to
 //     the hubs.
+//   - snodra.hub.client.notices (counter; kind, type): notices the hubs sent about a contract
+//     this instance uses (see snodra.OnNotice): kind is deprecated, incompatible or unknown (a
+//     kind a later hub added), type the contract's message type. Its series start with their
+//     first notice.
 //   - snodra.outbox.published (counter; outcome): send attempts of the outbox relay, ok or
 //     failed. Both series exist at 0 from the relay's first count of the outbox.
 //   - snodra.outbox.pending (gauge): outbox entries neither sent nor given up, held by any

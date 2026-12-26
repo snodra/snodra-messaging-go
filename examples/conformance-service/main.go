@@ -33,11 +33,12 @@ func run() error {
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	app, err := snodra.New(append(e.options(), snodra.Logger(logger))...)
+	n := newNotices()
+	app, err := snodra.New(append(e.options(), snodra.Logger(logger), snodra.OnNotice(n.keep))...)
 	if err != nil {
 		return err
 	}
-	if err := registerHandlers(app, e); err != nil {
+	if err := registerHandlers(app, e, n); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)

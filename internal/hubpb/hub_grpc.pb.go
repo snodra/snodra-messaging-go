@@ -178,8 +178,9 @@ var Hub_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Catalog_List_FullMethodName = "/snodra.hub.v1.Catalog/List"
-	Catalog_Get_FullMethodName  = "/snodra.hub.v1.Catalog/Get"
+	Catalog_List_FullMethodName  = "/snodra.hub.v1.Catalog/List"
+	Catalog_Get_FullMethodName   = "/snodra.hub.v1.Catalog/Get"
+	Catalog_Watch_FullMethodName = "/snodra.hub.v1.Catalog/Watch"
 )
 
 // CatalogClient is the client API for Catalog service.
@@ -194,12 +195,17 @@ const (
 // Callers authenticate like a hub client: when the hub enforces authentication, a call without a
 // valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
 // sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
-// empty list and Get with NOT_FOUND.
+// empty list, Get with NOT_FOUND, and Watch with SYNCED only.
 type CatalogClient interface {
 	// Every live contract, commands and queries.
 	List(ctx context.Context, in *ListCatalogRequest, opts ...grpc.CallOption) (*ListCatalogResponse, error)
 	// One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
 	Get(ctx context.Context, in *GetCatalogRequest, opts ...grpc.CallOption) (*CatalogEntry, error)
+	// The live catalogue, then every change: first one ADDED per live contract and per live event
+	// contract, then SYNCED, then one message per change. A watcher more than 1024 changes behind is
+	// closed with RESOURCE_EXHAUSTED and should watch again. A hub with the catalogue off sends SYNCED
+	// and nothing else. Same authentication as List.
+	Watch(ctx context.Context, in *WatchCatalogRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CatalogChange], error)
 }
 
 type catalogClient struct {
@@ -230,6 +236,25 @@ func (c *catalogClient) Get(ctx context.Context, in *GetCatalogRequest, opts ...
 	return out, nil
 }
 
+func (c *catalogClient) Watch(ctx context.Context, in *WatchCatalogRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CatalogChange], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Catalog_ServiceDesc.Streams[0], Catalog_Watch_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[WatchCatalogRequest, CatalogChange]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Catalog_WatchClient = grpc.ServerStreamingClient[CatalogChange]
+
 // CatalogServer is the server API for Catalog service.
 // All implementations must embed UnimplementedCatalogServer
 // for forward compatibility.
@@ -242,12 +267,17 @@ func (c *catalogClient) Get(ctx context.Context, in *GetCatalogRequest, opts ...
 // Callers authenticate like a hub client: when the hub enforces authentication, a call without a
 // valid credential fails with UNAUTHENTICATED. The schemas it returns are canonical: object keys
 // sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
-// empty list and Get with NOT_FOUND.
+// empty list, Get with NOT_FOUND, and Watch with SYNCED only.
 type CatalogServer interface {
 	// Every live contract, commands and queries.
 	List(context.Context, *ListCatalogRequest) (*ListCatalogResponse, error)
 	// One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
 	Get(context.Context, *GetCatalogRequest) (*CatalogEntry, error)
+	// The live catalogue, then every change: first one ADDED per live contract and per live event
+	// contract, then SYNCED, then one message per change. A watcher more than 1024 changes behind is
+	// closed with RESOURCE_EXHAUSTED and should watch again. A hub with the catalogue off sends SYNCED
+	// and nothing else. Same authentication as List.
+	Watch(*WatchCatalogRequest, grpc.ServerStreamingServer[CatalogChange]) error
 	mustEmbedUnimplementedCatalogServer()
 }
 
@@ -263,6 +293,9 @@ func (UnimplementedCatalogServer) List(context.Context, *ListCatalogRequest) (*L
 }
 func (UnimplementedCatalogServer) Get(context.Context, *GetCatalogRequest) (*CatalogEntry, error) {
 	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
+}
+func (UnimplementedCatalogServer) Watch(*WatchCatalogRequest, grpc.ServerStreamingServer[CatalogChange]) error {
+	return status.Error(codes.Unimplemented, "method Watch not implemented")
 }
 func (UnimplementedCatalogServer) mustEmbedUnimplementedCatalogServer() {}
 func (UnimplementedCatalogServer) testEmbeddedByValue()                 {}
@@ -321,6 +354,17 @@ func _Catalog_Get_Handler(srv interface{}, ctx context.Context, dec func(interfa
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Catalog_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(WatchCatalogRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(CatalogServer).Watch(m, &grpc.GenericServerStream[WatchCatalogRequest, CatalogChange]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Catalog_WatchServer = grpc.ServerStreamingServer[CatalogChange]
+
 // Catalog_ServiceDesc is the grpc.ServiceDesc for Catalog service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -337,6 +381,12 @@ var Catalog_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Catalog_Get_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "Watch",
+			Handler:       _Catalog_Watch_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "hub.proto",
 }
