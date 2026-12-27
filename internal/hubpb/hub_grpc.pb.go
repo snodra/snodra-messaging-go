@@ -178,9 +178,10 @@ var Hub_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Catalog_List_FullMethodName  = "/snodra.hub.v1.Catalog/List"
-	Catalog_Get_FullMethodName   = "/snodra.hub.v1.Catalog/Get"
-	Catalog_Watch_FullMethodName = "/snodra.hub.v1.Catalog/Watch"
+	Catalog_List_FullMethodName     = "/snodra.hub.v1.Catalog/List"
+	Catalog_Get_FullMethodName      = "/snodra.hub.v1.Catalog/Get"
+	Catalog_GetEvent_FullMethodName = "/snodra.hub.v1.Catalog/GetEvent"
+	Catalog_Watch_FullMethodName    = "/snodra.hub.v1.Catalog/Watch"
 )
 
 // CatalogClient is the client API for Catalog service.
@@ -197,10 +198,12 @@ const (
 // sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
 // empty list, Get with NOT_FOUND, and Watch with SYNCED only.
 type CatalogClient interface {
-	// Every live contract, commands and queries.
+	// Every live contract, commands and queries; with include_events, the live event contracts too.
 	List(ctx context.Context, in *ListCatalogRequest, opts ...grpc.CallOption) (*ListCatalogResponse, error)
 	// One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
 	Get(ctx context.Context, in *GetCatalogRequest, opts ...grpc.CallOption) (*CatalogEntry, error)
+	// One live event contract, matched by type and version; NOT_FOUND when no consumer is live.
+	GetEvent(ctx context.Context, in *GetEventCatalogRequest, opts ...grpc.CallOption) (*EventCatalogEntry, error)
 	// The live catalogue, then every change: first one ADDED per live contract and per live event
 	// contract, then SYNCED, then one message per change. A watcher more than 1024 changes behind is
 	// closed with RESOURCE_EXHAUSTED and should watch again. A hub with the catalogue off sends SYNCED
@@ -230,6 +233,16 @@ func (c *catalogClient) Get(ctx context.Context, in *GetCatalogRequest, opts ...
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CatalogEntry)
 	err := c.cc.Invoke(ctx, Catalog_Get_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *catalogClient) GetEvent(ctx context.Context, in *GetEventCatalogRequest, opts ...grpc.CallOption) (*EventCatalogEntry, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EventCatalogEntry)
+	err := c.cc.Invoke(ctx, Catalog_GetEvent_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -269,10 +282,12 @@ type Catalog_WatchClient = grpc.ServerStreamingClient[CatalogChange]
 // sorted, no insignificant whitespace. A hub whose catalogue is switched off answers List with an
 // empty list, Get with NOT_FOUND, and Watch with SYNCED only.
 type CatalogServer interface {
-	// Every live contract, commands and queries.
+	// Every live contract, commands and queries; with include_events, the live event contracts too.
 	List(context.Context, *ListCatalogRequest) (*ListCatalogResponse, error)
 	// One live contract, matched by type and versions; NOT_FOUND when no instance serves it.
 	Get(context.Context, *GetCatalogRequest) (*CatalogEntry, error)
+	// One live event contract, matched by type and version; NOT_FOUND when no consumer is live.
+	GetEvent(context.Context, *GetEventCatalogRequest) (*EventCatalogEntry, error)
 	// The live catalogue, then every change: first one ADDED per live contract and per live event
 	// contract, then SYNCED, then one message per change. A watcher more than 1024 changes behind is
 	// closed with RESOURCE_EXHAUSTED and should watch again. A hub with the catalogue off sends SYNCED
@@ -293,6 +308,9 @@ func (UnimplementedCatalogServer) List(context.Context, *ListCatalogRequest) (*L
 }
 func (UnimplementedCatalogServer) Get(context.Context, *GetCatalogRequest) (*CatalogEntry, error) {
 	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
+}
+func (UnimplementedCatalogServer) GetEvent(context.Context, *GetEventCatalogRequest) (*EventCatalogEntry, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetEvent not implemented")
 }
 func (UnimplementedCatalogServer) Watch(*WatchCatalogRequest, grpc.ServerStreamingServer[CatalogChange]) error {
 	return status.Error(codes.Unimplemented, "method Watch not implemented")
@@ -354,6 +372,24 @@ func _Catalog_Get_Handler(srv interface{}, ctx context.Context, dec func(interfa
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Catalog_GetEvent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetEventCatalogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogServer).GetEvent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalog_GetEvent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogServer).GetEvent(ctx, req.(*GetEventCatalogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Catalog_Watch_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(WatchCatalogRequest)
 	if err := stream.RecvMsg(m); err != nil {
@@ -379,6 +415,10 @@ var Catalog_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Get",
 			Handler:    _Catalog_Get_Handler,
+		},
+		{
+			MethodName: "GetEvent",
+			Handler:    _Catalog_GetEvent_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

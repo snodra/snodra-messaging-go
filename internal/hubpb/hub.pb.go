@@ -4824,6 +4824,9 @@ type TypeOwnership struct {
 	Shared bool `protobuf:"varint,7,opt,name=shared,proto3" json:"shared,omitempty"`
 	// Every owning service, sorted (one entry for an exclusive type).
 	OwnerServices []string `protobuf:"bytes,8,rep,name=owner_services,json=ownerServices,proto3" json:"owner_services,omitempty"`
+	// The live contracts of the type, versions only (no schemas), sorted by payload version, then
+	// response version; empty with the catalogue off.
+	Contracts     []*ContractVersions `protobuf:"bytes,9,rep,name=contracts,proto3" json:"contracts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4907,6 +4910,75 @@ func (x *TypeOwnership) GetOwnerServices() []string {
 	return nil
 }
 
+func (x *TypeOwnership) GetContracts() []*ContractVersions {
+	if x != nil {
+		return x.Contracts
+	}
+	return nil
+}
+
+// One live contract of a type in the topology.
+type ContractVersions struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	PayloadVersion  uint32                 `protobuf:"varint,1,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	ResponseVersion uint32                 `protobuf:"varint,2,opt,name=response_version,json=responseVersion,proto3" json:"response_version,omitempty"`
+	// Instances serving this contract.
+	LiveInstances uint32 `protobuf:"varint,3,opt,name=live_instances,json=liveInstances,proto3" json:"live_instances,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContractVersions) Reset() {
+	*x = ContractVersions{}
+	mi := &file_hub_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContractVersions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContractVersions) ProtoMessage() {}
+
+func (x *ContractVersions) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContractVersions.ProtoReflect.Descriptor instead.
+func (*ContractVersions) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *ContractVersions) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
+func (x *ContractVersions) GetResponseVersion() uint32 {
+	if x != nil {
+		return x.ResponseVersion
+	}
+	return 0
+}
+
+func (x *ContractVersions) GetLiveInstances() uint32 {
+	if x != nil {
+		return x.LiveInstances
+	}
+	return 0
+}
+
 type TopologyTotals struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	Services     uint32                 `protobuf:"varint,1,opt,name=services,proto3" json:"services,omitempty"`
@@ -4924,7 +4996,7 @@ type TopologyTotals struct {
 
 func (x *TopologyTotals) Reset() {
 	*x = TopologyTotals{}
-	mi := &file_hub_proto_msgTypes[46]
+	mi := &file_hub_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4936,7 +5008,7 @@ func (x *TopologyTotals) String() string {
 func (*TopologyTotals) ProtoMessage() {}
 
 func (x *TopologyTotals) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[46]
+	mi := &file_hub_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4949,7 +5021,7 @@ func (x *TopologyTotals) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopologyTotals.ProtoReflect.Descriptor instead.
 func (*TopologyTotals) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{46}
+	return file_hub_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *TopologyTotals) GetServices() uint32 {
@@ -5025,14 +5097,24 @@ type CatalogEntry struct {
 	RetireAtMs int64 `protobuf:"varint,13,opt,name=retire_at_ms,json=retireAtMs,proto3" json:"retire_at_ms,omitempty"`
 	// The snodra-catalog add-on's last compatibility check of this contract on this hub; absent
 	// when it was never checked here.
-	LastCheck     *CompatibilityCheck `protobuf:"bytes,14,opt,name=last_check,json=lastCheck,proto3" json:"last_check,omitempty"`
+	LastCheck *CompatibilityCheck `protobuf:"bytes,14,opt,name=last_check,json=lastCheck,proto3" json:"last_check,omitempty"`
+	// Registered through Register.shared_query_types: many services may own it.
+	Shared bool `protobuf:"varint,15,opt,name=shared,proto3" json:"shared,omitempty"`
+	// Registered through Register.subscription_query_types.
+	Subscription bool `protobuf:"varint,16,opt,name=subscription,proto3" json:"subscription,omitempty"`
+	// The schemas are checked-in overrides, as the first instance declared them. Informational.
+	SchemaOverride bool `protobuf:"varint,17,opt,name=schema_override,json=schemaOverride,proto3" json:"schema_override,omitempty"`
+	// SHA-256, lowercase hex, of the canonical payload schema.
+	PayloadHash string `protobuf:"bytes,18,opt,name=payload_hash,json=payloadHash,proto3" json:"payload_hash,omitempty"`
+	// SHA-256, lowercase hex, of the canonical response schema.
+	ResponseHash  string `protobuf:"bytes,19,opt,name=response_hash,json=responseHash,proto3" json:"response_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CatalogEntry) Reset() {
 	*x = CatalogEntry{}
-	mi := &file_hub_proto_msgTypes[47]
+	mi := &file_hub_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5044,7 +5126,7 @@ func (x *CatalogEntry) String() string {
 func (*CatalogEntry) ProtoMessage() {}
 
 func (x *CatalogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[47]
+	mi := &file_hub_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5057,7 +5139,7 @@ func (x *CatalogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CatalogEntry.ProtoReflect.Descriptor instead.
 func (*CatalogEntry) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{47}
+	return file_hub_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CatalogEntry) GetType() string {
@@ -5158,16 +5240,53 @@ func (x *CatalogEntry) GetLastCheck() *CompatibilityCheck {
 	return nil
 }
 
-// Request for the whole live catalogue. Carries no parameters.
+func (x *CatalogEntry) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
+}
+
+func (x *CatalogEntry) GetSubscription() bool {
+	if x != nil {
+		return x.Subscription
+	}
+	return false
+}
+
+func (x *CatalogEntry) GetSchemaOverride() bool {
+	if x != nil {
+		return x.SchemaOverride
+	}
+	return false
+}
+
+func (x *CatalogEntry) GetPayloadHash() string {
+	if x != nil {
+		return x.PayloadHash
+	}
+	return ""
+}
+
+func (x *CatalogEntry) GetResponseHash() string {
+	if x != nil {
+		return x.ResponseHash
+	}
+	return ""
+}
+
+// Request for the whole live catalogue.
 type ListCatalogRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Also list the live event contracts (ListCatalogResponse.events).
+	IncludeEvents bool `protobuf:"varint,1,opt,name=include_events,json=includeEvents,proto3" json:"include_events,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListCatalogRequest) Reset() {
 	*x = ListCatalogRequest{}
-	mi := &file_hub_proto_msgTypes[48]
+	mi := &file_hub_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5179,7 +5298,7 @@ func (x *ListCatalogRequest) String() string {
 func (*ListCatalogRequest) ProtoMessage() {}
 
 func (x *ListCatalogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[48]
+	mi := &file_hub_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5192,22 +5311,34 @@ func (x *ListCatalogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCatalogRequest.ProtoReflect.Descriptor instead.
 func (*ListCatalogRequest) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{48}
+	return file_hub_proto_rawDescGZIP(), []int{49}
 }
 
-// Every live command and query contract; empty when the catalogue is switched off. List and Get
-// carry commands and queries only; Watch also streams the live event contracts.
+func (x *ListCatalogRequest) GetIncludeEvents() bool {
+	if x != nil {
+		return x.IncludeEvents
+	}
+	return false
+}
+
+// Every live command and query contract, and with include_events every live event contract;
+// empty when the catalogue is switched off. Get carries commands and queries, GetEvent event
+// contracts; Watch streams both.
 type ListCatalogResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Every live contract, sorted by type name, then payload version, then response version.
-	Entries       []*CatalogEntry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	Entries []*CatalogEntry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	// Only with ListCatalogRequest.include_events: every live event contract, sorted by type name,
+	// then payload version. An event type and a command or query type of the same name are listed
+	// apart, never merged.
+	Events        []*EventCatalogEntry `protobuf:"bytes,2,rep,name=events,proto3" json:"events,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListCatalogResponse) Reset() {
 	*x = ListCatalogResponse{}
-	mi := &file_hub_proto_msgTypes[49]
+	mi := &file_hub_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5219,7 +5350,7 @@ func (x *ListCatalogResponse) String() string {
 func (*ListCatalogResponse) ProtoMessage() {}
 
 func (x *ListCatalogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[49]
+	mi := &file_hub_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5232,12 +5363,19 @@ func (x *ListCatalogResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCatalogResponse.ProtoReflect.Descriptor instead.
 func (*ListCatalogResponse) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{49}
+	return file_hub_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ListCatalogResponse) GetEntries() []*CatalogEntry {
 	if x != nil {
 		return x.Entries
+	}
+	return nil
+}
+
+func (x *ListCatalogResponse) GetEvents() []*EventCatalogEntry {
+	if x != nil {
+		return x.Events
 	}
 	return nil
 }
@@ -5257,7 +5395,7 @@ type GetCatalogRequest struct {
 
 func (x *GetCatalogRequest) Reset() {
 	*x = GetCatalogRequest{}
-	mi := &file_hub_proto_msgTypes[50]
+	mi := &file_hub_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5269,7 +5407,7 @@ func (x *GetCatalogRequest) String() string {
 func (*GetCatalogRequest) ProtoMessage() {}
 
 func (x *GetCatalogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[50]
+	mi := &file_hub_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5282,7 +5420,7 @@ func (x *GetCatalogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCatalogRequest.ProtoReflect.Descriptor instead.
 func (*GetCatalogRequest) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{50}
+	return file_hub_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetCatalogRequest) GetType() string {
@@ -5306,6 +5444,61 @@ func (x *GetCatalogRequest) GetResponseVersion() uint32 {
 	return 0
 }
 
+// Request for one live event contract, matched by type and version.
+type GetEventCatalogRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Fully qualified event type name.
+	Type string `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	// The payload version to match; 0 (unset) reads as 1.
+	PayloadVersion uint32 `protobuf:"varint,2,opt,name=payload_version,json=payloadVersion,proto3" json:"payload_version,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetEventCatalogRequest) Reset() {
+	*x = GetEventCatalogRequest{}
+	mi := &file_hub_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetEventCatalogRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetEventCatalogRequest) ProtoMessage() {}
+
+func (x *GetEventCatalogRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetEventCatalogRequest.ProtoReflect.Descriptor instead.
+func (*GetEventCatalogRequest) Descriptor() ([]byte, []int) {
+	return file_hub_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *GetEventCatalogRequest) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *GetEventCatalogRequest) GetPayloadVersion() uint32 {
+	if x != nil {
+		return x.PayloadVersion
+	}
+	return 0
+}
+
 // Request for the live catalogue and its changes. Carries no parameters.
 type WatchCatalogRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -5315,7 +5508,7 @@ type WatchCatalogRequest struct {
 
 func (x *WatchCatalogRequest) Reset() {
 	*x = WatchCatalogRequest{}
-	mi := &file_hub_proto_msgTypes[51]
+	mi := &file_hub_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5327,7 +5520,7 @@ func (x *WatchCatalogRequest) String() string {
 func (*WatchCatalogRequest) ProtoMessage() {}
 
 func (x *WatchCatalogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[51]
+	mi := &file_hub_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5340,7 +5533,7 @@ func (x *WatchCatalogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchCatalogRequest.ProtoReflect.Descriptor instead.
 func (*WatchCatalogRequest) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{51}
+	return file_hub_proto_rawDescGZIP(), []int{53}
 }
 
 // One message of Catalog.Watch: a contract or an event contract that was added, removed or
@@ -5359,7 +5552,7 @@ type CatalogChange struct {
 
 func (x *CatalogChange) Reset() {
 	*x = CatalogChange{}
-	mi := &file_hub_proto_msgTypes[52]
+	mi := &file_hub_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5371,7 +5564,7 @@ func (x *CatalogChange) String() string {
 func (*CatalogChange) ProtoMessage() {}
 
 func (x *CatalogChange) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[52]
+	mi := &file_hub_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5384,7 +5577,7 @@ func (x *CatalogChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CatalogChange.ProtoReflect.Descriptor instead.
 func (*CatalogChange) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{52}
+	return file_hub_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *CatalogChange) GetOp() CatalogChangeOp {
@@ -5452,14 +5645,18 @@ type EventCatalogEntry struct {
 	// 0: no retirement date.
 	RetireAtMs int64 `protobuf:"varint,8,opt,name=retire_at_ms,json=retireAtMs,proto3" json:"retire_at_ms,omitempty"`
 	// As CatalogEntry.last_check.
-	LastCheck     *CompatibilityCheck `protobuf:"bytes,9,opt,name=last_check,json=lastCheck,proto3" json:"last_check,omitempty"`
+	LastCheck *CompatibilityCheck `protobuf:"bytes,9,opt,name=last_check,json=lastCheck,proto3" json:"last_check,omitempty"`
+	// The schema is a checked-in override, as the first consumer declared it. Informational.
+	SchemaOverride bool `protobuf:"varint,10,opt,name=schema_override,json=schemaOverride,proto3" json:"schema_override,omitempty"`
+	// SHA-256, lowercase hex, of the canonical payload schema.
+	PayloadHash   string `protobuf:"bytes,11,opt,name=payload_hash,json=payloadHash,proto3" json:"payload_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EventCatalogEntry) Reset() {
 	*x = EventCatalogEntry{}
-	mi := &file_hub_proto_msgTypes[53]
+	mi := &file_hub_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5471,7 +5668,7 @@ func (x *EventCatalogEntry) String() string {
 func (*EventCatalogEntry) ProtoMessage() {}
 
 func (x *EventCatalogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[53]
+	mi := &file_hub_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5484,7 +5681,7 @@ func (x *EventCatalogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventCatalogEntry.ProtoReflect.Descriptor instead.
 func (*EventCatalogEntry) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{53}
+	return file_hub_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *EventCatalogEntry) GetType() string {
@@ -5550,6 +5747,20 @@ func (x *EventCatalogEntry) GetLastCheck() *CompatibilityCheck {
 	return nil
 }
 
+func (x *EventCatalogEntry) GetSchemaOverride() bool {
+	if x != nil {
+		return x.SchemaOverride
+	}
+	return false
+}
+
+func (x *EventCatalogEntry) GetPayloadHash() string {
+	if x != nil {
+		return x.PayloadHash
+	}
+	return ""
+}
+
 type CompatibilityCheck struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Verdict CompatibilityVerdict   `protobuf:"varint,1,opt,name=verdict,proto3,enum=snodra.hub.v1.CompatibilityVerdict" json:"verdict,omitempty"`
@@ -5563,7 +5774,7 @@ type CompatibilityCheck struct {
 
 func (x *CompatibilityCheck) Reset() {
 	*x = CompatibilityCheck{}
-	mi := &file_hub_proto_msgTypes[54]
+	mi := &file_hub_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5575,7 +5786,7 @@ func (x *CompatibilityCheck) String() string {
 func (*CompatibilityCheck) ProtoMessage() {}
 
 func (x *CompatibilityCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[54]
+	mi := &file_hub_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5588,7 +5799,7 @@ func (x *CompatibilityCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompatibilityCheck.ProtoReflect.Descriptor instead.
 func (*CompatibilityCheck) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{54}
+	return file_hub_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *CompatibilityCheck) GetVerdict() CompatibilityVerdict {
@@ -5632,7 +5843,7 @@ type Notice struct {
 
 func (x *Notice) Reset() {
 	*x = Notice{}
-	mi := &file_hub_proto_msgTypes[55]
+	mi := &file_hub_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5644,7 +5855,7 @@ func (x *Notice) String() string {
 func (*Notice) ProtoMessage() {}
 
 func (x *Notice) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_proto_msgTypes[55]
+	mi := &file_hub_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5657,7 +5868,7 @@ func (x *Notice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Notice.ProtoReflect.Descriptor instead.
 func (*Notice) Descriptor() ([]byte, []int) {
-	return file_hub_proto_rawDescGZIP(), []int{55}
+	return file_hub_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *Notice) GetKind() NoticeKind {
@@ -6025,7 +6236,7 @@ const file_hub_proto_rawDesc = "" +
 	"processors\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfd\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbc\x02\n" +
 	"\rTypeOwnership\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12.\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1a.snodra.hub.v1.RequestKindR\x04kind\x12%\n" +
@@ -6033,7 +6244,12 @@ const file_hub_proto_rawDesc = "" +
 	"\borphaned\x18\x05 \x01(\bR\borphaned\x12&\n" +
 	"\x0forphaned_for_ms\x18\x06 \x01(\x03R\rorphanedForMs\x12\x16\n" +
 	"\x06shared\x18\a \x01(\bR\x06shared\x12%\n" +
-	"\x0eowner_services\x18\b \x03(\tR\rownerServices\"\xc5\x01\n" +
+	"\x0eowner_services\x18\b \x03(\tR\rownerServices\x12=\n" +
+	"\tcontracts\x18\t \x03(\v2\x1f.snodra.hub.v1.ContractVersionsR\tcontracts\"\x8d\x01\n" +
+	"\x10ContractVersions\x12'\n" +
+	"\x0fpayload_version\x18\x01 \x01(\rR\x0epayloadVersion\x12)\n" +
+	"\x10response_version\x18\x02 \x01(\rR\x0fresponseVersion\x12%\n" +
+	"\x0elive_instances\x18\x03 \x01(\rR\rliveInstances\"\xc5\x01\n" +
 	"\x0eTopologyTotals\x12\x1a\n" +
 	"\bservices\x18\x01 \x01(\rR\bservices\x12\x1c\n" +
 	"\tinstances\x18\x02 \x01(\rR\tinstances\x12#\n" +
@@ -6041,7 +6257,7 @@ const file_hub_proto_rawDesc = "" +
 	"\vquery_types\x18\x04 \x01(\rR\n" +
 	"queryTypes\x12\x1b\n" +
 	"\tin_flight\x18\x05 \x01(\rR\binFlight\x12\x16\n" +
-	"\x06queued\x18\x06 \x01(\rR\x06queued\"\xda\x04\n" +
+	"\x06queued\x18\x06 \x01(\rR\x06queued\"\x87\x06\n" +
 	"\fCatalogEntry\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12/\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1b.snodra.hub.v1.ContractKindR\x04kind\x12'\n" +
@@ -6059,20 +6275,30 @@ const file_hub_proto_rawDesc = "" +
 	"\fretire_at_ms\x18\r \x01(\x03R\n" +
 	"retireAtMs\x12@\n" +
 	"\n" +
-	"last_check\x18\x0e \x01(\v2!.snodra.hub.v1.CompatibilityCheckR\tlastCheck\"\x14\n" +
-	"\x12ListCatalogRequest\"L\n" +
+	"last_check\x18\x0e \x01(\v2!.snodra.hub.v1.CompatibilityCheckR\tlastCheck\x12\x16\n" +
+	"\x06shared\x18\x0f \x01(\bR\x06shared\x12\"\n" +
+	"\fsubscription\x18\x10 \x01(\bR\fsubscription\x12'\n" +
+	"\x0fschema_override\x18\x11 \x01(\bR\x0eschemaOverride\x12!\n" +
+	"\fpayload_hash\x18\x12 \x01(\tR\vpayloadHash\x12#\n" +
+	"\rresponse_hash\x18\x13 \x01(\tR\fresponseHash\";\n" +
+	"\x12ListCatalogRequest\x12%\n" +
+	"\x0einclude_events\x18\x01 \x01(\bR\rincludeEvents\"\x86\x01\n" +
 	"\x13ListCatalogResponse\x125\n" +
-	"\aentries\x18\x01 \x03(\v2\x1b.snodra.hub.v1.CatalogEntryR\aentries\"{\n" +
+	"\aentries\x18\x01 \x03(\v2\x1b.snodra.hub.v1.CatalogEntryR\aentries\x128\n" +
+	"\x06events\x18\x02 \x03(\v2 .snodra.hub.v1.EventCatalogEntryR\x06events\"{\n" +
 	"\x11GetCatalogRequest\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
 	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\x12)\n" +
-	"\x10response_version\x18\x03 \x01(\rR\x0fresponseVersion\"\x15\n" +
+	"\x10response_version\x18\x03 \x01(\rR\x0fresponseVersion\"U\n" +
+	"\x16GetEventCatalogRequest\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
+	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\"\x15\n" +
 	"\x13WatchCatalogRequest\"\xb9\x01\n" +
 	"\rCatalogChange\x12.\n" +
 	"\x02op\x18\x01 \x01(\x0e2\x1e.snodra.hub.v1.CatalogChangeOpR\x02op\x123\n" +
 	"\x05entry\x18\x02 \x01(\v2\x1b.snodra.hub.v1.CatalogEntryH\x00R\x05entry\x128\n" +
 	"\x05event\x18\x03 \x01(\v2 .snodra.hub.v1.EventCatalogEntryH\x00R\x05eventB\t\n" +
-	"\asubject\"\x86\x03\n" +
+	"\asubject\"\xd2\x03\n" +
 	"\x11EventCatalogEntry\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12'\n" +
 	"\x0fpayload_version\x18\x02 \x01(\rR\x0epayloadVersion\x12%\n" +
@@ -6084,7 +6310,10 @@ const file_hub_proto_rawDesc = "" +
 	"\fretire_at_ms\x18\b \x01(\x03R\n" +
 	"retireAtMs\x12@\n" +
 	"\n" +
-	"last_check\x18\t \x01(\v2!.snodra.hub.v1.CompatibilityCheckR\tlastCheck\"\x91\x01\n" +
+	"last_check\x18\t \x01(\v2!.snodra.hub.v1.CompatibilityCheckR\tlastCheck\x12'\n" +
+	"\x0fschema_override\x18\n" +
+	" \x01(\bR\x0eschemaOverride\x12!\n" +
+	"\fpayload_hash\x18\v \x01(\tR\vpayloadHash\"\x91\x01\n" +
 	"\x12CompatibilityCheck\x12=\n" +
 	"\averdict\x18\x01 \x01(\x0e2#.snodra.hub.v1.CompatibilityVerdictR\averdict\x12\x18\n" +
 	"\areasons\x18\x02 \x03(\tR\areasons\x12\"\n" +
@@ -6165,10 +6394,11 @@ const file_hub_proto_rawDesc = "" +
 	"\x18NOTICE_KIND_INCOMPATIBLE\x10\x022\x9d\x01\n" +
 	"\x03Hub\x12I\n" +
 	"\aConnect\x12\x1c.snodra.hub.v1.ClientMessage\x1a\x1c.snodra.hub.v1.ServerMessage(\x010\x01\x12K\n" +
-	"\bTopology\x12\x1e.snodra.hub.v1.TopologyRequest\x1a\x1f.snodra.hub.v1.TopologyResponse2\xeb\x01\n" +
+	"\bTopology\x12\x1e.snodra.hub.v1.TopologyRequest\x1a\x1f.snodra.hub.v1.TopologyResponse2\xc0\x02\n" +
 	"\aCatalog\x12M\n" +
 	"\x04List\x12!.snodra.hub.v1.ListCatalogRequest\x1a\".snodra.hub.v1.ListCatalogResponse\x12D\n" +
-	"\x03Get\x12 .snodra.hub.v1.GetCatalogRequest\x1a\x1b.snodra.hub.v1.CatalogEntry\x12K\n" +
+	"\x03Get\x12 .snodra.hub.v1.GetCatalogRequest\x1a\x1b.snodra.hub.v1.CatalogEntry\x12S\n" +
+	"\bGetEvent\x12%.snodra.hub.v1.GetEventCatalogRequest\x1a .snodra.hub.v1.EventCatalogEntry\x12K\n" +
 	"\x05Watch\x12\".snodra.hub.v1.WatchCatalogRequest\x1a\x1c.snodra.hub.v1.CatalogChange0\x01B\"\n" +
 	"\x1ecom.damoreira.snodra.server.v1P\x01b\x06proto3"
 
@@ -6185,7 +6415,7 @@ func file_hub_proto_rawDescGZIP() []byte {
 }
 
 var file_hub_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
+var file_hub_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
 var file_hub_proto_goTypes = []any{
 	(ContractKind)(0),                 // 0: snodra.hub.v1.ContractKind
 	(ProcessorState)(0),               // 1: snodra.hub.v1.ProcessorState
@@ -6243,20 +6473,22 @@ var file_hub_proto_goTypes = []any{
 	(*ServiceTopology)(nil),           // 53: snodra.hub.v1.ServiceTopology
 	(*InstanceTopology)(nil),          // 54: snodra.hub.v1.InstanceTopology
 	(*TypeOwnership)(nil),             // 55: snodra.hub.v1.TypeOwnership
-	(*TopologyTotals)(nil),            // 56: snodra.hub.v1.TopologyTotals
-	(*CatalogEntry)(nil),              // 57: snodra.hub.v1.CatalogEntry
-	(*ListCatalogRequest)(nil),        // 58: snodra.hub.v1.ListCatalogRequest
-	(*ListCatalogResponse)(nil),       // 59: snodra.hub.v1.ListCatalogResponse
-	(*GetCatalogRequest)(nil),         // 60: snodra.hub.v1.GetCatalogRequest
-	(*WatchCatalogRequest)(nil),       // 61: snodra.hub.v1.WatchCatalogRequest
-	(*CatalogChange)(nil),             // 62: snodra.hub.v1.CatalogChange
-	(*EventCatalogEntry)(nil),         // 63: snodra.hub.v1.EventCatalogEntry
-	(*CompatibilityCheck)(nil),        // 64: snodra.hub.v1.CompatibilityCheck
-	(*Notice)(nil),                    // 65: snodra.hub.v1.Notice
-	nil,                               // 66: snodra.hub.v1.Register.TagsEntry
-	nil,                               // 67: snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
-	nil,                               // 68: snodra.hub.v1.Request.HeadersEntry
-	nil,                               // 69: snodra.hub.v1.InstanceTopology.TagsEntry
+	(*ContractVersions)(nil),          // 56: snodra.hub.v1.ContractVersions
+	(*TopologyTotals)(nil),            // 57: snodra.hub.v1.TopologyTotals
+	(*CatalogEntry)(nil),              // 58: snodra.hub.v1.CatalogEntry
+	(*ListCatalogRequest)(nil),        // 59: snodra.hub.v1.ListCatalogRequest
+	(*ListCatalogResponse)(nil),       // 60: snodra.hub.v1.ListCatalogResponse
+	(*GetCatalogRequest)(nil),         // 61: snodra.hub.v1.GetCatalogRequest
+	(*GetEventCatalogRequest)(nil),    // 62: snodra.hub.v1.GetEventCatalogRequest
+	(*WatchCatalogRequest)(nil),       // 63: snodra.hub.v1.WatchCatalogRequest
+	(*CatalogChange)(nil),             // 64: snodra.hub.v1.CatalogChange
+	(*EventCatalogEntry)(nil),         // 65: snodra.hub.v1.EventCatalogEntry
+	(*CompatibilityCheck)(nil),        // 66: snodra.hub.v1.CompatibilityCheck
+	(*Notice)(nil),                    // 67: snodra.hub.v1.Notice
+	nil,                               // 68: snodra.hub.v1.Register.TagsEntry
+	nil,                               // 69: snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
+	nil,                               // 70: snodra.hub.v1.Request.HeadersEntry
+	nil,                               // 71: snodra.hub.v1.InstanceTopology.TagsEntry
 }
 var file_hub_proto_depIdxs = []int32{
 	12, // 0: snodra.hub.v1.ClientMessage.register:type_name -> snodra.hub.v1.Register
@@ -6281,9 +6513,9 @@ var file_hub_proto_depIdxs = []int32{
 	48, // 19: snodra.hub.v1.ServerMessage.flow:type_name -> snodra.hub.v1.Flow
 	49, // 20: snodra.hub.v1.ServerMessage.cancel:type_name -> snodra.hub.v1.Cancel
 	19, // 21: snodra.hub.v1.ServerMessage.control:type_name -> snodra.hub.v1.ControlRequest
-	65, // 22: snodra.hub.v1.ServerMessage.notice:type_name -> snodra.hub.v1.Notice
+	67, // 22: snodra.hub.v1.ServerMessage.notice:type_name -> snodra.hub.v1.Notice
 	41, // 23: snodra.hub.v1.Register.credentials:type_name -> snodra.hub.v1.Credentials
-	66, // 24: snodra.hub.v1.Register.tags:type_name -> snodra.hub.v1.Register.TagsEntry
+	68, // 24: snodra.hub.v1.Register.tags:type_name -> snodra.hub.v1.Register.TagsEntry
 	13, // 25: snodra.hub.v1.Register.contracts:type_name -> snodra.hub.v1.MessageContract
 	14, // 26: snodra.hub.v1.Register.event_contracts:type_name -> snodra.hub.v1.EventContract
 	0,  // 27: snodra.hub.v1.MessageContract.kind:type_name -> snodra.hub.v1.ContractKind
@@ -6311,9 +6543,9 @@ var file_hub_proto_depIdxs = []int32{
 	2,  // 49: snodra.hub.v1.ControlRefused.code:type_name -> snodra.hub.v1.ControlRefusal
 	36, // 50: snodra.hub.v1.ResetOutcome.ranges:type_name -> snodra.hub.v1.ReplayRange
 	38, // 51: snodra.hub.v1.DeadLetterPage.letters:type_name -> snodra.hub.v1.DeadLetterSummary
-	67, // 52: snodra.hub.v1.RegisterAck.type_timeouts_ms:type_name -> snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
+	69, // 52: snodra.hub.v1.RegisterAck.type_timeouts_ms:type_name -> snodra.hub.v1.RegisterAck.TypeTimeoutsMsEntry
 	4,  // 53: snodra.hub.v1.Request.kind:type_name -> snodra.hub.v1.RequestKind
-	68, // 54: snodra.hub.v1.Request.headers:type_name -> snodra.hub.v1.Request.HeadersEntry
+	70, // 54: snodra.hub.v1.Request.headers:type_name -> snodra.hub.v1.Request.HeadersEntry
 	3,  // 55: snodra.hub.v1.Request.mode:type_name -> snodra.hub.v1.RequestMode
 	45, // 56: snodra.hub.v1.Reply.error:type_name -> snodra.hub.v1.Error
 	5,  // 57: snodra.hub.v1.Error.code:type_name -> snodra.hub.v1.ErrorCode
@@ -6321,37 +6553,41 @@ var file_hub_proto_depIdxs = []int32{
 	45, // 59: snodra.hub.v1.ReplyEnd.error:type_name -> snodra.hub.v1.Error
 	53, // 60: snodra.hub.v1.TopologyResponse.services:type_name -> snodra.hub.v1.ServiceTopology
 	55, // 61: snodra.hub.v1.TopologyResponse.types:type_name -> snodra.hub.v1.TypeOwnership
-	56, // 62: snodra.hub.v1.TopologyResponse.totals:type_name -> snodra.hub.v1.TopologyTotals
+	57, // 62: snodra.hub.v1.TopologyResponse.totals:type_name -> snodra.hub.v1.TopologyTotals
 	54, // 63: snodra.hub.v1.ServiceTopology.instances:type_name -> snodra.hub.v1.InstanceTopology
-	69, // 64: snodra.hub.v1.InstanceTopology.tags:type_name -> snodra.hub.v1.InstanceTopology.TagsEntry
+	71, // 64: snodra.hub.v1.InstanceTopology.tags:type_name -> snodra.hub.v1.InstanceTopology.TagsEntry
 	17, // 65: snodra.hub.v1.InstanceTopology.processors:type_name -> snodra.hub.v1.ProcessorStatus
 	4,  // 66: snodra.hub.v1.TypeOwnership.kind:type_name -> snodra.hub.v1.RequestKind
-	0,  // 67: snodra.hub.v1.CatalogEntry.kind:type_name -> snodra.hub.v1.ContractKind
-	7,  // 68: snodra.hub.v1.CatalogEntry.lifecycle:type_name -> snodra.hub.v1.ContractLifecycle
-	64, // 69: snodra.hub.v1.CatalogEntry.last_check:type_name -> snodra.hub.v1.CompatibilityCheck
-	57, // 70: snodra.hub.v1.ListCatalogResponse.entries:type_name -> snodra.hub.v1.CatalogEntry
-	6,  // 71: snodra.hub.v1.CatalogChange.op:type_name -> snodra.hub.v1.CatalogChangeOp
-	57, // 72: snodra.hub.v1.CatalogChange.entry:type_name -> snodra.hub.v1.CatalogEntry
-	63, // 73: snodra.hub.v1.CatalogChange.event:type_name -> snodra.hub.v1.EventCatalogEntry
-	7,  // 74: snodra.hub.v1.EventCatalogEntry.lifecycle:type_name -> snodra.hub.v1.ContractLifecycle
-	64, // 75: snodra.hub.v1.EventCatalogEntry.last_check:type_name -> snodra.hub.v1.CompatibilityCheck
-	8,  // 76: snodra.hub.v1.CompatibilityCheck.verdict:type_name -> snodra.hub.v1.CompatibilityVerdict
-	9,  // 77: snodra.hub.v1.Notice.kind:type_name -> snodra.hub.v1.NoticeKind
-	10, // 78: snodra.hub.v1.Hub.Connect:input_type -> snodra.hub.v1.ClientMessage
-	51, // 79: snodra.hub.v1.Hub.Topology:input_type -> snodra.hub.v1.TopologyRequest
-	58, // 80: snodra.hub.v1.Catalog.List:input_type -> snodra.hub.v1.ListCatalogRequest
-	60, // 81: snodra.hub.v1.Catalog.Get:input_type -> snodra.hub.v1.GetCatalogRequest
-	61, // 82: snodra.hub.v1.Catalog.Watch:input_type -> snodra.hub.v1.WatchCatalogRequest
-	11, // 83: snodra.hub.v1.Hub.Connect:output_type -> snodra.hub.v1.ServerMessage
-	52, // 84: snodra.hub.v1.Hub.Topology:output_type -> snodra.hub.v1.TopologyResponse
-	59, // 85: snodra.hub.v1.Catalog.List:output_type -> snodra.hub.v1.ListCatalogResponse
-	57, // 86: snodra.hub.v1.Catalog.Get:output_type -> snodra.hub.v1.CatalogEntry
-	62, // 87: snodra.hub.v1.Catalog.Watch:output_type -> snodra.hub.v1.CatalogChange
-	83, // [83:88] is the sub-list for method output_type
-	78, // [78:83] is the sub-list for method input_type
-	78, // [78:78] is the sub-list for extension type_name
-	78, // [78:78] is the sub-list for extension extendee
-	0,  // [0:78] is the sub-list for field type_name
+	56, // 67: snodra.hub.v1.TypeOwnership.contracts:type_name -> snodra.hub.v1.ContractVersions
+	0,  // 68: snodra.hub.v1.CatalogEntry.kind:type_name -> snodra.hub.v1.ContractKind
+	7,  // 69: snodra.hub.v1.CatalogEntry.lifecycle:type_name -> snodra.hub.v1.ContractLifecycle
+	66, // 70: snodra.hub.v1.CatalogEntry.last_check:type_name -> snodra.hub.v1.CompatibilityCheck
+	58, // 71: snodra.hub.v1.ListCatalogResponse.entries:type_name -> snodra.hub.v1.CatalogEntry
+	65, // 72: snodra.hub.v1.ListCatalogResponse.events:type_name -> snodra.hub.v1.EventCatalogEntry
+	6,  // 73: snodra.hub.v1.CatalogChange.op:type_name -> snodra.hub.v1.CatalogChangeOp
+	58, // 74: snodra.hub.v1.CatalogChange.entry:type_name -> snodra.hub.v1.CatalogEntry
+	65, // 75: snodra.hub.v1.CatalogChange.event:type_name -> snodra.hub.v1.EventCatalogEntry
+	7,  // 76: snodra.hub.v1.EventCatalogEntry.lifecycle:type_name -> snodra.hub.v1.ContractLifecycle
+	66, // 77: snodra.hub.v1.EventCatalogEntry.last_check:type_name -> snodra.hub.v1.CompatibilityCheck
+	8,  // 78: snodra.hub.v1.CompatibilityCheck.verdict:type_name -> snodra.hub.v1.CompatibilityVerdict
+	9,  // 79: snodra.hub.v1.Notice.kind:type_name -> snodra.hub.v1.NoticeKind
+	10, // 80: snodra.hub.v1.Hub.Connect:input_type -> snodra.hub.v1.ClientMessage
+	51, // 81: snodra.hub.v1.Hub.Topology:input_type -> snodra.hub.v1.TopologyRequest
+	59, // 82: snodra.hub.v1.Catalog.List:input_type -> snodra.hub.v1.ListCatalogRequest
+	61, // 83: snodra.hub.v1.Catalog.Get:input_type -> snodra.hub.v1.GetCatalogRequest
+	62, // 84: snodra.hub.v1.Catalog.GetEvent:input_type -> snodra.hub.v1.GetEventCatalogRequest
+	63, // 85: snodra.hub.v1.Catalog.Watch:input_type -> snodra.hub.v1.WatchCatalogRequest
+	11, // 86: snodra.hub.v1.Hub.Connect:output_type -> snodra.hub.v1.ServerMessage
+	52, // 87: snodra.hub.v1.Hub.Topology:output_type -> snodra.hub.v1.TopologyResponse
+	60, // 88: snodra.hub.v1.Catalog.List:output_type -> snodra.hub.v1.ListCatalogResponse
+	58, // 89: snodra.hub.v1.Catalog.Get:output_type -> snodra.hub.v1.CatalogEntry
+	65, // 90: snodra.hub.v1.Catalog.GetEvent:output_type -> snodra.hub.v1.EventCatalogEntry
+	64, // 91: snodra.hub.v1.Catalog.Watch:output_type -> snodra.hub.v1.CatalogChange
+	86, // [86:92] is the sub-list for method output_type
+	80, // [80:86] is the sub-list for method input_type
+	80, // [80:80] is the sub-list for extension type_name
+	80, // [80:80] is the sub-list for extension extendee
+	0,  // [0:80] is the sub-list for field type_name
 }
 
 func init() { file_hub_proto_init() }
@@ -6419,7 +6655,7 @@ func file_hub_proto_init() {
 		(*Reply_Payload)(nil),
 		(*Reply_Error)(nil),
 	}
-	file_hub_proto_msgTypes[52].OneofWrappers = []any{
+	file_hub_proto_msgTypes[54].OneofWrappers = []any{
 		(*CatalogChange_Entry)(nil),
 		(*CatalogChange_Event)(nil),
 	}
@@ -6429,7 +6665,7 @@ func file_hub_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_proto_rawDesc), len(file_hub_proto_rawDesc)),
 			NumEnums:      10,
-			NumMessages:   60,
+			NumMessages:   62,
 			NumExtensions: 0,
 			NumServices:   2,
 		},
