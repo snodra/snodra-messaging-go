@@ -22,7 +22,7 @@ import (
 )
 
 // The catalogue end to end, against the real hub image (SNODRA_SERVER_IMAGE, default
-// snodra/snodra-server:0.11.1, with the schema catalogue on): `go test -tags e2e -run Catalogue .`.
+// snodra/snodra-server:0.13.1, with the schema catalogue on): `go test -tags e2e -run Catalogue .`.
 
 // PlaceV1 and PlaceV2 are two versions of one wire type with different shapes, each with its own
 // reply version.
@@ -74,7 +74,7 @@ func serverImage() string {
 	if image := os.Getenv("SNODRA_SERVER_IMAGE"); image != "" {
 		return image
 	}
-	return "snodra/snodra-server:0.11.1"
+	return "snodra/snodra-server:0.13.1"
 }
 
 // startHub runs the hub image with the catalogue on and returns its gRPC address and the base URL
