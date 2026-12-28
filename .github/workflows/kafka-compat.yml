@@ -1,0 +1,66 @@
+name: kafka-compat
+
+# The Kafka add-on's tests, its event-store conformance kit included, against each broker the add-on
+# is checked on. Not a required check: no other job or workflow waits for it, and a failing leg
+# never stops the other one.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kafka-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kafka-compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [apache, redpanda]
+    env:
+      SNODRA_KAFKA_TEST_FLAVOUR: ${{ matrix.flavour }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: kafka
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: 1.27.x
+      - name: Docker
+        run: docker info >/dev/null
+      - name: The Kafka tests against ${{ matrix.flavour }}
+        run: |
+          set +e
+          go test -race -count=1 -json ./... > "$RUNNER_TEMP/kafka-compat.json"
+          status=$?
+          set -e
+          # The image the run used, as the tests logged it.
+          image=$(jq -r 'select(.Action == "output" and (.Output | test("broker: "))) | .Output' \
+                    "$RUNNER_TEMP/kafka-compat.json" | sed -n 's/.*broker: [a-z]* \([^ ]*\).*/\1/p' | head -n 1 | tr -d '\n')
+          tests='select(.Test != null and (.Action == "pass" or .Action == "fail"))'
+          passed=$(jq -c "$tests | select(.Action == \"pass\")" "$RUNNER_TEMP/kafka-compat.json" | wc -l | tr -d ' ')
+          total=$(jq -c "$tests" "$RUNNER_TEMP/kafka-compat.json" | wc -l | tr -d ' ')
+          failed=$(jq -r "$tests | select(.Action == \"fail\") | .Test" "$RUNNER_TEMP/kafka-compat.json" | paste -sd ' ' -)
+          if [ "$status" -eq 0 ] && [ "$total" -gt 0 ]; then
+            echo "kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-unknown}: $passed/$total passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            jq -r 'select(.Action == "output") | .Output' "$RUNNER_TEMP/kafka-compat.json" | tail -n 200
+            echo "kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-unknown}: failed: ${failed:-the run (exit $status)}" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
