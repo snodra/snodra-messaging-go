@@ -58,9 +58,9 @@ jobs:
           total=$(jq -c "$tests" "$RUNNER_TEMP/kafka-compat.json" | wc -l | tr -d ' ')
           failed=$(jq -r "$tests | select(.Action == \"fail\") | .Test" "$RUNNER_TEMP/kafka-compat.json" | paste -sd ' ' -)
           if [ "$status" -eq 0 ] && [ "$total" -gt 0 ]; then
-            echo "kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-unknown}: $passed/$total passed" >> "$GITHUB_STEP_SUMMARY"
+            echo "kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-unknown}: $passed/$total passed" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             jq -r 'select(.Action == "output") | .Output' "$RUNNER_TEMP/kafka-compat.json" | tail -n 200
-            echo "kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-unknown}: failed: ${failed:-the run (exit $status)}" >> "$GITHUB_STEP_SUMMARY"
+            echo "kafka-compat $SNODRA_KAFKA_TEST_FLAVOUR ${image:-unknown}: failed: ${failed:-the run (exit $status)}" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
