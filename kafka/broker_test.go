@@ -27,8 +27,84 @@ import (
 // one the site verified against 4.4.0.
 const kafkaImage = "apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b"
 
+// redpandaImage pins Redpanda, the other broker the tests run against
+// (SNODRA_KAFKA_TEST_FLAVOUR=redpanda).
+const redpandaImage = "redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e0ce557ddd3fab46523b0724df313ab87886ecdd"
+
+// The broker the tests start: SNODRA_KAFKA_TEST_FLAVOUR names it (apache, the default, or
+// redpanda) and SNODRA_KAFKA_TEST_IMAGE replaces the flavour's pinned image.
+const (
+	flavourVariable = "SNODRA_KAFKA_TEST_FLAVOUR"
+	imageVariable   = "SNODRA_KAFKA_TEST_IMAGE"
+	flavourApache   = "apache"
+	flavourRedpanda = "redpanda"
+)
+
+// brokerFlavour is the flavour and image the variables name, or an error naming the variable.
+func brokerFlavour(getenv func(string) string) (flavour, image string, err error) {
+	flavour = strings.TrimSpace(getenv(flavourVariable))
+	if flavour == "" {
+		flavour = flavourApache
+	}
+	switch flavour {
+	case flavourApache:
+		image = kafkaImage
+	case flavourRedpanda:
+		image = redpandaImage
+	default:
+		return "", "", fmt.Errorf("%s=%q is not a Kafka test broker: use %s or %s",
+			flavourVariable, flavour, flavourApache, flavourRedpanda)
+	}
+	if custom := strings.TrimSpace(getenv(imageVariable)); custom != "" {
+		image = custom
+	}
+	return flavour, image, nil
+}
+
+// brokerRequest is the container of one single-node broker of flavour that advertises bootstrap,
+// the host address its port 9092 is published on.
+func brokerRequest(flavour, image, bootstrap string) testcontainers.ContainerRequest {
+	request := testcontainers.ContainerRequest{
+		Image:        image,
+		ExposedPorts: []string{"9092/tcp"},
+	}
+	switch flavour {
+	case flavourRedpanda:
+		// One node, one core, replication factor 1 and no topic auto-creation, as the Apache
+		// broker below.
+		request.Cmd = []string{"redpanda", "start",
+			"--mode", "dev-container", "--smp", "1", "--memory", "1G", "--overprovisioned",
+			"--kafka-addr", "PLAINTEXT://0.0.0.0:9092",
+			"--advertise-kafka-addr", "PLAINTEXT://" + bootstrap,
+			"--set", "redpanda.auto_create_topics_enabled=false",
+			"--set", "redpanda.group_initial_rebalance_delay=0",
+		}
+		request.WaitingFor = wait.ForLog("Successfully started Redpanda!").WithStartupTimeout(90 * time.Second)
+	default:
+		request.Env = map[string]string{
+			"CLUSTER_ID":                                     "5L6g3nShT-eMCtK--X86sw",
+			"KAFKA_NODE_ID":                                  "1",
+			"KAFKA_PROCESS_ROLES":                            "broker,controller",
+			"KAFKA_LISTENERS":                                "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093",
+			"KAFKA_ADVERTISED_LISTENERS":                     "PLAINTEXT://" + bootstrap,
+			"KAFKA_CONTROLLER_LISTENER_NAMES":                "CONTROLLER",
+			"KAFKA_LISTENER_SECURITY_PROTOCOL_MAP":           "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+			"KAFKA_CONTROLLER_QUORUM_VOTERS":                 "1@localhost:9093",
+			"KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR":         "1",
+			"KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR": "1",
+			"KAFKA_TRANSACTION_STATE_LOG_MIN_ISR":            "1",
+			"KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS":         "0",
+			"KAFKA_AUTO_CREATE_TOPICS_ENABLE":                "false",
+		}
+		request.WaitingFor = wait.ForLog("Kafka Server started").WithStartupTimeout(90 * time.Second)
+	}
+	return request
+}
+
 // testBroker is one Kafka container for the whole test run, and the admin client the tests share.
 type testBroker struct {
+	flavour   string
+	image     string
 	container testcontainers.Container
 	bootstrap string
 	admin     *kadm.Client
@@ -59,22 +135,31 @@ func TestMain(m *testing.M) {
 }
 
 // kafkaBroker returns the run's broker, starting the container on first use. Without a working
-// Docker the test skips: no other test in this package needs it.
+// Docker the test skips: no other test in this package needs it. A flavour the tests do not know
+// fails the test, and so does a broker that does not start when a flavour is named: a run that
+// asks for a broker is not passed by skipping.
 func kafkaBroker(t *testing.T) *testBroker {
 	t.Helper()
+	flavour, image, err := brokerFlavour(os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	brokerOnce.Do(func() {
-		brokerValue, brokerErr = startBroker()
+		brokerValue, brokerErr = startBroker(flavour, image)
 	})
 	if brokerErr != nil {
+		if strings.TrimSpace(os.Getenv(flavourVariable)) != "" {
+			t.Fatalf("the %s broker did not start: %v", flavour, brokerErr)
+		}
 		t.Skipf("the Kafka tests need Docker: %v", brokerErr)
 	}
 	return brokerValue
 }
 
-// startBroker runs one KRaft broker on a host port it advertises. A host port is chosen before
-// the container starts because the advertised listener must name it; three attempts cover the
-// rare race with another process.
-func startBroker() (*testBroker, error) {
+// startBroker runs one single-node broker of flavour (Apache Kafka in KRaft mode, or Redpanda) on
+// a host port it advertises. A host port is chosen before the container starts because the
+// advertised listener must name it; three attempts cover the rare race with another process.
+func startBroker(flavour, image string) (*testBroker, error) {
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		port, err := freePort()
@@ -82,37 +167,19 @@ func startBroker() (*testBroker, error) {
 			return nil, err
 		}
 		bootstrap := "127.0.0.1:" + strconv.Itoa(port)
+		request := brokerRequest(flavour, image, bootstrap)
+		request.HostConfigModifier = func(hostConfig *container.HostConfig) {
+			hostConfig.PortBindings = network.PortMap{
+				network.MustParsePort("9092/tcp"): []network.PortBinding{{
+					HostIP:   netip.MustParseAddr("127.0.0.1"),
+					HostPort: strconv.Itoa(port),
+				}},
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		instance, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-			ContainerRequest: testcontainers.ContainerRequest{
-				Image:        kafkaImage,
-				ExposedPorts: []string{"9092/tcp"},
-				Env: map[string]string{
-					"CLUSTER_ID":                                     "5L6g3nShT-eMCtK--X86sw",
-					"KAFKA_NODE_ID":                                  "1",
-					"KAFKA_PROCESS_ROLES":                            "broker,controller",
-					"KAFKA_LISTENERS":                                "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093",
-					"KAFKA_ADVERTISED_LISTENERS":                     "PLAINTEXT://" + bootstrap,
-					"KAFKA_CONTROLLER_LISTENER_NAMES":                "CONTROLLER",
-					"KAFKA_LISTENER_SECURITY_PROTOCOL_MAP":           "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
-					"KAFKA_CONTROLLER_QUORUM_VOTERS":                 "1@localhost:9093",
-					"KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR":         "1",
-					"KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR": "1",
-					"KAFKA_TRANSACTION_STATE_LOG_MIN_ISR":            "1",
-					"KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS":         "0",
-					"KAFKA_AUTO_CREATE_TOPICS_ENABLE":                "false",
-				},
-				HostConfigModifier: func(hostConfig *container.HostConfig) {
-					hostConfig.PortBindings = network.PortMap{
-						network.MustParsePort("9092/tcp"): []network.PortBinding{{
-							HostIP:   netip.MustParseAddr("127.0.0.1"),
-							HostPort: strconv.Itoa(port),
-						}},
-					}
-				},
-				WaitingFor: wait.ForLog("Kafka Server started").WithStartupTimeout(90 * time.Second),
-			},
-			Started: true,
+			ContainerRequest: request,
+			Started:          true,
 		})
 		cancel()
 		if err != nil {
@@ -135,12 +202,14 @@ func startBroker() (*testBroker, error) {
 			continue
 		}
 		return &testBroker{
+			flavour:   flavour,
+			image:     image,
 			container: instance,
 			bootstrap: bootstrap,
 			admin:     kadm.NewClient(client),
 		}, nil
 	}
-	return nil, fmt.Errorf("no Kafka broker after three attempts: %w", last)
+	return nil, fmt.Errorf("no %s broker (%s) after three attempts: %w", flavour, image, last)
 }
 
 // freePort is a port the kernel had free a moment ago.

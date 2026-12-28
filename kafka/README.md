@@ -153,6 +153,9 @@ The tests start Apache Kafka through Testcontainers (pinned by digest) and run t
 cd kafka && go test -race ./...
 ```
 
+`SNODRA_KAFKA_TEST_FLAVOUR=redpanda` runs them against Redpanda instead (`apache`, the default, is Apache Kafka), and
+`SNODRA_KAFKA_TEST_IMAGE` replaces the flavour's pinned image. CI's `kafka-compat` job runs both flavours weekly.
+
 ## Releases
 
 Released with every module of the repository, under one version: [Releases](https://github.com/snodra/snodra-messaging-go#releases).
