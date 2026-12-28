@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -65,9 +66,13 @@ func TestTheFlavoursBrokerRoundTripsARecord(t *testing.T) {
 	if err := client.ProduceSync(t.Context(), sent).FirstErr(); err != nil {
 		t.Fatalf("producing: %v", err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		fetches := client.PollFetches(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for {
+		fetches := client.PollFetches(ctx)
+		if ctx.Err() != nil {
+			t.Fatal("the record produced was not consumed within 30 s")
+		}
 		if errs := fetches.Errors(); len(errs) > 0 {
 			t.Fatalf("fetching: %v", errs)
 		}
@@ -79,7 +84,6 @@ func TestTheFlavoursBrokerRoundTripsARecord(t *testing.T) {
 			return
 		}
 	}
-	t.Fatal("the record produced was not consumed")
 }
 
 // The broker itself refuses an offset commit from outside a group that has a member, and the
@@ -99,10 +103,11 @@ func TestTheBrokerRefusesAnOutsideCommitWhileTheGroupHasAMember(t *testing.T) {
 	if err := member.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{}`)}).FirstErr(); err != nil {
 		t.Fatalf("producing: %v", err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for len(member.PollFetches(t.Context()).Records()) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the member read nothing")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for len(member.PollFetches(ctx).Records()) == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("the member read nothing within 30 s")
 		}
 	}
 	described, err := broker.admin.DescribeGroups(t.Context(), group)
@@ -120,5 +125,13 @@ func TestTheBrokerRefusesAnOutsideCommitWhileTheGroupHasAMember(t *testing.T) {
 	}
 	if refused := adminCommitError(group, err); !errors.Is(refused, snodra.ErrSubscribersActive) {
 		t.Fatalf("the refusal %v reads as %v, want ErrSubscribersActive", err, refused)
+	}
+	// The refused commit moved nothing: the member never committed, so the group holds no offset.
+	fetched, err := broker.admin.FetchOffsets(t.Context(), group)
+	if err != nil {
+		t.Fatalf("fetching the group's offsets: %v", err)
+	}
+	if committed, ok := fetched.Lookup(topic, 0); ok && committed.Err == nil && committed.At >= 0 {
+		t.Fatalf("the refused commit stored offset %d", committed.At)
 	}
 }
